@@ -26,6 +26,7 @@ import type { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Entry, Message, View } from "./api.js";
 import { Icon } from "./icons.js";
+import { PostByline } from "./thread-post.js";
 import { MessageActions } from "./message-actions.js";
 import { MessageBranches, MessageControlScope } from "./message-controls.js";
 import { useNotify } from "./notifications.js";
@@ -362,7 +363,7 @@ export function UserMessage() {
       data-entry-id={entryId}
       className={`message user-message ${activeEntry === entryId ? "search-current" : ""}`}
     >
-      <div className="visually-hidden">あなた</div>
+      <PostByline author="あなた" at={message.createdAt?.getTime()} />
       {editing ? (
         <form
           className="user-bubble user-editor d-grid gap-2"
@@ -491,6 +492,7 @@ export function AssistantMessage() {
     (state) => state.message.metadata.custom.finalAnswer === true,
   );
   const model = useAuiState((state) => state.message.metadata.custom.model);
+  const createdAt = useAuiState((state) => state.message.createdAt);
   const { activeEntry } = useContext(MessageActions);
   if (activity)
     return (
@@ -512,18 +514,13 @@ export function AssistantMessage() {
       data-entry-id={id === "streaming" ? undefined : id.split("-")[0]}
       className={`message assistant-message ${activeEntry === Number(id.split("-")[0]) ? "search-current" : ""}`}
     >
-      <div className="visually-hidden">アシスタント</div>
+      <PostByline
+        author="主担当"
+        model={typeof model === "string" ? model : undefined}
+        at={createdAt?.getTime()}
+      />
       <AssistantParts finalAnswer={finalAnswer} />
-      {finalAnswer && (
-        <>
-          {typeof model === "string" && (
-            <small className="fg-2 d-block" data-aui-quote-selectable="false">
-              {model}
-            </small>
-          )}
-          <MessageFooter />
-        </>
-      )}
+      {finalAnswer && <MessageFooter />}
     </MessagePrimitive.Root>
   );
 }
@@ -578,7 +575,6 @@ function MessageToolbar({ user = false }: { user?: boolean }) {
     .filter((part) => part.type === "text")
     .map((part) => part.text)
     .join("\n");
-  const timestamp = message.createdAt;
   const isLast = useAuiState(
     (state) => state.thread.messages.at(-1)?.id === state.message.id,
   );
@@ -641,17 +637,6 @@ function MessageToolbar({ user = false }: { user?: boolean }) {
             <Icon name="fork" />
           </button>
         </>
-      )}
-      {timestamp && (
-        <time
-          dateTime={timestamp.toISOString()}
-          title={timestamp.toLocaleString("ja-JP")}
-        >
-          {timestamp.toLocaleTimeString("ja-JP", {
-            hour: "2-digit",
-            minute: "2-digit",
-          })}
-        </time>
       )}
     </ActionBarPrimitive.Root>
   );

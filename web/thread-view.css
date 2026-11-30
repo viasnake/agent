@@ -2,8 +2,11 @@
   background: var(--bs-bg-body);
 }
 
+.chat-thread {
+  container: thread / inline-size;
+}
 .topic-intro .topic-intro-inner {
-  padding-block: 10px;
+  padding-block: 8px;
 }
 
 .thread-brief {
@@ -76,6 +79,23 @@
   color: var(--bs-fg-2);
 }
 
+.thread-record-details .topic-request {
+  flex: 1 1 15rem;
+}
+.thread-record-details .topic-request > summary {
+  display: flex;
+}
+.original-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  color: var(--bs-fg-body);
+}
+.topic-request[open] .original-preview {
+  display: none;
+}
+
 .thread-record-details > details[open] {
   width: 100%;
   padding-bottom: 6px;
@@ -122,14 +142,97 @@
   color: var(--bs-fg-body);
 }
 
-.timeline-stream .post-main > header > time,
-.timeline-stream .start-notice time {
+.forum-byline {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  color: var(--bs-fg-2);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.forum-byline > strong {
+  color: var(--bs-fg-body);
+  font-size: 0.88rem;
+  font-weight: 650;
+}
+.forum-byline > time,
+.forum-number {
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+}
+.forum-byline > time {
   margin-inline-start: auto;
 }
-
-.timeline-stream .post-main > header > .post-kind,
-.timeline-stream .start-notice .post-kind {
-  min-width: 3.5em;
+.start-notice .forum-byline {
+  flex: 1;
+}
+.chat-thread .thread-content .message {
+  display: block;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--bs-border-muted);
+  margin: 0;
+  line-height: 1.6;
+}
+.thread-content .user-bubble {
+  background: none;
+  padding: 0;
+  border-radius: 0;
+}
+.thread-content .forum-byline {
+  margin-bottom: 5px;
+}
+.thread-content .message-footer {
+  margin-top: 2px;
+}
+.timeline-stream .post-main > header {
+  display: block;
+}
+@container thread (min-width: 670px) {
+  .chat-thread .thread-content .message,
+  .timeline-stream .post-main {
+    display: grid;
+    grid-template-columns: clamp(8rem, 19%, 13rem) minmax(0, 1fr);
+    column-gap: clamp(16px, 3cqi, 32px);
+    align-items: start;
+  }
+  .thread-content .message > *,
+  .timeline-stream .post-main > * {
+    grid-column: 2;
+  }
+  .thread-content .message > .forum-byline,
+  .timeline-stream .post-main > header {
+    grid-column: 1;
+    grid-row: 1 / span 4;
+  }
+  .chat-thread .message .forum-byline,
+  .timeline-stream .post-main .forum-byline {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 2px 7px;
+    justify-items: start;
+  }
+  .chat-thread .message .forum-byline > *,
+  .timeline-stream .post-main .forum-byline > * {
+    grid-column: 1 / -1;
+  }
+  .timeline-stream .post-main .forum-number {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .timeline-stream .post-main .forum-number + strong {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .chat-thread .message .forum-byline > time,
+  .timeline-stream .post-main .forum-byline > time {
+    margin: 0;
+  }
+  .timeline-stream .post-main > p {
+    margin-top: 0;
+  }
 }
 
 .timeline-stream .post-date {
@@ -141,6 +244,7 @@
 }
 
 .thread-log-link {
+  justify-self: start;
   appearance: none;
   background: none;
   border: 0;
@@ -166,4 +270,59 @@
   .thread-record-details > details > summary {
     min-height: 40px;
   }
+}
+
+.composer-toolbar .send-button {
+  width: auto;
+  height: auto;
+  min-height: 34px;
+  padding: 0.35rem 0.9rem;
+  border-radius: var(--bs-btn-input-border-radius);
+  white-space: nowrap;
+}
+
+.topic-compose .composer-dock {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding-top: var(--page-gutter);
+}
+.topic-compose .composer,
+.topic-compose .composer:focus-within {
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.topic-compose-label {
+  display: block;
+  margin-bottom: 7px;
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+.topic-compose-label span {
+  color: var(--bs-fg-2);
+  font-size: 0.8rem;
+  font-weight: 400;
+}
+#topic-subject {
+  margin-bottom: 16px;
+}
+.topic-compose .composer-input {
+  min-height: clamp(8rem, 24dvh, 15rem);
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--bs-border-emphasized);
+  border-radius: var(--bs-btn-input-border-radius);
+  font-size: 1rem;
+}
+.topic-compose .composer-input:focus {
+  outline: 2px solid var(--bs-primary-border);
+  outline-offset: -1px;
+}
+.topic-compose .composer-toolbar {
+  padding: 12px 0 0;
+}
+.topic-compose .attachment-chips {
+  margin-top: 8px;
+  padding-inline: 0;
 }

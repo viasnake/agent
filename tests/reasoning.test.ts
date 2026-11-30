@@ -9,6 +9,81 @@ import {
 } from "@earendil-works/pi-ai";
 import { fixture, until } from "./support.js";
 
+test("Auto and manual requests use the bound model's effort and clear it on reselection", async (t) => {
+  const connectionId = randomUUID();
+  const fallback = "gpt-5-mini";
+  const rule = { id: randomUUID(), model: "gpt-5", condition: "analysis" };
+  const plain = "gpt-4.1";
+  const faux = fauxProvider({
+    tokensPerSecond: Infinity,
+    models: [
+      { id: rule.model, reasoning: true },
+      { id: fallback, reasoning: true },
+      { id: plain },
+    ],
+  });
+  const f = await fixture([], {
+    provider: faux.provider,
+    classifyRoute: async (_config, text) =>
+      text === rule.condition ? rule.id : undefined,
+  });
+  t.after(() => f.service.close());
+  const connection = {
+    id: connectionId,
+    provider: "openai",
+    key: "fixture-api-key",
+    efforts: { [rule.model]: "high", [fallback]: "low" },
+  };
+  const settings = {
+    defaultModel: connectionId,
+    models: [connection],
+    autoModel: {
+      connectionId,
+      fallback,
+      rules: [rule],
+      accountId: "a".repeat(32),
+      token: "test-classifier-token",
+    },
+    mcp: [],
+    instructions: "",
+    limits: { modelRequests: 10, runSeconds: 60, commandSeconds: 10 },
+  };
+  await f.service.saveSettings({ revision: 0, ...settings });
+  const { id } = await f.service.create(randomUUID(), "effort", "auto", "auto");
+  const requests: [string, string | undefined][] = [];
+  const send = async (message: string) => {
+    faux.setResponses([
+      (_context, options, _state, model) => {
+        requests.push([model.id, options?.reasoning]);
+        return fauxAssistantMessage("done");
+      },
+    ]);
+    await f.service.send(id, randomUUID(), message);
+    await until(
+      async () => (await f.service.conversation(id)).status === "idle",
+    );
+  };
+  await send(rule.condition);
+  await send("use fallback");
+  await f.service.selectModel(id, connectionId, rule.model);
+  await send("manual");
+  await f.service.saveSettings({
+    ...settings,
+    revision: 1,
+    models: [{ ...connection, efforts: {} }],
+  });
+  await send("cleared");
+  await f.service.selectModel(id, connectionId, plain);
+  await send("plain");
+  assert.deepEqual(requests, [
+    [rule.model, "high"],
+    [fallback, "low"],
+    [rule.model, "high"],
+    [rule.model, undefined],
+    [plain, undefined],
+  ]);
+});
+
 test("reasoning projections are bounded and omit redacted blocks and provider signatures", async () => {
   const f = await fixture([
     fauxAssistantMessage([

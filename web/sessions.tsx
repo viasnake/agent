@@ -14,7 +14,6 @@ import { Icon } from "./icons.js";
 
 type SessionAction = { session: Conversation; kind: "rename" | "delete" };
 export function SessionList({
-  pinnedOnly,
   sessions,
   selected,
   disabled,
@@ -24,11 +23,10 @@ export function SessionList({
   onDelete,
   onUpdate,
 }: {
-  pinnedOnly: boolean;
   sessions: Conversation[];
   selected: string | null;
   disabled: boolean;
-  onSelect: (id: string) => void;
+  onSelect: (id: string | null) => void;
   onOpenSource: (source: MemorySource) => Promise<void>;
   onRename: (session: Conversation, title: string) => Promise<void>;
   onDelete: (session: Conversation) => Promise<void>;
@@ -62,13 +60,11 @@ export function SessionList({
       ),
     });
   }, [menuVersion, target]);
-  const showPins = pinnedOnly && !archived && !query.trim();
   const visible = useMemo(
     () =>
       sessions
         .filter(
           (session) =>
-            (!showPins || session.pinned) &&
             (query.trim() || !!session.archived === archived) &&
             session.title
               .toLocaleLowerCase()
@@ -79,7 +75,7 @@ export function SessionList({
             Number(!!b.pinned) - Number(!!a.pinned) ||
             b.updatedAt - a.updatedAt,
         ),
-    [sessions, query, archived, showPins],
+    [sessions, query, archived],
   );
   useEffect(() => {
     const close = () => menu.current?.hidePopover();
@@ -122,6 +118,17 @@ export function SessionList({
             onChange={(event) => setQuery(event.target.value)}
           />
         </label>
+        <button
+          type="button"
+          id="new-conversation"
+          className="btn-text theme-secondary btn-sm icon-button"
+          aria-label="スレッドを作成"
+          title="スレッドを作成"
+          disabled={disabled}
+          onClick={() => onSelect(null)}
+        >
+          <Icon name="plus" />
+        </button>
         <button
           className="btn-text theme-secondary btn-sm icon-button"
           aria-label={archived ? "通常のスレッドを表示" : "アーカイブを表示"}
@@ -183,7 +190,7 @@ export function SessionList({
             </div>
           </div>
         ))}
-        {!visible.length && !showPins && (
+        {!visible.length && (
           <p className="session-list-empty">
             {query ? "一致するスレッド名はありません" : "スレッドはありません"}
           </p>

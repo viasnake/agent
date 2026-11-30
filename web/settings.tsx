@@ -1,3 +1,4 @@
+import { ModelEffortSettings } from "./model-effort-settings.js";
 import { ProjectModelSettings } from "./project-model-settings.js";
 import { AutoModelSettings } from "./auto-model-settings.js";
 import {
@@ -66,6 +67,7 @@ function editable(s: PublicSettings): SettingsInput {
         region,
         profile,
         images,
+        efforts,
       }) => ({
         id,
         provider,
@@ -77,6 +79,7 @@ function editable(s: PublicSettings): SettingsInput {
         region,
         profile,
         images,
+        efforts,
       }),
     ),
     mcp: s.mcp.map(
@@ -676,6 +679,7 @@ export function Settings({
                                               : undefined,
                                           profile: undefined,
                                           images: undefined,
+                                          efforts: {},
                                         });
                                       }}
                                     >
@@ -728,6 +732,7 @@ export function Settings({
                                       value={model.auth ?? "api_key"}
                                       onChange={(e) =>
                                         update({
+                                          efforts: {},
                                           auth: e.target
                                             .value as typeof model.auth,
                                           key: "",
@@ -996,6 +1001,32 @@ export function Settings({
                           </SettingsDisclosure>
                         );
                       })}
+                      {!!draft.models.length && (
+                        <ModelEffortSettings
+                          models={draft.models.filter((m) =>
+                            saved?.models.some(
+                              (connection) =>
+                                connection.id === m.id &&
+                                connection.provider === m.provider &&
+                                connection.auth === m.auth,
+                            ),
+                          )}
+                          revision={draft.revision}
+                          onChange={(connectionId, model, level) => {
+                            change((s) => ({
+                              ...s,
+                              models: s.models.map((connection) => {
+                                if (connection.id !== connectionId)
+                                  return connection;
+                                const efforts = { ...connection.efforts };
+                                if (level) efforts[model] = level;
+                                else delete efforts[model];
+                                return { ...connection, efforts };
+                              }),
+                            }));
+                          }}
+                        />
+                      )}
                       {!!draft.models.length && (
                         <ProjectModelSettings
                           value={draft.projectModels}

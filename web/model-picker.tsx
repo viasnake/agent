@@ -1,8 +1,8 @@
 import { useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./icons.js";
+import { autoModelChoiceId, effortLabels, type ModelChoice } from "./api.js";
 
-type Choice = { id: string; name: string; available?: boolean; group?: string };
 export function ModelPicker({
   value,
   models,
@@ -12,15 +12,19 @@ export function ModelPicker({
   label,
   compact,
   onManage,
+  onEditEffort,
+  showConnection,
 }: {
   value: string;
-  models: Choice[];
+  models: ModelChoice[];
   recent: string[];
   onChange: (id: string) => void;
   disabled?: boolean;
   label: string;
   compact?: boolean;
   onManage?: () => void;
+  onEditEffort?: (id: string) => void;
+  showConnection?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -37,7 +41,7 @@ export function ModelPicker({
   const recentChoices = recent
     .map((id) => choices.find((m) => m.id === id))
     .filter((choice) => choice !== undefined);
-  const groups = new Map<string, Choice[]>();
+  const groups = new Map<string, ModelChoice[]>();
   for (const choice of choices) {
     if (recent.includes(choice.id)) continue;
     const group = choice.group ?? "OpenAI";
@@ -47,7 +51,7 @@ export function ModelPicker({
   function close() {
     dialog.current?.close();
   }
-  function option(m: Choice, showConnection = false) {
+  function option(m: ModelChoice, showConnection = false) {
     return (
       <button
         type="button"
@@ -91,7 +95,11 @@ export function ModelPicker({
       >
         <Icon name="agent" />
         <span>
+          {selected && showConnection && `${selected.group} / `}
           {selected?.name ?? (value ? "モデルを選び直す" : "モデルを選択")}
+          {onEditEffort &&
+            selected?.effort &&
+            ` · 推論 ${effortLabels[selected.effort]}`}
         </span>
         <Icon name="chevron" />
       </button>
@@ -184,7 +192,31 @@ export function ModelPicker({
               )}
             </div>
             {onManage && (
-              <footer className="model-dialog-footer">
+              <footer className="model-dialog-footer d-flex flex-wrap align-items-center justify-content-between gap-2">
+                {onEditEffort &&
+                selected &&
+                (selected.effortLevels?.length ||
+                  (selected.id === autoModelChoiceId &&
+                    models.some((m) => m.effortLevels?.length))) ? (
+                  <button
+                    type="button"
+                    className="btn-outline theme-secondary btn-sm"
+                    onClick={() => {
+                      close();
+                      onEditEffort(selected.id);
+                    }}
+                  >
+                    推論の強さ
+                    <strong>
+                      {selected.id === autoModelChoiceId
+                        ? "モデル別"
+                        : selected.effort
+                          ? effortLabels[selected.effort]
+                          : "既定"}
+                    </strong>
+                    <Icon name="right" />
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="btn-text theme-primary btn-sm"

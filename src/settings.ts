@@ -19,6 +19,7 @@ import type { Config } from "./config.js";
 import { privateFile } from "./config.js";
 import { DEFAULT_LIMITS } from "./state.js";
 import { AppError } from "./security.js";
+import { modelEffortLevels } from "./model-providers.js";
 import type {
   OAuthClientInformationMixed,
   OAuthTokens,
@@ -34,6 +35,16 @@ import { generateSshKey, sshPublicKey } from "./ssh-agent.js";
 
 const secret = z.string().max(16384);
 const identifier = z.string().uuid();
+const modelEffort = z.enum([
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+]);
+export type ModelEffort = z.infer<typeof modelEffort>;
 export const modelInput = z
   .object({
     id: identifier,
@@ -46,6 +57,7 @@ export const modelInput = z
       "amazon-bedrock",
     ]),
     images: z.boolean().optional(),
+    efforts: z.record(z.string().min(1).max(200), modelEffort).optional(),
     // Legacy model choices remain readable; new entries only configure credentials.
     model: z.string().trim().min(1).max(200).optional(),
     name: z.string().trim().max(100).optional(),
@@ -602,9 +614,26 @@ export class SettingsStore {
           const key = ["oauth", "adc", "aws"].includes(m.auth ?? "api_key")
             ? undefined
             : (m.key ?? (same ? old?.key : undefined));
+          const previousEfforts = same ? old?.efforts : undefined;
+          const efforts = m.efforts ?? previousEfforts;
+          // An SDK catalog change must not block unrelated settings edits.
+          const changed = Object.entries(m.efforts ?? {}).filter(
+            ([id, effort]) => previousEfforts?.[id] !== effort,
+          );
+          const supported = modelEffortLevels(
+            m,
+            changed.map(([id]) => id),
+          );
+          if (changed.some(([id, effort]) => !supported[id]?.includes(effort)))
+            throw new AppError(
+              400,
+              "このモデルで利用できる推論の強さを選んでください",
+            );
           return {
             ...m,
             key,
+            efforts:
+              efforts && Object.keys(efforts).length ? efforts : undefined,
             oauth: same && m.auth === "oauth" ? old?.oauth : undefined,
             authVersion:
               old && same && key === old.key ? old.authVersion : randomUUID(),

@@ -1,5 +1,6 @@
+import type { WorkspaceThread } from "../src/workspace.js";
 import type { ReactNode } from "react";
-import { threadUrl, workspaceView } from "./workspace-nav.js";
+import { followLink, threadUrl, workspaceView } from "./workspace-nav.js";
 import { Icon } from "./icons.js";
 
 const time = new Intl.DateTimeFormat("ja-JP", {
@@ -16,6 +17,10 @@ const fullStamp = new Intl.DateTimeFormat("ja-JP", {
   dateStyle: "medium",
   timeStyle: "short",
 });
+
+export function hasUnreadPost(thread: WorkspaceThread) {
+  return !!thread.notice && thread.notice.id > thread.readThrough;
+}
 
 export function PostTime({ at }: { at: number }) {
   const posted = new Date(at),
@@ -47,12 +52,7 @@ export function ThreadLink({
     <a
       className={className}
       href={threadUrl(id, workspaceView(new URLSearchParams(location.search)))}
-      onClick={(event) => {
-        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
-          return;
-        event.preventDefault();
-        onOpen(id);
-      }}
+      onClick={(event) => followLink(event, () => onOpen(id))}
     >
       {children}
     </a>

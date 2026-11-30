@@ -1,6 +1,10 @@
 import "./style.css";
 import {
   WorkspaceNav,
+  navigate,
+  workspaceReturnUrl,
+  followLink,
+  workspaceUrl,
   workspaceViews,
   threadUrl,
   workspaceView,
@@ -75,32 +79,34 @@ type ThreadProps = {
   waitingForModel: boolean;
   attachments: File[];
   setAttachments: (files: File[]) => void;
-  onSend: (message: AppendMessage) => Promise<void>;
+  onSend: (message: AppendMessage, subject: string) => Promise<void>;
   onChoice: (entryId: number, option: number | string) => Promise<void>;
   onEarlier: () => Promise<void>;
 };
 function SendButton({
+  newTopic,
   sending,
   waitingForModel,
 }: {
+  newTopic: boolean;
   sending: boolean;
   waitingForModel: boolean;
 }) {
   const aui = useAui();
   const canSend = useAuiState((state) => state.composer.canSend);
+  const label = newTopic ? "投稿する" : "返信する";
   // Pi already accepts steering in its durable inbox; do not introduce a browser queue.
   return (
     <button
       id="send"
       type="button"
-      className="btn-solid theme-primary btn-sm ms-auto icon-button send-button"
-      aria-label={sending ? "送信中…" : "送る"}
-      title="送信（Ctrl / ⌘ + Enter）"
+      className="btn-solid theme-primary btn-sm ms-auto send-button"
+      title={label + "（Ctrl / ⌘ + Enter）"}
       aria-busy={sending}
       disabled={!canSend || sending || waitingForModel}
       onClick={() => aui.composer().send()}
     >
-      <Icon name={sending ? "retry" : "send"} />
+      {sending ? "送信中…" : label}
     </button>
   );
 }
@@ -128,6 +134,9 @@ function Chat({
   const notify = useNotify();
   const viewport = useReadingPosition();
   const draftFailure = useRef(false);
+  const [subject, setSubject] = useState(() =>
+    readDraft("new-subject").slice(0, 200),
+  );
   const previousScrollTop = useRef(0);
   const { messages, runningTools } = useMemo(
     () => conversationThread(entries, view),
@@ -141,7 +150,7 @@ function Chat({
       sending || waitingForModel || view?.conversation.status === "stopping",
     onNew: async (message) => {
       try {
-        await onSend(message);
+        await onSend(message, subject);
       } catch {
         // A transport failure may follow durable admission. Restore only for an explicit
         // retry with the saved request ID; never classify it as an unexecuted operation.
@@ -158,8 +167,19 @@ function Chat({
     onLoadEarlier: onEarlier,
   });
   const projectHistory = historyVisible;
+  const newTopic = draftId === null;
   const input = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
+  function saveSubject(value: string) {
+    setSubject(value);
+    if (!saveDraft("new-subject", value) && !draftFailure.current) {
+      draftFailure.current = true;
+      notify(
+        "下書きを保存できません。画面を閉じる前にコピーしてください",
+        true,
+      );
+    }
+  }
   useEffect(() => {
     runtime.thread.composer.setText(readDraft(draftId));
     return runtime.thread.composer.subscribe(() => {
@@ -179,7 +199,7 @@ function Chat({
     <AssistantRuntimeProvider runtime={runtime}>
       <ConversationId.Provider value={view?.conversation.id ?? null}>
         <ThreadPrimitive.Root
-          className={`chat-thread ${!timelineVisible && !messages.length && !loading ? "chat-empty" : ""} ${dragging ? "drop-target" : ""}`}
+          className={`chat-thread ${newTopic ? "topic-compose" : ""} ${dragging ? "drop-target" : ""}`}
           onDragOver={(event) => {
             if (
               !projectHistory &&
@@ -220,7 +240,7 @@ function Chat({
             />
           )}
           <ThreadPrimitive.Viewport
-            hidden={timelineVisible}
+            hidden={timelineVisible || newTopic}
             ref={viewport}
             className="thread-viewport"
             id="transcript"
@@ -252,13 +272,8 @@ function Chat({
                   </button>
                 </div>
               )}
-              {!messages.length && !loading && !loadError && (
-                <div className="empty-thread">
-                  <span className="empty-icon">
-                    <Icon name="agent" />
-                  </span>
-                  <h2>何を依頼しますか？</h2>
-                </div>
+              {!newTopic && !messages.length && !loading && !loadError && (
+                <p className="project-empty">投稿はまだありません</p>
               )}
               <ThreadPrimitive.Messages>
                 {({ message }) =>
@@ -353,13 +368,11 @@ function Chat({
           )}
           <div
             className={
-              timelineVisible
-                ? "composer-dock project-composer"
-                : "composer-dock"
+              !newTopic ? "composer-dock project-composer" : "composer-dock"
             }
             hidden={projectHistory}
           >
-            {!timelineVisible && (
+            {!timelineVisible && !newTopic && (
               <ThreadPrimitive.ScrollToBottom
                 className="scroll-bottom btn-outline theme-secondary btn-sm"
                 aria-label="最新のメッセージへ"
@@ -375,17 +388,45 @@ function Chat({
                 runtime.thread.composer.send();
               }}
             >
-              <label htmlFor="message" className="visually-hidden">
-                メッセージ
+              {newTopic && (
+                <>
+                  <label
+                    htmlFor="topic-subject"
+                    className="topic-compose-label"
+                  >
+                    件名 <span>（任意）</span>
+                  </label>
+                  <input
+                    id="topic-subject"
+                    className="form-control"
+                    value={subject}
+                    maxLength={200}
+                    disabled={sending}
+                    onChange={(event) => saveSubject(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "Enter" &&
+                        !event.nativeEvent.isComposing
+                      ) {
+                        event.preventDefault();
+                        document.getElementById("message")?.focus();
+                      }
+                    }}
+                  />
+                </>
+              )}
+              <label
+                htmlFor="message"
+                className={newTopic ? "topic-compose-label" : "visually-hidden"}
+              >
+                {newTopic ? "依頼内容" : "返信"}
               </label>
               <ComposerPrimitive.Input
                 id="message"
-                placeholder={
-                  timelineVisible ? "追加の指示を入力…" : "内容を入力…"
-                }
+                placeholder={newTopic ? undefined : "返信を入力…"}
                 className="composer-input"
-                rows={timelineVisible ? 1 : 2}
-                maxRows={8}
+                rows={newTopic ? 6 : 1}
+                maxRows={newTopic ? 16 : 8}
                 maxLength={64000}
                 disabled={sending}
                 submitMode="ctrlEnter"
@@ -460,6 +501,7 @@ function Chat({
                   onClick={() => input.current?.click()}
                 >
                   <Icon name="attach" />
+                  {newTopic && "添付"}
                 </button>
                 {modelPicker}
                 <span id="input-status" className="small fg-2">
@@ -470,6 +512,7 @@ function Chat({
                       : ""}
                 </span>
                 <SendButton
+                  newTopic={newTopic}
                   sending={sending}
                   waitingForModel={waitingForModel}
                 />
@@ -515,10 +558,6 @@ function threadFromUrl(query: URLSearchParams) {
     ? id
     : null;
 }
-function navigate(search: string) {
-  if (location.search !== search)
-    history.pushState(null, "", location.pathname + search);
-}
 function App() {
   const notify = useNotify();
   const [modelOptions, setModelOptions] = useState<ModelOptions>({
@@ -558,7 +597,13 @@ function App() {
     workspaceView(query),
   );
   const [settingsDirty, setSettingsDirty] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem("agent-sidebar-collapsed") === "true";
+    } catch {
+      return false;
+    }
+  });
   const [searchOpen, setSearchOpen] = useState(false);
   const [memoryDraft, setMemoryDraft] = useState<MemoryDraft | null>(null);
   const memoryTarget = useRef<{ sessionId: string; entryId?: number } | null>(
@@ -598,6 +643,7 @@ function App() {
   const [deleting, setDeleting] = useState(false);
   const [threadKey, setThreadKey] = useState(0);
   const [sidebar, setSidebar] = useState(false);
+  const sidebarTrigger = useRef<HTMLElement | null>(null);
   const [connection, setConnection] = useState("接続中");
   const [error, setError] = useState("");
   const notice = useCallback(
@@ -680,10 +726,12 @@ function App() {
       ).values(),
     ]);
   }, []);
-  function openWorkspace(page: WorkspaceView, updateUrl = true) {
-    if (updateUrl && settingsOpen && !confirmSettingsExit(settingsDirty))
-      return;
-    if (updateUrl) navigate("?view=" + page);
+  function openWorkspace(
+    page: WorkspaceView,
+    url: string | false = workspaceUrl(page),
+  ) {
+    if (url && settingsOpen && !confirmSettingsExit(settingsDirty)) return;
+    if (url) navigate(url);
     setWorkspacePage(page);
     setDashboard(true);
     setSettingsOpen(false);
@@ -699,7 +747,7 @@ function App() {
     setSearchOpen(false);
     setSettingsOpen(false);
     setMemoryDraft(null);
-    if (updateUrl) navigate(id ? threadUrl(id, from) : "?new");
+    if (updateUrl) navigate(threadUrl(id, from));
     setSidebar(false);
     // Reselecting the visible conversation must preserve its subscription and draft.
     if (id !== null && selectedRef.current === id) {
@@ -912,15 +960,26 @@ function App() {
     void list().catch(notice);
     void refreshFiles(selected).catch(notice);
   }, [ready, selected, currentStatus, list, refreshFiles, notice]);
+  function openSidebar() {
+    sidebarTrigger.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    setSidebar(true);
+  }
   function dismissSidebar() {
     setSidebar(false);
-    requestAnimationFrame(() => {
-      document
-        .querySelector<HTMLElement>(
-          '.workspace-stack .mobile-only[aria-controls="sidebar"]:not([hidden])',
-        )
-        ?.focus();
-    });
+    requestAnimationFrame(() =>
+      sidebarTrigger.current?.focus({ preventScroll: true }),
+    );
+  }
+  function toggleSidebarWidth() {
+    setCollapsed(!collapsed);
+    try {
+      localStorage.setItem("agent-sidebar-collapsed", String(!collapsed));
+    } catch {
+      // Keep the in-memory preference when browser storage is unavailable.
+    }
   }
   useEffect(() => {
     if (!sidebar) return;
@@ -976,7 +1035,7 @@ function App() {
     }
   }
 
-  async function send(message: AppendMessage) {
+  async function send(message: AppendMessage, subject: string) {
     const text = message.content
       .filter((part) => part.type === "text")
       .map((part) => part.text)
@@ -987,7 +1046,7 @@ function App() {
     try {
       let id = selectedRef.current;
       if (!id) {
-        const title = text.slice(0, 80);
+        const title = subject.trim() || text.slice(0, 80);
         const choice = choices.find((m) => m.id === draftModel);
         if (draftAuto && !choice)
           throw new Error("Auto を利用できません。モデルを選び直してください");
@@ -1010,6 +1069,7 @@ function App() {
         );
         id = created.id;
         setDraftAuto(false);
+        saveDraft("new-subject", "");
         saveDraft(null, "");
         history.replaceState(
           null,
@@ -1251,25 +1311,23 @@ function App() {
     memoryTarget.current = null;
     if (target.entryId) void jumpTo(target.entryId).catch(notice);
   }, [view?.conversation.id, settingsOpen]);
-  function openMemory(draft: MemoryDraft) {
+  function openSettings(url = "?settings", draft: MemoryDraft | null = null) {
+    if (!settingsOpen) navigate(url);
     setMemoryDraft(draft);
     setSettingsOpen(true);
     setSidebar(false);
   }
   async function openSource(source: MemorySource) {
-    setDashboard(false);
     if (selectedRef.current === source.sessionId && !settingsOpen) {
+      select(source.sessionId);
+      setTab(view?.project?.hasTeamPosts ? "chat" : "timeline");
       if (source.entryId) await jumpTo(source.entryId);
-      setTab(view?.project?.hasTeamPosts ? "chat" : "timeline");
-      setSidebar(false);
-    } else {
-      await api<View>(`/api/conversations/${source.sessionId}`);
-      memoryTarget.current = source;
-      setSettingsOpen(false);
-      setTab(view?.project?.hasTeamPosts ? "chat" : "timeline");
-      setSidebar(false);
-      if (selectedRef.current !== source.sessionId) select(source.sessionId);
+      return;
     }
+    await api<View>(`/api/conversations/${source.sessionId}`);
+    memoryTarget.current = source;
+    select(source.sessionId);
+    setTab("default");
   }
   useEffect(() => {
     const shortcuts = (event: KeyboardEvent) => {
@@ -1278,6 +1336,8 @@ function App() {
         (event.ctrlKey || event.metaKey) &&
         event.shiftKey &&
         event.key.toLowerCase() === "f" &&
+        !dashboard &&
+        !settingsOpen &&
         selected
       ) {
         event.preventDefault();
@@ -1287,7 +1347,7 @@ function App() {
     };
     window.addEventListener("keydown", shortcuts);
     return () => window.removeEventListener("keydown", shortcuts);
-  }, [selected, view?.project?.hasTeamPosts]);
+  }, [selected, dashboard, settingsOpen, view?.project?.hasTeamPosts]);
   if (!ready)
     return (
       <div className="connection-page">
@@ -1312,9 +1372,7 @@ function App() {
       className={`app-shell ${collapsed ? "sidebar-collapsed" : ""}`}
     >
       <WorkspaceNav
-        current={
-          !settingsOpen && (dashboard || selected) ? workspacePage : undefined
-        }
+        current={settingsOpen ? undefined : workspacePage}
         drawerOpen={sidebar}
         insideThread={!dashboard}
         onOpen={openWorkspace}
@@ -1331,32 +1389,15 @@ function App() {
         id="sidebar"
         className={`sidebar ${sidebar ? "sidebar-open" : ""}`}
       >
-        <div className="sidebar-header">
-          <button
-            id="new-conversation"
-            aria-label="依頼を書く"
-            title="依頼を書く"
-            className="btn-solid theme-primary new-conversation"
-            disabled={sending || deleting}
-            onClick={() => {
-              if (!settingsOpen || confirmSettingsExit(settingsDirty))
-                select(null);
-            }}
-          >
-            <Icon name="plus" />
-            <span className="sidebar-label-text">依頼を書く</span>
-          </button>
-        </div>
-
         <SessionList
-          pinnedOnly={dashboard && !settingsOpen && !sidebar}
           sessions={conversations.map((session) =>
             session.id === view?.conversation.id ? view.conversation : session,
           )}
-          selected={dashboard && !settingsOpen ? null : selected}
+          selected={dashboard ? null : selected}
           disabled={sending || deleting}
           onSelect={(id) => {
-            if (!settingsOpen || confirmSettingsExit(settingsDirty)) select(id);
+            if (!settingsOpen || confirmSettingsExit(settingsDirty))
+              select(id, true, "board");
           }}
           onOpenSource={async (source) => {
             if (!settingsOpen || confirmSettingsExit(settingsDirty))
@@ -1385,12 +1426,8 @@ function App() {
             className="sidebar-settings btn-text theme-secondary btn-sm"
             aria-label="設定"
             title="設定"
-            aria-pressed={settingsOpen}
-            onClick={() => {
-              setMemoryDraft(null);
-              setSettingsOpen(true);
-              setSidebar(false);
-            }}
+            aria-current={settingsOpen ? "page" : undefined}
+            onClick={() => openSettings()}
           >
             <Icon name="settings" />
             <span className="sidebar-label-text">設定</span>
@@ -1403,7 +1440,7 @@ function App() {
             title={collapsed ? "サイドバーを展開" : "サイドバーを折りたたむ"}
             aria-expanded={!collapsed}
             aria-controls="sidebar"
-            onClick={() => setCollapsed((value) => !value)}
+            onClick={toggleSidebarWidth}
           >
             <Icon name={collapsed ? "right" : "left"} />
           </button>
@@ -1433,17 +1470,18 @@ function App() {
       <div className="workspace-stack" inert={sidebar}>
         {dashboard && !settingsOpen && (
           <ProjectDashboard
+            key={workspacePage}
             mode={workspacePage}
-            openMode={openWorkspace}
+            sidebarOpen={sidebar}
             onOpen={select}
             onNew={() => select(null)}
-            onMenu={() => setSidebar(true)}
+            onMenu={openSidebar}
           />
         )}
         {settingsOpen && (
           <Settings
             sidebarOpen={sidebar}
-            onOpenSidebar={() => setSidebar(true)}
+            onOpenSidebar={openSidebar}
             onDirtyChange={setSettingsDirty}
             memoryDraft={memoryDraft}
             onSelectSource={openSource}
@@ -1468,21 +1506,24 @@ function App() {
                 aria-label="スレッド一覧を開く"
                 aria-expanded={sidebar}
                 aria-controls="sidebar"
-                onClick={() => setSidebar(!sidebar)}
+                onClick={openSidebar}
               >
                 <Icon name="menu" />
               </button>
               <div className="thread-heading">
-                {selected && (
-                  <button
-                    className="thread-return"
-                    onClick={() => openWorkspace(workspacePage)}
-                    aria-label={workspaceViews[workspacePage].label + "に戻る"}
-                  >
-                    <Icon name="left" />
-                    {workspaceViews[workspacePage].label}
-                  </button>
-                )}
+                <a
+                  className="thread-return"
+                  href={workspaceReturnUrl(workspacePage)}
+                  onClick={(event) =>
+                    followLink(event, () =>
+                      openWorkspace(workspacePage, event.currentTarget.search),
+                    )
+                  }
+                  aria-label={workspaceViews[workspacePage].label + "に戻る"}
+                >
+                  <Icon name="left" />
+                  {workspaceViews[workspacePage].label}
+                </a>
                 <h1 id="title">
                   {view?.conversation.title ?? "新しいスレッド"}
                 </h1>
@@ -1569,15 +1610,16 @@ function App() {
                   実行履歴
                 </TabsTrigger>
               )}
-              <TabsTrigger
-                value="changes"
-                id="changes-tab"
-                aria-controls="changes-panel"
-                disabled={!selected}
-              >
-                <Icon name="diff" />
-                変更
-              </TabsTrigger>
+              {selected && (
+                <TabsTrigger
+                  value="changes"
+                  id="changes-tab"
+                  aria-controls="changes-panel"
+                >
+                  <Icon name="diff" />
+                  変更
+                </TabsTrigger>
+              )}
               <TabsTrigger
                 value="files"
                 id="files-tab"
@@ -1586,15 +1628,17 @@ function App() {
                 <Icon name="file" />
                 ファイル
               </TabsTrigger>
-              <TabsTrigger
-                value="usage"
-                id="usage-tab"
-                aria-controls="usage-panel"
-                disabled={!view}
-              >
-                <Icon name="usage" />
-                使用量
-              </TabsTrigger>
+              {selected && (
+                <TabsTrigger
+                  value="usage"
+                  id="usage-tab"
+                  aria-controls="usage-panel"
+                  disabled={!view}
+                >
+                  <Icon name="usage" />
+                  使用量
+                </TabsTrigger>
+              )}
             </TabsList>
             <div className="session-panels">
               <TabsContent
@@ -1755,7 +1799,7 @@ function App() {
                         branchMessage(entryId, "edit", text),
                       onRemember: (entryId, text) => {
                         if (selected)
-                          openMemory({
+                          openSettings("?settings", {
                             text,
                             source: { sessionId: selected, entryId },
                           });
@@ -1829,10 +1873,13 @@ function App() {
                               currentStatus === "stopping"
                             }
                             onChange={(id) => void changeModel(id)}
-                            onManage={() => {
-                              setMemoryDraft(null);
-                              setSettingsOpen(true);
+                            onEditEffort={(choiceId) => {
+                              openSettings(
+                                "?settings=models&effort=" +
+                                  encodeURIComponent(choiceId),
+                              );
                             }}
+                            onManage={() => openSettings()}
                           />
                         </>
                       }

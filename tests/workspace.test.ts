@@ -33,6 +33,7 @@ test("inbox reads and historical deliveries survive new directives, archive and 
       ...Array.from({ length: 26 }, () => ({
         kind: "progress" as const,
         actor: "member" as const,
+        name: "校閲",
         text: "確認中",
       })),
     ]);
@@ -41,6 +42,10 @@ test("inbox reads and historical deliveries survive new directives, archive and 
       data.documents.map((p) => [p.id, p.written]),
       [[2, true]],
     );
+    assert.deepEqual(data.threads[0]!.lastPoster, {
+      actor: "member",
+      name: "校閲",
+    });
     const first = data.threads[0]!.notice!.id;
     await write([
       { kind: "directive", actor: "user", text: "修正を追加" },
@@ -56,6 +61,7 @@ test("inbox reads and historical deliveries survive new directives, archive and 
     await service.readThrough(id, first);
     data = await service.workspaceOverview("1");
     assert.equal(data.threads[0]!.notice!.kind, "delivery");
+    assert.equal(data.threads[0]!.lastPoster?.actor, "user");
     assert.ok(data.threads[0]!.notice!.id > data.threads[0]!.readThrough);
     assert.deepEqual(
       data.documents.map((p) => p.text),
@@ -73,6 +79,7 @@ test("inbox reads and historical deliveries survive new directives, archive and 
     await service.close();
     service = (await fixture([], { root: f.root })).service;
     const reopened = await service.workspaceOverview("1");
+    assert.equal(reopened.threads[0]!.lastPoster?.actor, "user");
     assert.equal(reopened.documents.length, 3);
     assert.ok(reopened.documents.every((d) => d.archived));
     assert.equal(

@@ -682,7 +682,7 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
     async function assertSidebarAlignment() {
       const positions = await page
         .locator(
-          ".sidebar-header .new-conversation, .conversation-item, .sidebar-statistics, .sidebar-terminal, .sidebar-settings",
+          ".conversation-item, .sidebar-statistics, .sidebar-terminal, .sidebar-settings",
         )
         .evaluateAll((rows) =>
           rows.map((row) => ({

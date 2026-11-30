@@ -54,6 +54,7 @@ test("web search uses the admitted OpenAI connection and returns provider citati
         await rm(root, { recursive: true, force: true });
       });
       const connection = randomUUID();
+      const model = "gpt-6.1-sol";
       const key =
         auth === "api_key" ? "sk-fixture-search" : "fixture-oauth-search";
       const { schemaVersion: _, ...settings } = service.settings.public();
@@ -64,6 +65,7 @@ test("web search uses the admitted OpenAI connection and returns provider citati
             {
               id: connection,
               provider: "openai",
+              efforts: { [model]: "high" },
               auth,
               ...(auth === "api_key" ? { key } : {}),
             },
@@ -114,7 +116,6 @@ test("web search uses the admitted OpenAI connection and returns provider citati
           return response(message(`See the [release notes](${source}).`));
         },
       );
-      const model = "gpt-6.1-sol";
       const { id } = await service.create(
         randomUUID(),
         "Search",
@@ -129,6 +130,8 @@ test("web search uses the admitted OpenAI connection and returns provider citati
       assert.equal(conversation.status, "idle");
       assert.equal(conversation.requests, 3);
       assert.equal(requests.length, 3);
+      for (const { body } of requests)
+        assert.match(JSON.stringify(body), /"effort":"high"/);
       assert.match(JSON.stringify(requests[0]!.body), /"name":"web_search"/);
       const search = requests[1]!;
       assert.equal(search.request.url, "https://api.openai.com/v1/responses");

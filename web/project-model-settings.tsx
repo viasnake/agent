@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useModelOptions } from "./use-model-options.js";
 import type { SettingsInput, ProjectModelSelection } from "../src/settings.js";
-import { api, modelChoiceId, modelChoices, type ModelOptions } from "./api.js";
+import { modelChoiceId, modelChoices } from "./api.js";
 import { SettingsDisclosure } from "./settings-layout.js";
 
 type Config = NonNullable<SettingsInput["projectModels"]>;
@@ -17,26 +18,7 @@ export function ProjectModelSettings({
   onChange: (config: Config) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const [options, setOptions] = useState<ModelOptions>();
-  const [error, setError] = useState(false);
-  const [retry, setRetry] = useState(0);
-  useEffect(() => {
-    if (!open) return;
-    let current = true;
-    setError(false);
-    setOptions(undefined);
-    void api<ModelOptions>("/api/model-options").then(
-      (result) => {
-        if (current) setOptions(result);
-      },
-      () => {
-        if (current) setError(true);
-      },
-    );
-    return () => {
-      current = false;
-    };
-  }, [open, revision, retry]);
+  const { options, failed, retry } = useModelOptions(open, revision);
   const config = value ?? { workers: [] };
   const choices = options
     ? modelChoices(options).filter((choice) =>
@@ -100,11 +82,11 @@ export function ProjectModelSettings({
           <p className="small fg-2 m-0">
             主担当はスレッドで選んだモデルです。作業はモデルの用途に合わせて分担します。
           </p>
-          {error && (
+          {failed && (
             <button
               type="button"
               className="btn-text theme-secondary"
-              onClick={() => setRetry((n) => n + 1)}
+              onClick={retry}
             >
               モデル一覧を再取得
             </button>

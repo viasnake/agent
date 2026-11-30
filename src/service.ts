@@ -32,6 +32,7 @@ import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import type { Context } from "@earendil-works/chord/context";
 import { createModels, InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import type {
+  ModelThinkingLevel,
   Provider,
   OAuthAuth,
   ImageContent,
@@ -43,7 +44,9 @@ import {
   copilotAccountModels,
   openaiAccountModels,
   modelCatalogs,
+  modelEffortLevels,
   modelProvider,
+  supportedModelEfforts,
   modelTestFailure,
 } from "./model-providers.js";
 import {
@@ -160,6 +163,7 @@ type Active = {
     binding: Provider;
     provider: string;
     model: string;
+    effort?: ModelThinkingLevel;
     configId?: string;
     acceptsImages: boolean;
     draft: (
@@ -487,14 +491,21 @@ export class AgentService {
       if (!currentKeys.has(key) || entry.expires <= Date.now())
         this.accountCatalogs.delete(key);
     const models = await Promise.all(
-      options.models.map(async (connection) => ({
-        ...connection,
-        ...(connection.available
-          ? await this.connectionCatalog(
-              snapshot.models.find((model) => model.id === connection.id)!,
-            )
-          : { catalog: [] }),
-      })),
+      options.models.map(async (connection) => {
+        const config = snapshot.models.find(
+          (model) => model.id === connection.id,
+        )!;
+        const result = connection.available
+          ? await this.connectionCatalog(config)
+          : { catalog: [] };
+        const effortLevels = modelEffortLevels(config, result.catalog);
+        const efforts = Object.fromEntries(
+          Object.entries(config.efforts ?? {}).filter(([id, effort]) =>
+            effortLevels[id]?.includes(effort),
+          ),
+        );
+        return { ...connection, ...result, effortLevels, efforts };
+      }),
     );
     this.assertHealthy();
     const state = await this.harness.snapshot(ConversationsDoc, ctx);
@@ -1204,6 +1215,12 @@ export class AgentService {
 
     const model = models.getModel(provider.id, modelId);
     if (!model) throw new AppError(409, "モデルを選び直してください");
+    const preference = connection?.efforts?.[modelId];
+    const effort =
+      preference && supportedModelEfforts(model).includes(preference)
+        ? preference
+        : undefined;
+    const reasoning = effort === "off" ? undefined : effort;
     if (!resolvedAuto && provider.id === "github-copilot") {
       let available: string[];
       try {
@@ -1252,6 +1269,7 @@ export class AgentService {
       binding,
       provider: adapter,
       model: modelId,
+      effort,
       configId: connection?.id,
       acceptsImages: model.input.includes("image"),
       specialist: async (system, prompt, childSignal) => {
@@ -1273,6 +1291,7 @@ export class AgentService {
             sessionId: provider.sessionId,
             signal: AbortSignal.any([signal, childSignal]),
             cacheRetention: "none",
+            ...(reasoning && { reasoning }),
           },
         );
       },
@@ -1287,7 +1306,12 @@ export class AgentService {
               { role: "user", content: prompt, timestamp: Date.now() },
             ],
           },
-          { signal, sessionId: randomUUID(), cacheRetention: "none" },
+          {
+            signal,
+            sessionId: randomUUID(),
+            cacheRetention: "none",
+            ...(reasoning && { reasoning }),
+          },
         );
         return result;
       },
@@ -1316,6 +1340,7 @@ export class AgentService {
                   this.redact(query),
                   provider.sessionId,
                   bounded,
+                  reasoning,
                 ),
               );
             })
@@ -2164,6 +2189,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
           await pi.configure(
             {
               model: { provider: model.provider, modelId: model.model },
+              thinkingLevel: model.effort ?? null,
               extensions: [...common, ...extensions],
               tools: null,
               instructions:
@@ -2706,6 +2732,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
       result.threads.push({
         ...projectRow(c, p),
         notice: index.notice,
+        lastPoster: index.lastPoster,
       });
       if (documents)
         for (const doc of documents === "recent"

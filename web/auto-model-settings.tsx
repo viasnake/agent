@@ -1,6 +1,6 @@
 import { autoRoutingLimits } from "../src/model-routing-policy.js";
-import { useEffect, useState } from "react";
-import { api, type ModelOptions } from "./api.js";
+import { useState } from "react";
+import { useModelOptions } from "./use-model-options.js";
 import { SettingsDisclosure } from "./settings-layout.js";
 import type { SettingsInput } from "../src/settings.js";
 
@@ -26,26 +26,7 @@ export function AutoModelSettings({
   revision: number;
 }) {
   const [open, setOpen] = useState(false);
-  const [options, setOptions] = useState<ModelOptions>();
-  const [failed, setFailed] = useState(false);
-  const [retry, setRetry] = useState(0);
-  useEffect(() => {
-    if (!open) return;
-    let active = true;
-    setFailed(false);
-    setOptions(undefined);
-    void api<ModelOptions>("/api/model-options").then(
-      (next) => {
-        if (active) setOptions(next);
-      },
-      () => {
-        if (active) setFailed(true);
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [open, revision, retry]);
+  const { options, failed, retry } = useModelOptions(open, revision);
   const connection = options?.models.find(
     (model) =>
       model.id === value?.connectionId &&
@@ -114,7 +95,7 @@ export function AutoModelSettings({
             <button
               className="btn-text theme-secondary"
               type="button"
-              onClick={() => setRetry((value) => value + 1)}
+              onClick={retry}
             >
               再試行
             </button>

@@ -1,7 +1,12 @@
 import { useEffect, useId, useRef, useState } from "react";
 import "./workspace-register.css";
 import { fetchTimelinePost } from "./api.js";
-import { ListToolbar, PostTime, ThreadLink } from "./workspace-list.js";
+import {
+  hasUnreadPost,
+  ListToolbar,
+  PostTime,
+  ThreadLink,
+} from "./workspace-list.js";
 import { Icon } from "./icons.js";
 import { Post, PostFile, actors, kindLabel } from "./project-timeline.js";
 import { DeliveryBody, ProjectAnswer } from "./project-response.js";
@@ -9,9 +14,6 @@ import type { ProjectPost } from "../src/project-timeline.js";
 import type { WorkspaceThread, WorkspaceDocument } from "../src/workspace.js";
 import type { ReactNode } from "react";
 
-function unread(t: WorkspaceThread) {
-  return !!t.notice && t.notice.id > t.readThrough;
-}
 function OriginalPost({
   session,
   id,
@@ -124,7 +126,7 @@ function ReportRow({
   onOpen: (button: HTMLButtonElement) => void;
 }) {
   const notice = thread.notice;
-  const isUnread = unread(thread);
+  const isUnread = hasUnreadPost(thread);
   const kind =
     thread.status === "decision"
       ? "回答待ち"
@@ -160,32 +162,18 @@ type MailHandlers = {
   mark: (session: string, id: number) => void;
 };
 export function Inbox({
-  initial,
-  decisionsOnly,
   threads,
   open,
   answer,
   busy,
   mark,
 }: MailHandlers & {
-  initial?: WorkspaceThread;
-  decisionsOnly?: boolean;
   threads: WorkspaceThread[];
 }) {
-  const [filter, setFilter] = useState<"all" | "unread" | "decision">(
-      decisionsOnly ? "decision" : "all",
-    ),
+  const [filter, setFilter] = useState<"all" | "unread" | "decision">("all"),
     [selection, setSelection] = useState<
       { session: string; postId?: number; questionId?: number } | undefined
-    >(
-      initial
-        ? {
-            session: initial.id,
-            postId: initial.notice?.id,
-            questionId: initial.question?.entryId,
-          }
-        : undefined,
-    ),
+    >(),
     [query, setQuery] = useState("");
   const mail = threads
     .filter((t) => !t.archived && (t.notice || t.question))
@@ -194,7 +182,7 @@ export function Inbox({
     );
   const group = {
     all: mail,
-    unread: mail.filter(unread),
+    unread: mail.filter(hasUnreadPost),
     decision: mail.filter((t) => t.status === "decision"),
   };
   const text = query.trim().toLocaleLowerCase();
@@ -374,24 +362,20 @@ function documentKind(d: WorkspaceDocument) {
   return d.file ? "パッチ" : d.written ? "文書" : "完了報告";
 }
 
-export function DeliveryList({
+function DeliveryList({
   items,
   open,
   mark,
-  columns = false,
 }: {
   items: WorkspaceDocument[];
   mark: (session: string, id: number) => void;
   open: (id: string) => void;
-  columns?: boolean;
 }) {
   const [expanded, setExpanded] = useState("");
   const listId = useId();
   return (
     <div className="delivery-register">
-      {columns && items.length > 0 && (
-        <RegisterColumns kind="種類" date="納品日時" />
-      )}
+      {items.length > 0 && <RegisterColumns kind="種類" date="納品日時" />}
       {items.map((d) => {
         const key = d.session + ":" + d.id;
         const expandedHere = key === expanded;
@@ -480,12 +464,7 @@ export function Documents({
           setLimit(30);
         }}
       />
-      <DeliveryList
-        items={visible.slice(0, limit)}
-        open={open}
-        mark={mark}
-        columns
-      />
+      <DeliveryList items={visible.slice(0, limit)} open={open} mark={mark} />
       {!visible.length && (
         <p className="portal-empty">
           {items.length

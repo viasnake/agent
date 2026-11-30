@@ -1,31 +1,85 @@
+import type { MouseEvent } from "react";
 import { Icon } from "./icons.js";
 
 export const workspaceViews = {
-  home: { label: "ホーム", icon: "home" },
-  inbox: { label: "受信箱", icon: "inbox" },
   board: { label: "掲示板", icon: "board" },
+  inbox: { label: "受信箱", icon: "inbox" },
   documents: { label: "成果物", icon: "library" },
   activity: { label: "更新履歴", icon: "timeline" },
 } as const;
 export type WorkspaceView = keyof typeof workspaceViews;
 
 export function workspaceView(query: URLSearchParams): WorkspaceView {
-  const isThread = query.has("thread") || query.has("project");
+  const isThread =
+    query.has("thread") || query.has("project") || query.has("new");
   const value = isThread
     ? query.get("from")
     : (query.get("view") ?? query.get("projects"));
   return value && Object.hasOwn(workspaceViews, value)
     ? (value as WorkspaceView)
-    : isThread
-      ? "board"
-      : "home";
+    : "board";
 }
 
-export function threadUrl(id: string, from: WorkspaceView) {
-  const query = new URLSearchParams({ thread: id });
-  if (from !== "board") query.set("from", from);
+function forumLocation(query: URLSearchParams, view: WorkspaceView) {
+  const origin = new URLSearchParams(location.search);
+  if (view === "board" && workspaceView(origin) === "board") {
+    for (const name of ["filter", "q", "page"]) {
+      const value = origin.get(name);
+      if (value) query.set(name, value);
+    }
+  }
   return "?" + query;
 }
+
+export function workspaceUrl(view: WorkspaceView) {
+  return "?view=" + view;
+}
+
+export function workspaceReturnUrl(view: WorkspaceView) {
+  return forumLocation(new URLSearchParams({ view }), view);
+}
+
+const locationChanges = new EventTarget();
+
+export function navigate(search: string, replace = false) {
+  if (location.search === search) return;
+  if (replace)
+    history.replaceState(history.state, "", location.pathname + search);
+  else history.pushState(null, "", location.pathname + search);
+  locationChanges.dispatchEvent(new Event("change"));
+}
+
+export function subscribeLocation(listener: () => void) {
+  locationChanges.addEventListener("change", listener);
+  window.addEventListener("popstate", listener);
+  return () => {
+    locationChanges.removeEventListener("change", listener);
+    window.removeEventListener("popstate", listener);
+  };
+}
+
+export function threadUrl(id: string | null, from: WorkspaceView) {
+  const query = new URLSearchParams(id ? { thread: id } : { new: "" });
+  if (from !== "board") query.set("from", from);
+  return forumLocation(query, from);
+}
+
+export function followLink(
+  event: MouseEvent<HTMLAnchorElement>,
+  open: () => void,
+) {
+  if (
+    event.button ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    event.altKey
+  )
+    return;
+  event.preventDefault();
+  open();
+}
+
 export function WorkspaceNav({
   current,
   drawerOpen,
@@ -44,8 +98,8 @@ export function WorkspaceNav({
       inert={drawerOpen}
     >
       {(Object.keys(workspaceViews) as WorkspaceView[]).map((view) => (
-        <button
-          type="button"
+        <a
+          href={workspaceUrl(view)}
           className="portal-tab"
           key={view}
           title={workspaceViews[view].label}
@@ -53,11 +107,11 @@ export function WorkspaceNav({
           aria-current={
             view === current ? (insideThread ? "location" : "page") : undefined
           }
-          onClick={() => onOpen(view)}
+          onClick={(event) => followLink(event, () => onOpen(view))}
         >
           <Icon name={workspaceViews[view].icon} />
           <span className="portal-tab-label">{workspaceViews[view].label}</span>
-        </button>
+        </a>
       ))}
     </nav>
   );

@@ -1,7 +1,6 @@
 /* Mail and deliveries align their subjects, types, and dates in the same columns. */
 .mail-list,
 .delivery-register {
-  --register-inset: clamp(12px, 2cqi, 22px);
   --register-fields: minmax(0, 1fr) minmax(6rem, 17%) minmax(6rem, 14%);
   container: records / inline-size;
   min-width: 0;
@@ -15,8 +14,7 @@
   min-width: 0;
 }
 .register-columns {
-  padding: 8px calc(var(--register-inset) + 22px) 8px
-    calc(var(--register-inset) + 24px);
+  padding: 8px calc(var(--list-inset) + 20px) 8px calc(var(--list-inset) + 22px);
   background: var(--bs-bg-1);
   border-bottom: 1px solid var(--bs-border-muted);
   color: var(--bs-fg-2);
@@ -31,10 +29,10 @@
   display: grid;
   grid-template-columns: 14px minmax(0, 1fr) 12px;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   width: 100%;
   border: 0;
-  padding: 13px var(--register-inset);
+  padding: 12px var(--list-inset);
   background: var(--bs-bg-body);
   color: var(--bs-fg-body);
   text-align: start;
@@ -110,7 +108,7 @@
   transform: rotate(180deg);
 }
 .file-preview {
-  padding: 12px var(--register-inset) 14px calc(var(--register-inset) + 24px);
+  padding: 12px var(--list-inset) 14px calc(var(--list-inset) + 22px);
   overflow-wrap: anywhere;
 }
 .file-preview .delivered-sheet {
@@ -137,7 +135,7 @@
 }
 .mail-reader {
   min-width: 0;
-  padding: 16px clamp(16px, 2.5cqi, 32px) 24px;
+  padding: 16px var(--page-gutter) 24px;
   overflow-wrap: anywhere;
 }
 .reader-navigation {
@@ -146,7 +144,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 4px 12px;
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 .mail-reader h2 {
   margin: 0;
@@ -200,7 +198,7 @@
     min-height: auto;
   }
   .mail-reader {
-    padding: 8px 15px 18px;
+    padding: 8px var(--list-inset) 16px;
   }
   .reader-navigation {
     margin-bottom: 8px;

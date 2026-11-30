@@ -186,7 +186,7 @@ printf 'CSV verified'`,
         await route.abort("failed");
       } else await route.continue();
     });
-    await page.getByRole("button", { name: "送る", exact: true }).click();
+    await page.getByRole("button", { name: "投稿する", exact: true }).click();
     await until(async () => lost);
     await page.locator("#send").waitFor({ state: "visible" });
     await page.waitForFunction(
@@ -203,7 +203,7 @@ printf 'CSV verified'`,
     }
     await page.getByRole("button", { name: "通知を閉じる" }).click();
     await page.locator("#error").waitFor({ state: "hidden" });
-    await page.getByRole("button", { name: "送る", exact: true }).click();
+    await page.getByRole("button", { name: "返信する", exact: true }).click();
     const runDetails = page.locator(".run-details");
     const runSummary = runDetails.locator(":scope > summary");
     const intermediate = runDetails.getByText("途中経過の報告です。", {
@@ -375,7 +375,7 @@ printf 'CSV verified'`,
       );
       await assertReadable(page.locator("#message"), "::placeholder");
       const create = page.getByRole("button", {
-        name: "依頼を書く",
+        name: "スレッドを作成",
         exact: true,
       });
       await assertReadable(create);
@@ -457,7 +457,7 @@ printf 'CSV verified'`,
       answer("stale"),
     ]);
     await page.locator("#message").fill("停止と再開を確認して");
-    await page.getByRole("button", { name: "送る", exact: true }).click();
+    await page.getByRole("button", { name: "返信する", exact: true }).click();
     await until(async () =>
       readFile(join(f.root, "work/conversations", id, "started")).then(
         () => true,
@@ -489,7 +489,7 @@ printf 'CSV verified'`,
             `/api/conversations/${id}/messages` &&
           response.request().method() === "POST",
       ),
-      page.getByRole("button", { name: "送る", exact: true }).click(),
+      page.getByRole("button", { name: "返信する", exact: true }).click(),
     ]);
     assert.equal(steeringResponse.status(), 202);
     await until(async () => (await f.service.view(id)).pendingInputs === 1);
@@ -944,9 +944,7 @@ test("sidebar scrolling stays within the session list at short desktop and mobil
         await page
           .getByRole("button", { name: "スレッド一覧を開く", exact: true })
           .click();
-      const fixed = page.locator(
-        ".sidebar-header, .session-list-controls, .sidebar-footer",
-      );
+      const fixed = page.locator(".session-list-controls, .sidebar-footer");
       const bounds = () =>
         fixed.evaluateAll((nodes) =>
           nodes.map((node) => {
@@ -977,7 +975,7 @@ test("sidebar scrolling stays within the session list at short desktop and mobil
         await list.evaluate((node) => node.scrollWidth <= node.clientWidth),
         true,
       );
-      await page.locator(".sidebar-header").hover();
+      await page.locator(".session-list-controls").hover();
       await page.mouse.wheel(0, 5000);
       assert.deepEqual(await bounds(), before);
       assert.equal(

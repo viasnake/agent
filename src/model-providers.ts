@@ -4,7 +4,14 @@ import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { googleVertexProvider } from "@earendil-works/pi-ai/providers/google-vertex";
 import { amazonBedrockProvider } from "@earendil-works/pi-ai/providers/amazon-bedrock";
-import type { CredentialStore, Models, Provider } from "@earendil-works/pi-ai";
+import {
+  getSupportedThinkingLevels,
+  type Api,
+  type CredentialStore,
+  type Model,
+  type Models,
+  type Provider,
+} from "@earendil-works/pi-ai";
 import { z } from "zod";
 import { AppError } from "./security.js";
 import type { ModelConfig } from "./settings.js";
@@ -164,6 +171,29 @@ export function modelCatalogs(): Record<ModelConfig["provider"], string[]> {
     ]),
   ) as Record<ModelConfig["provider"], string[]>;
 }
+
+export function supportedModelEfforts(model: Model<Api>) {
+  // The local Bedrock adapter cannot send or replay thinking blocks.
+  return model.reasoning && model.api !== "bedrock-converse-stream"
+    ? getSupportedThinkingLevels(model)
+    : [];
+}
+
+export function modelEffortLevels(config: ModelConfig, ids: string[]) {
+  const levels: Record<
+    string,
+    ReturnType<typeof supportedModelEfforts>
+  > = Object.create(null);
+  if (!ids.length) return levels;
+  const selected = new Set(ids);
+  for (const model of modelProvider(config).getModels()) {
+    if (!selected.has(model.id)) continue;
+    const supported = supportedModelEfforts(model);
+    if (supported.length) levels[model.id] = supported;
+  }
+  return levels;
+}
+
 export function modelProvider(config: ModelConfig): Provider {
   if (
     config.provider !== "google-vertex" &&

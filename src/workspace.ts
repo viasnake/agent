@@ -16,7 +16,9 @@ export type WorkspaceDocument = FiledPost & {
   title: string;
   archived: boolean;
 };
+type Poster = Pick<ProjectPost, "actor" | "name">;
 export type WorkspaceThread = ProjectRow & {
+  lastPoster?: Poster;
   notice?: WorkspaceNotice;
 };
 export type WorkspaceOverview = {
@@ -26,6 +28,7 @@ export type WorkspaceOverview = {
 
 type Index = {
   through: number;
+  lastPoster?: Poster;
   notice?: WorkspaceNotice;
   documents: FiledPost[];
 };
@@ -71,8 +74,9 @@ export async function indexThread(
       end - index.through,
     );
     for (const post of page.posts) {
-      if (!incoming.has(post.kind)) continue;
       const { id, at, kind, actor, name, model } = post;
+      if (id === count) index.lastPoster = { actor, name };
+      if (!incoming.has(kind)) continue;
       const notice = {
         id,
         at,

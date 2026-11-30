@@ -159,9 +159,9 @@ test("browser displays credentials and shares them with every session in light a
       0,
     );
     await page
-      .getByRole("textbox", { name: "メッセージ", exact: true })
+      .getByRole("textbox", { name: "依頼内容", exact: true })
       .fill("確認してください");
-    await page.getByRole("button", { name: "送る", exact: true }).click();
+    await page.getByRole("button", { name: "投稿する", exact: true }).click();
     await page
       .locator(".assistant-message[data-entry-id] .markdown")
       .getByText("完了", { exact: true })

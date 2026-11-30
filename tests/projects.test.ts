@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   fauxAssistantMessage,
+  fauxProvider,
   fauxToolCall,
   type FauxResponseFactory,
 } from "@earendil-works/pi-ai";
@@ -756,12 +757,20 @@ test("new specialist evidence continues an unfinished project; repeated status a
 });
 
 test("a project freezes its worker pool and reviewer at admission and charges every model to the same run", async (t) => {
-  const f = await fixture();
-  t.after(() => f.service.close());
   const connectionId = randomUUID();
   const otherConnection = randomUUID();
-  const worker = { connectionId, model: "gpt-4.1-mini" };
-  const reviewer = { connectionId: otherConnection, model: "gpt-4.1" };
+  const worker = { connectionId, model: "gpt-5-mini" };
+  const reviewer = { connectionId: otherConnection, model: "gpt-5" };
+  const faux = fauxProvider({
+    tokensPerSecond: Infinity,
+    models: [
+      { id: "faux-1" },
+      { id: worker.model, reasoning: true },
+      { id: reviewer.model, reasoning: true },
+    ],
+  });
+  const f = await fixture([], { provider: faux.provider });
+  t.after(() => f.service.close());
   const settings = {
     models: [
       {
@@ -769,8 +778,14 @@ test("a project freezes its worker pool and reviewer at admission and charges ev
         provider: "openai",
         key: "fixture-key-one",
         model: "faux-1",
+        efforts: { [worker.model]: "low" },
       },
-      { id: otherConnection, provider: "openai", key: "fixture-key-two" },
+      {
+        id: otherConnection,
+        provider: "openai",
+        key: "fixture-key-two",
+        efforts: { [reviewer.model]: "high" },
+      },
     ],
     defaultModel: connectionId,
     mcp: [],
@@ -790,8 +805,12 @@ test("a project freezes its worker pool and reviewer at admission and charges ev
     true,
   );
   const seen: [string, string][] = [];
-  const report: FauxResponseFactory = (context, _options, _state, model) => {
+  const report: FauxResponseFactory = (context, options, _state, model) => {
     const input = JSON.parse(String(context.messages.at(-1)!.content));
+    assert.equal(
+      options?.reasoning,
+      model.id === worker.model ? "low" : "high",
+    );
     seen.push([input.role, model.id]);
     return fauxAssistantMessage(
       JSON.stringify({
@@ -800,11 +819,12 @@ test("a project freezes its worker pool and reviewer at admission and charges ev
       }),
     );
   };
-  f.faux.setResponses([
+  faux.setResponses([
     async (_context, _options, _state, model) => {
       assert.equal(model.id, "faux-1");
       await f.service.saveSettings({
         ...settings,
+        models: settings.models.map((model) => ({ ...model, efforts: {} })),
         revision: 1,
         projectModels: null,
       });
@@ -833,7 +853,8 @@ test("a project freezes its worker pool and reviewer at admission and charges ev
       deliverable: "12件成功。",
       evidence: "依頼文の試験結果",
     }),
-    (_context, _options, _state, model) => {
+    (_context, options, _state, model) => {
+      assert.equal(options?.reasoning, "high");
       seen.push(["レビュー", model.id]);
       return fauxAssistantMessage(
         '{"verdict":"accept","reason":"元の記録と一致","quotes":["12件成功"]}',

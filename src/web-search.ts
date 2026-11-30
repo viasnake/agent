@@ -1,4 +1,4 @@
-import type { Api, Model, Models } from "@earendil-works/pi-ai";
+import type { Api, Model, Models, ThinkingLevel } from "@earendil-works/pi-ai";
 import { defineExtension } from "@earendil-works/pi-durable";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { z } from "zod";
@@ -33,6 +33,7 @@ export async function searchOpenAI(
   query: string,
   sessionId: string,
   signal: AbortSignal,
+  reasoning?: ThinkingLevel,
 ) {
   let searched = false;
   let receivedBytes = 0;
@@ -48,6 +49,7 @@ export async function searchOpenAI(
       sessionId,
       signal,
       cacheRetention: "none",
+      ...(reasoning && { reasoning }),
       fetch: (input, init) => fetch(input, { ...init, redirect: "error" }),
       onPayload: (payload) => ({
         ...(payload as object),

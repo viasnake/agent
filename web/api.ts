@@ -2,6 +2,7 @@ import type { PendingQuestion } from "../src/choices.js";
 import type { LongCommand } from "../src/long-command.js";
 import type { ConversationUsage } from "../src/usage.js";
 import type { ModelSelection } from "../src/state.js";
+import type { ModelEffort } from "../src/settings.js";
 
 export type Message = {
   role: string;
@@ -223,6 +224,8 @@ export type ModelOptions = {
     provider?: string;
     available: boolean;
     catalog?: string[];
+    effortLevels?: Record<string, ModelEffort[]>;
+    efforts?: Record<string, ModelEffort>;
     error?: string;
   }[];
   initialModel: string | null;
@@ -236,7 +239,28 @@ export function modelChoiceId(modelId: string, model?: string) {
 
 export const autoModelChoiceId = modelChoiceId("auto", "auto");
 
-export function modelChoices(options: ModelOptions) {
+export type ModelChoice = {
+  id: string;
+  name: string;
+  group: string;
+  connectionId: string;
+  model: string;
+  available: boolean;
+  effort?: ModelEffort;
+  effortLevels?: ModelEffort[];
+};
+
+export const effortLabels: Record<ModelEffort, string> = {
+  off: "オフ",
+  minimal: "最小",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "非常に高い",
+  max: "最大",
+};
+
+export function modelChoices(options: ModelOptions): ModelChoice[] {
   const manual = options.models
     .filter((connection) => connection.available)
     .flatMap((connection) =>
@@ -255,6 +279,8 @@ export function modelChoices(options: ModelOptions) {
         connectionId: connection.id,
         model,
         available: connection.available,
+        effort: connection.efforts?.[model],
+        effortLevels: connection.effortLevels?.[model],
       })),
     );
   return options.autoAvailable

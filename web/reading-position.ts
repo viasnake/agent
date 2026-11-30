@@ -1,11 +1,20 @@
 import { useLayoutEffect, useRef } from "react";
 
 function readerAnchor(viewport: HTMLElement) {
-  const top = viewport.getBoundingClientRect().top;
-  const element = [
-    ...viewport.querySelectorAll<HTMLElement>("[data-entry-id]"),
-  ].find((node) => node.getBoundingClientRect().bottom > top);
-  return element ? { element, top: element.getBoundingClientRect().top } : null;
+  const bounds = viewport.getBoundingClientRect();
+  let partial: { element: HTMLElement; top: number } | null = null;
+  for (const element of viewport.querySelectorAll<HTMLElement>(
+    "[data-entry-id]",
+  )) {
+    const { top, bottom } = element.getBoundingClientRect();
+    if (top >= bounds.bottom) break;
+    if (bottom <= bounds.top) continue;
+    // Reflow can move the tail of a partially visible post completely out of view.
+    // Prefer a visible leading edge, with the spanning post as a fallback.
+    if (top >= bounds.top) return { element, top };
+    partial = { element, top };
+  }
+  return partial;
 }
 
 // Assistant UI owns message growth, history prepends and explicit navigation.

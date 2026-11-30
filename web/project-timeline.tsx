@@ -16,6 +16,7 @@ import type {
 } from "../src/project-timeline.js";
 import type { PendingQuestion } from "../src/choices.js";
 import { api, type View } from "./api.js";
+import { PostByline } from "./thread-post.js";
 import { ThreadLink } from "./workspace-list.js";
 import { Icon } from "./icons.js";
 
@@ -45,10 +46,6 @@ export const actors = {
   reviewer: projectRoles.reviewer,
   system: "システム",
 };
-const time = new Intl.DateTimeFormat("ja-JP", {
-  hour: "2-digit",
-  minute: "2-digit",
-});
 const date = new Intl.DateTimeFormat("ja-JP", {
   year: "numeric",
   month: "long",
@@ -80,13 +77,14 @@ export function Post({
   children?: ReactNode;
 }) {
   const name = post.name || actors[post.actor];
-  const timestamp = (
-    <time
-      dateTime={new Date(post.at).toISOString()}
-      title={`${new Date(post.at).toLocaleString("ja-JP")} · 投稿 #${post.id}`}
-    >
-      {time.format(post.at)}
-    </time>
+  const byline = (
+    <PostByline
+      author={name}
+      model={post.model}
+      kind={kindLabel[post.kind]}
+      number={project ? undefined : post.id}
+      at={post.at}
+    />
   );
   if ((post.kind === "start" || post.kind === "review") && !project) {
     return (
@@ -96,10 +94,7 @@ export function Post({
       >
         <details className="start-notice">
           <summary>
-            <span className="post-kind">{kindLabel[post.kind]}</span>
-            <span>{name}</span>
-            {post.model && <small className="post-model">{post.model}</small>}
-            {timestamp}
+            {byline}
             <Icon name="chevron" />
           </summary>
           <p>{post.text}</p>
@@ -116,12 +111,7 @@ export function Post({
     >
       <div className="post-main">
         {project}
-        <header>
-          <span className="post-kind">{kindLabel[post.kind]}</span>
-          <strong>{name}</strong>
-          {post.model && <span className="post-model">{post.model}</span>}
-          {timestamp}
-        </header>
+        <header>{byline}</header>
         {currentAction ?? <p>{post.text}</p>}
         {post.deliverable && !currentAction && (
           <ProjectDeliverable
@@ -212,7 +202,7 @@ export function ProjectTimeline({
   const revised =
     !!project.currentInstruction &&
     project.currentInstruction !== project.brief;
-  const request = project.currentInstruction || project.brief;
+  const original = project.brief || project.currentInstruction;
   const [rows, setRows] = useState(latest.posts),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
@@ -359,18 +349,18 @@ export function ProjectTimeline({
             </div>
           )}
           <div className="thread-record-details">
-            {request && (
+            {original && (
               <details className="topic-request">
                 <summary>
-                  依頼内容
+                  <b>元の依頼</b>
+                  <span className="original-preview">{original}</span>
                   <Icon name="chevron" />
                 </summary>
-                {revised && <b>現在の依頼</b>}
-                <p>{request}</p>
+                <p>{original}</p>
                 {revised && project.brief && (
                   <>
-                    <b>最初の依頼</b>
-                    <p>{project.brief}</p>
+                    <b>現在の依頼</b>
+                    <p>{project.currentInstruction}</p>
                   </>
                 )}
               </details>
