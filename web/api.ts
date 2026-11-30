@@ -139,6 +139,22 @@ export async function api<T>(
   }
   throw new Error("接続を更新できませんでした");
 }
+export async function fetchTimelinePost(
+  session: string,
+  id: number,
+  signal: AbortSignal,
+) {
+  const page = await api<import("../src/project-timeline.js").TimelinePage>(
+    `/api/conversations/${session}/timeline?before=${id + 1}&limit=1`,
+    "GET",
+    undefined,
+    signal,
+  );
+  const post = page.posts[0];
+  if (post?.id !== id) throw new Error("投稿が見つかりません");
+  return post;
+}
+
 // Persist request identity, never message text or attachment contents. A lost response reuses the same ID.
 export async function requestId(key: string, body: unknown): Promise<string> {
   const digest = Array.from(

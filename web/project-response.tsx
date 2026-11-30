@@ -1,4 +1,4 @@
-import { api } from "./api.js";
+import { fetchTimelinePost } from "./api.js";
 import { Icon } from "./icons.js";
 import type { TimelinePage } from "../src/project-timeline.js";
 import { useEffect, useState } from "react";
@@ -84,19 +84,9 @@ export function ProjectDeliverable({
     if (!open || text || loaded || !postId) return;
     const abort = new AbortController();
     setError("");
-    void api<TimelinePage>(
-      `/api/conversations/${session}/timeline?before=${postId + 1}&limit=1`,
-      "GET",
-      undefined,
-      abort.signal,
-    )
-      .then((page) => {
-        const post = page.posts[0];
-        if (
-          post?.id !== postId ||
-          post.kind !== "delivery" ||
-          !post.deliverable
-        )
+    void fetchTimelinePost(session, postId, abort.signal)
+      .then((post) => {
+        if (post.kind !== "delivery" || !post.deliverable)
           throw new Error("納品本文を取得できませんでした");
         if (!abort.signal.aborted) setLoaded(post);
       })

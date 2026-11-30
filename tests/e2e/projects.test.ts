@@ -164,10 +164,10 @@ test("one directive starts a project; the portfolio shows independent teams and 
         const sample = document.createElement("span");
         document.body.append(sample);
         const surfaces = {
-          ".portal-compose": "--bs-primary-bg",
+          "#new-conversation": "--bs-primary-bg",
           ".project-dashboard": "--bs-bg-1",
           ".sidebar": "--bs-bg-1",
-          ".portal-bar": "--bs-bg-body",
+          ".workspace-nav": "--bs-bg-1",
         };
         const mismatches = Object.entries(surfaces).filter(
           ([selector, token]) => {
@@ -203,7 +203,10 @@ test("one directive starts a project; the portfolio shows independent teams and 
     await dash.getByText("背景", { exact: true }).click();
     await background.waitFor();
     await dash.getByText("背景", { exact: true }).click();
-    await dash.getByText("本文を読む", { exact: true }).click();
+    const delivery = dash.getByRole("region", { name: "最近の納品" });
+    await delivery
+      .getByRole("button", { name: /障害後の問い合わせ案内/ })
+      .click();
     await dash.getByRole("heading", { name: "お問い合わせの際に" }).waitFor();
     const proof = dash.locator(".delivered-proof");
     assert.equal(await proof.locator("p").isVisible(), false);
@@ -213,6 +216,10 @@ test("one directive starts a project; the portfolio shows independent teams and 
       await dash.locator(".delivered-proof").innerText(),
       /依頼 · 請求番号と発行日を添えて/,
     );
+    await delivery.getByRole("link", { name: "元のスレッドを開く" }).click();
+    await page.reload();
+    await page.getByRole("button", { name: "ホームに戻る" }).click();
+    await dash.getByRole("heading", { name: "ホーム", exact: true }).waitFor();
     await page
       .getByRole("navigation", { name: "ワークスペース" })
       .getByRole("button", { name: "掲示板" })
@@ -249,7 +256,7 @@ test("one directive starts a project; the portfolio shows independent teams and 
     const intro = page.getByLabel("スレッドの概要");
     await intro.getByText("本文を読む", { exact: true }).click();
     await intro.getByRole("heading", { name: "お問い合わせの際に" }).waitFor();
-    await intro.getByRole("button", { name: "掲示板" }).click();
+    await page.getByRole("button", { name: "掲示板に戻る" }).click();
     await board.waitFor();
     await page.getByRole("button", { name: "更新履歴" }).click();
     await dash.locator(".recent-posts .post-question").waitFor();
@@ -301,6 +308,31 @@ test("one directive starts a project; the portfolio shows independent teams and 
       path: "test-results/groupware-inbox.png",
       animations: "disabled",
     });
+    await page.setViewportSize({ width: 390, height: 844 });
+    const returnToList = reader.getByRole("button", { name: "報告一覧に戻る" });
+    await returnToList.click();
+    assert.equal(await reader.isVisible(), false);
+    const notice = dash
+      .locator(".mail-list")
+      .getByRole("button", { name: /次回リリースの告知を準備/ });
+    await page.waitForFunction(() =>
+      document.activeElement?.matches(".mail-list .mail-row"),
+    );
+    assert.equal(
+      await notice.evaluate((el) => document.activeElement === el),
+      true,
+    );
+    await notice.press("Enter");
+    await returnToList.waitFor();
+    await reader
+      .getByRole("group", { name: "先行案内はどの利用者に届けますか？" })
+      .waitFor();
+    assert.equal(await dash.locator(".mail-list").isVisible(), false);
+    await page.screenshot({
+      path: "test-results/workspace-mobile-reader.png",
+      animations: "disabled",
+    });
+    await page.setViewportSize({ width: 1320, height: 900 });
     await dash.getByRole("button", { name: "自由回答" }).click();
     await dash
       .getByRole("textbox", { name: "質問への回答" })

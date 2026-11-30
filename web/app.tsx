@@ -1,5 +1,7 @@
 import {
   WorkspaceNav,
+  workspaceViews,
+  threadUrl,
   workspaceView,
   type WorkspaceView,
 } from "./workspace-nav.js";
@@ -60,7 +62,6 @@ type ThreadProps = {
   timelineVisible: boolean;
   onHistory: () => void;
   onReports: () => void;
-  onBoard: () => void;
   draftId: string | null;
   view: View | null;
   entries: Entry[];
@@ -107,7 +108,6 @@ function Chat({
   timelineVisible,
   onHistory,
   onReports,
-  onBoard,
   draftId,
   view,
   entries,
@@ -209,7 +209,6 @@ function Chat({
             <ProjectTimeline
               key={view.project.id}
               project={view.project}
-              onBoard={onBoard}
               latest={view.timeline}
               question={view.question}
               active={view.conversation.status === "running"}
@@ -689,12 +688,17 @@ function App() {
     setSettingsOpen(false);
     setSidebar(false);
   }
-  function select(id: string | null, updateUrl = true) {
+  function select(
+    id: string | null,
+    updateUrl = true,
+    from: WorkspaceView = workspacePage,
+  ) {
+    setWorkspacePage(from);
     setDashboard(false);
     setSearchOpen(false);
     setSettingsOpen(false);
     setMemoryDraft(null);
-    if (updateUrl) navigate(id ? "?thread=" + encodeURIComponent(id) : "?new");
+    if (updateUrl) navigate(id ? threadUrl(id, from) : "?new");
     setSidebar(false);
     // Reselecting the visible conversation must preserve its subscription and draft.
     if (id !== null && selectedRef.current === id) {
@@ -737,7 +741,7 @@ function App() {
       ) {
         openWorkspace(workspaceView(query), false);
       } else {
-        select(threadFromUrl(query), false);
+        select(threadFromUrl(query), false, workspaceView(query));
       }
     };
     window.addEventListener("popstate", restore);
@@ -987,7 +991,11 @@ function App() {
         id = created.id;
         setDraftAuto(false);
         saveDraft(null, "");
-        history.replaceState(null, "", location.pathname + "?thread=" + id);
+        history.replaceState(
+          null,
+          "",
+          location.pathname + threadUrl(id, workspacePage),
+        );
         attachmentDrafts.current.delete("new");
         // Keep the composer mounted so a rejected/lost response can restore its draft.
         selectedRef.current = id;
@@ -1283,18 +1291,13 @@ function App() {
       id="app"
       className={`app-shell ${collapsed ? "sidebar-collapsed" : ""}`}
     >
-      <header className="portal-bar">
-        <div className="portal-brand">
-          <span className="portal-logo">
-            <Icon name="board" />
-          </span>
-          Agent
-        </div>
-        <WorkspaceNav
-          current={dashboard && !settingsOpen ? workspacePage : undefined}
-          onOpen={openWorkspace}
-        />
-      </header>
+      <WorkspaceNav
+        current={
+          !settingsOpen && (dashboard || selected) ? workspacePage : undefined
+        }
+        insideThread={!dashboard}
+        onOpen={openWorkspace}
+      />
       {sidebar && (
         <button
           className="sidebar-backdrop"
@@ -1314,7 +1317,7 @@ function App() {
             id="new-conversation"
             aria-label="新しいスレッド"
             title="新しいスレッド"
-            className="btn-text theme-secondary new-conversation"
+            className="btn-solid theme-primary new-conversation"
             disabled={sending || deleting}
             onClick={() => {
               if (!settingsOpen || confirmSettingsExit(settingsDirty))
@@ -1449,7 +1452,21 @@ function App() {
               >
                 <Icon name="menu" />
               </button>
-              <h1 id="title">{view?.conversation.title ?? "新しいスレッド"}</h1>
+              <div className="thread-heading">
+                {selected && (
+                  <button
+                    className="thread-return"
+                    onClick={() => openWorkspace(workspacePage)}
+                    aria-label={workspaceViews[workspacePage].label + "に戻る"}
+                  >
+                    <Icon name="left" />
+                    {workspaceViews[workspacePage].label}
+                  </button>
+                )}
+                <h1 id="title">
+                  {view?.conversation.title ?? "新しいスレッド"}
+                </h1>
+              </div>
               {view?.conversation.parentId && (
                 <button
                   className="btn-text theme-secondary btn-sm icon-button"
@@ -1469,6 +1486,11 @@ function App() {
                     ? projectStatusLabels[view.project.status]
                     : (statuses[currentStatus!] ?? currentStatus)}
                 </span>
+              )}
+              {view?.project?.hasTeamPosts && (
+                <small className="thread-post-count">
+                  {view.project.postCount} 投稿
+                </small>
               )}
               <div id="actions" className="ms-auto">
                 {selected && (
@@ -1729,7 +1751,6 @@ function App() {
                       draftId={selected}
                       historyVisible={tab === "chat"}
                       timelineVisible={timelineVisible}
-                      onBoard={() => openWorkspace("board")}
                       onHistory={() => setTab("chat")}
                       onReports={() => {
                         setTab("timeline");

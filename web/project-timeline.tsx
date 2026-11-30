@@ -15,6 +15,7 @@ import type {
 } from "../src/project-timeline.js";
 import type { PendingQuestion } from "../src/choices.js";
 import { api, type View } from "./api.js";
+import { ThreadLink } from "./workspace-list.js";
 import { Icon } from "./icons.js";
 
 export const kindLabel = {
@@ -53,6 +54,17 @@ const date = new Intl.DateTimeFormat("ja-JP", {
   day: "numeric",
   weekday: "short",
 });
+export function PostFile({ session, file }: { session: string; file: string }) {
+  return (
+    <a
+      className="post-file"
+      href={`/api/conversations/${session}/download?path=${encodeURIComponent(file)}`}
+    >
+      <Icon name="file" />
+      パッチを保存
+    </a>
+  );
+}
 export function Post({
   post,
   session,
@@ -106,13 +118,13 @@ export function Post({
       data-post-id={post.id}
     >
       <div className="post-main">
+        {project}
         <header>
           <strong>{name}</strong>
           {post.model && <span className="post-model">{post.model}</span>}
           <span className="post-kind">{kindLabel[post.kind]}</span>
           {timestamp}
           {number}
-          {project}
         </header>
         <p>{post.text}</p>
         {post.deliverable && (
@@ -138,15 +150,7 @@ export function Post({
               <pre>{post.detail}</pre>
             </details>
           )}
-        {post.file && (
-          <a
-            className="post-file"
-            href={`/api/conversations/${session}/download?path=${encodeURIComponent(post.file)}`}
-          >
-            <Icon name="file" />
-            パッチを保存
-          </a>
-        )}
+        {post.file && <PostFile session={session} file={post.file} />}
         {children}
       </div>
     </article>
@@ -173,10 +177,10 @@ export function RecentPosts({
             post={post}
             session={session}
             project={
-              <button className="post-project" onClick={() => onOpen(session)}>
+              <ThreadLink className="post-project" id={session} onOpen={onOpen}>
                 {title}
                 <Icon name="right" />
-              </button>
+              </ThreadLink>
             }
           />
         </Fragment>
@@ -191,7 +195,6 @@ function combine(rows: ProjectPost[], added: ProjectPost[]) {
 }
 export function ProjectTimeline({
   project,
-  onBoard,
   latest,
   question,
   disabled,
@@ -201,7 +204,6 @@ export function ProjectTimeline({
   active,
 }: {
   project: NonNullable<View["project"]>;
-  onBoard: () => void;
   latest: TimelinePage;
   question?: PendingQuestion;
   disabled: boolean;
@@ -278,16 +280,6 @@ export function ProjectTimeline({
     <div className="timeline-pane" hidden={!visible}>
       <section className="topic-intro" aria-label="スレッドの概要">
         <div className="topic-intro-inner">
-          <div className="topic-path">
-            <button
-              className="btn-text theme-secondary btn-sm"
-              onClick={onBoard}
-            >
-              <Icon name="left" />
-              掲示板
-            </button>
-            <span>{project.postCount} 投稿</span>
-          </div>
           {request && (
             <details className="topic-request">
               <summary>

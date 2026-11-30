@@ -3,11 +3,17 @@ import type {
   WorkspaceOverview,
   WorkspaceThread,
 } from "../src/workspace.js";
-import { Documents, Inbox, postTime, unread } from "./workspace-mail.js";
-import { actors, kindLabel } from "./project-timeline.js";
+import {
+  DeliveryList,
+  Documents,
+  Inbox,
+  ReportRow,
+  unread,
+} from "./workspace-mail.js";
+import { ListToolbar, PostTime, ThreadLink } from "./workspace-list.js";
 import { workspaceViews, type WorkspaceView } from "./workspace-nav.js";
 import { ProjectTeamStatus } from "./project-team.js";
-import { ProjectAnswer, ProjectDeliverable } from "./project-response.js";
+import { ProjectAnswer } from "./project-response.js";
 import { RecentPosts } from "./project-timeline.js";
 import type { PortfolioPost } from "../src/project-timeline.js";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -33,17 +39,12 @@ function StateLabel({ status }: { status: ProjectRow["status"] }) {
     </span>
   );
 }
-const updatedTime = new Intl.DateTimeFormat("ja-JP", {
-  month: "short",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-});
-
 function TopicBoard({
+  limit,
   rows,
   onOpen,
 }: {
+  limit?: number;
   rows: ProjectRow[];
   onOpen: (id: string) => void;
 }) {
@@ -63,7 +64,7 @@ function TopicBoard({
         </tr>
       </thead>
       <tbody>
-        {topics.map((p) => {
+        {topics.slice(0, limit).map((p) => {
           const excerpt =
             p.status === "decision"
               ? p.question?.question
@@ -73,22 +74,9 @@ function TopicBoard({
           return (
             <tr key={p.id}>
               <th scope="row">
-                <a
-                  href={"?thread=" + encodeURIComponent(p.id)}
-                  onClick={(event) => {
-                    if (
-                      event.ctrlKey ||
-                      event.metaKey ||
-                      event.shiftKey ||
-                      event.altKey
-                    )
-                      return;
-                    event.preventDefault();
-                    onOpen(p.id);
-                  }}
-                >
+                <ThreadLink id={p.id} onOpen={onOpen}>
                   {p.title}
-                </a>
+                </ThreadLink>
                 {excerpt && excerpt !== p.title && <p>{excerpt}</p>}
               </th>
               <td>
@@ -96,13 +84,7 @@ function TopicBoard({
               </td>
               <td>
                 {p.lastPostedAt || p.updatedAt ? (
-                  <time
-                    dateTime={new Date(
-                      p.lastPostedAt ?? p.updatedAt,
-                    ).toISOString()}
-                  >
-                    {updatedTime.format(p.lastPostedAt ?? p.updatedAt)}
-                  </time>
+                  <PostTime at={p.lastPostedAt ?? p.updatedAt} />
                 ) : (
                   "—"
                 )}
@@ -137,26 +119,15 @@ function ProjectCard({
       : p.assessment?.verdict === "revise"
         ? p.assessment.reason
         : p.summary || (p.instruction !== p.title ? p.instruction : "");
-  const updated = new Date(p.updatedAt);
   return (
     <article className="work-card">
       <div className="card-heading">
         <h3>
-          <button className="project-link" onClick={() => onOpen(p.id)}>
+          <ThreadLink className="project-link" id={p.id} onOpen={onOpen}>
             {p.title}
-          </button>
+          </ThreadLink>
         </h3>
-        <time
-          dateTime={updated.toISOString()}
-          title={updatedTime.format(updated)}
-        >
-          {updated.toDateString() === new Date().toDateString()
-            ? updated.toLocaleTimeString("ja-JP", {
-                hour: "2-digit",
-                minute: "2-digit",
-              })
-            : updatedTime.format(updated)}
-        </time>
+        <PostTime at={p.updatedAt} />
       </div>
       {showStatus && <StateLabel status={p.status} />}
       {note && <p className="portfolio-summary">{note}</p>}
@@ -173,37 +144,41 @@ function ProjectCard({
   );
 }
 
-function ModuleHeading({
-  icon,
+function HomeSection({
   title,
   count,
-  onOpen,
   action,
+  onOpen,
+  children,
+  className,
 }: {
-  icon: Parameters<typeof Icon>[0]["name"];
   title: string;
-  count?: number;
-  onOpen?: () => void;
-  action?: string;
+  count?: React.ReactNode;
+  action: string;
+  onOpen: () => void;
+  children: React.ReactNode;
+  className?: string;
 }) {
   return (
-    <header className="module-heading">
-      <h2>
-        <span className="module-icon">
-          <Icon name={icon} />
-        </span>
-        {title}{" "}
-        {count !== undefined && <span className="module-count">{count}</span>}
-      </h2>
-      {onOpen && (
-        <button className="portal-link" onClick={onOpen}>
-          {action ?? "一覧へ"}
+    <section
+      className={className ? "home-module " + className : "home-module"}
+      aria-label={title}
+    >
+      <header className="module-heading">
+        <h2>
+          {title}
+          {count !== undefined && <span className="module-count">{count}</span>}
+        </h2>
+        <button type="button" className="portal-link" onClick={onOpen}>
+          {action}
           <Icon name="right" />
         </button>
-      )}
-    </header>
+      </header>
+      {children}
+    </section>
   );
 }
+
 export function ProjectDashboard({
   mode,
   openMode,
@@ -227,7 +202,10 @@ export function ProjectDashboard({
   >("all");
   const [documents, setDocuments] = useState<WorkspaceDocument[] | null>(null);
   const [boardQuery, setBoardQuery] = useState("");
-  const [mailTarget, setMailTarget] = useState<WorkspaceThread>();
+  const [mailTarget, setMailTarget] = useState<WorkspaceThread | "decision">();
+  useEffect(() => {
+    if (mode !== "inbox") setMailTarget(undefined);
+  }, [mode]);
   const documentScope =
     mode === "documents" ? "1" : mode === "home" ? "recent" : undefined;
   const showActivity = mode === "activity";
@@ -357,6 +335,11 @@ export function ProjectDashboard({
     stopped = current.filter(
       (p) => p.status === "interrupted" || p.status === "waiting",
     );
+  function showBoard(next: typeof filter) {
+    setFilter(next);
+    setBoardQuery("");
+    openMode("board");
+  }
   function card(p: ProjectRow) {
     return (
       <ProjectCard
@@ -381,7 +364,7 @@ export function ProjectDashboard({
           </button>
           <h1 id="projects-heading">{workspaceViews[mode].label}</h1>
           <button
-            className="portal-compose btn-solid theme-primary"
+            className="mobile-compose btn-solid theme-primary"
             onClick={onNew}
           >
             <Icon name="plus" /> 依頼を書く
@@ -403,209 +386,128 @@ export function ProjectDashboard({
         {rows && (
           <>
             {mode === "home" && (
-              <>
-                <div className="home-grid">
-                  <div className="home-main">
-                    <section className="home-module home-mail">
-                      <ModuleHeading
-                        icon="inbox"
-                        title="受信箱"
-                        onOpen={() => {
-                          setMailTarget(undefined);
-                          openMode("inbox");
-                        }}
-                        action="受信箱を開く"
-                      />
-                      <div className="home-mail-totals">
-                        <span>
-                          未読 <b>{unreadCount}</b>
-                        </span>
-                        <span>
-                          回答待ち <b>{decisions.length}</b>
-                        </span>
-                      </div>
-                      {decisions.length > 0 && (
-                        <div className="work-decisions">
-                          {decisions.slice(0, 2).map((p) => (
-                            <article className="decision-request" key={p.id}>
-                              <button
-                                className="project-link"
-                                onClick={() => onOpen(p.id)}
-                              >
-                                {p.title}
-                                <Icon name="right" />
-                              </button>
-                              <h3>{p.question!.question}</h3>
-                              <ProjectAnswer
-                                key={p.question!.entryId}
-                                question={p.question!}
-                                busy={!!busy}
-                                onAnswer={(value) => void decide(p, value)}
-                              />
-                              {p.summary ||
-                              (p.assessment &&
-                                "sources" in p.assessment &&
-                                p.assessment.sources?.length) ? (
-                                <details className="decision-context">
-                                  <summary>背景</summary>
-                                  {p.summary && <p>{p.summary}</p>}
-                                  {p.assessment &&
-                                    "sources" in p.assessment &&
-                                    p.assessment.sources?.map(
-                                      ({ label, quote }) => (
-                                        <blockquote
-                                          className="work-source"
-                                          key={quote}
-                                        >
-                                          <strong>{label}</strong>
-                                          {quote}
-                                        </blockquote>
-                                      ),
-                                    )}
-                                </details>
-                              ) : null}
-                            </article>
-                          ))}
-                        </div>
-                      )}
-                      {reports.slice(0, 3).map((t) => (
-                        <button
-                          key={t.id}
-                          className="home-report"
-                          onClick={() => {
-                            setMailTarget(t);
-                            openMode("inbox");
-                          }}
-                        >
-                          <span
-                            className={
-                              "mail-dot" + (unread(t) ? " is-unread" : "")
-                            }
-                          />
-                          <span>
-                            <small>
-                              {kindLabel[t.notice!.kind]} ·{" "}
-                              {t.notice!.name || actors[t.notice!.actor]}
-                            </small>
-                            <strong>{t.title}</strong>
-                          </span>
-                          {postTime(t.notice!.at)}
-                          <Icon name="right" />
-                        </button>
-                      ))}
-                      {!reports.length && !decisions.length && (
-                        <p className="portal-empty">報告はまだありません</p>
-                      )}
-                    </section>
-                    <section className="home-module home-board">
-                      <ModuleHeading
-                        icon="board"
-                        title="最近のスレッド"
-                        onOpen={() => {
-                          setFilter("all");
-                          setBoardQuery("");
-                          openMode("board");
-                        }}
-                        action="掲示板を開く"
-                      />
-                      {current.length ? (
-                        <TopicBoard
-                          rows={[...current]
-                            .sort(
-                              (a, b) =>
-                                (b.lastPostedAt ?? b.updatedAt) -
-                                (a.lastPostedAt ?? a.updatedAt),
-                            )
-                            .slice(0, 6)}
+              <div className="home-grid">
+                {decisions.length > 0 && (
+                  <HomeSection
+                    title="回答待ち"
+                    className="home-decisions"
+                    count={decisions.length}
+                    action="すべて見る"
+                    onOpen={() => {
+                      setMailTarget("decision");
+                      openMode("inbox");
+                    }}
+                  >
+                    {decisions.slice(0, 2).map((p) => (
+                      <article className="decision-request" key={p.id}>
+                        <ThreadLink
+                          className="project-link"
+                          id={p.id}
                           onOpen={onOpen}
-                        />
-                      ) : (
-                        <p className="portal-empty">スレッドはまだありません</p>
-                      )}
-                    </section>
-                  </div>
-                  <div className="home-side">
-                    <section className="home-module home-work">
-                      <ModuleHeading
-                        icon="fork"
-                        title="進行中"
-                        count={working.length}
-                        onOpen={() => {
-                          setFilter("active");
-                          setBoardQuery("");
-                          openMode("board");
-                        }}
-                      />
-                      {working.length ? (
-                        working.slice(0, 4).map(card)
-                      ) : (
-                        <p className="portal-empty">
-                          進行中のスレッドはありません
-                        </p>
-                      )}
-                      {stopped.length > 0 && (
-                        <div className="work-stopped">
-                          <h3>
-                            要確認 <span>{stopped.length}</span>
-                          </h3>
-                          {stopped.map(card)}
-                        </div>
-                      )}
-                    </section>
-                    <section className="home-module home-files">
-                      <ModuleHeading
-                        icon="library"
-                        title="最近の納品"
-                        onOpen={() => openMode("documents")}
-                        action="成果物を開く"
-                      />
-                      {documents?.map((d) => (
-                        <article
-                          className="home-file"
-                          key={d.session + ":" + d.id}
                         >
-                          <small>
-                            {d.file
-                              ? "採用パッチ"
-                              : d.written
-                                ? "文書"
-                                : "完了報告"}{" "}
-                            · {postTime(d.at)}
-                          </small>
-                          <button
-                            className="project-link"
-                            onClick={() => onOpen(d.session)}
-                          >
-                            {d.title}
-                          </button>
-                          <p>{d.text}</p>
-                          {d.written && (
-                            <ProjectDeliverable
-                              session={d.session}
-                              postId={d.id}
-                            />
-                          )}{" "}
-                          {d.file && (
-                            <a
-                              className="work-file"
-                              href={`/api/conversations/${d.session}/download?path=${encodeURIComponent(d.file)}`}
-                            >
-                              パッチを保存
-                            </a>
-                          )}
-                        </article>
-                      ))}
-                      {documents?.length === 0 && (
-                        <p className="portal-empty">新しい納品はありません</p>
-                      )}
-                    </section>
-                  </div>
-                </div>
-              </>
+                          {p.title}
+                          <Icon name="right" />
+                        </ThreadLink>
+                        <h3>{p.question!.question}</h3>
+                        <ProjectAnswer
+                          key={p.question!.entryId}
+                          question={p.question!}
+                          busy={!!busy}
+                          onAnswer={(value) => void decide(p, value)}
+                        />
+                        {p.summary ||
+                        (p.assessment &&
+                          "sources" in p.assessment &&
+                          p.assessment.sources?.length) ? (
+                          <details className="decision-context">
+                            <summary>背景</summary>
+                            {p.summary && <p>{p.summary}</p>}
+                            {p.assessment &&
+                              "sources" in p.assessment &&
+                              p.assessment.sources?.map(({ label, quote }) => (
+                                <blockquote className="work-source" key={quote}>
+                                  <strong>{label}</strong>
+                                  {quote}
+                                </blockquote>
+                              ))}
+                          </details>
+                        ) : null}
+                      </article>
+                    ))}
+                  </HomeSection>
+                )}
+                <HomeSection
+                  title="受信箱"
+                  count={unreadCount ? `未読 ${unreadCount}` : undefined}
+                  action="受信箱を開く"
+                  onOpen={() => {
+                    setMailTarget(undefined);
+                    openMode("inbox");
+                  }}
+                >
+                  {reports.slice(0, 3).map((t) => (
+                    <ReportRow
+                      key={t.id}
+                      thread={t}
+                      onOpen={() => {
+                        setMailTarget(t);
+                        openMode("inbox");
+                      }}
+                    />
+                  ))}
+                  {!reports.length && (
+                    <p className="portal-empty">新しい報告はありません</p>
+                  )}
+                </HomeSection>
+                <HomeSection
+                  title="進行中"
+                  count={working.length}
+                  action="一覧へ"
+                  onOpen={() => showBoard("active")}
+                >
+                  {working.length ? (
+                    working.slice(0, 4).map(card)
+                  ) : (
+                    <p className="portal-empty">進行中のスレッドはありません</p>
+                  )}
+                  {stopped.length > 0 && (
+                    <div className="work-stopped">
+                      <h3>
+                        要確認 <span>{stopped.length}</span>
+                      </h3>
+                      {stopped.map(card)}
+                    </div>
+                  )}
+                </HomeSection>
+                <HomeSection
+                  title="最近のスレッド"
+                  action="掲示板を開く"
+                  onOpen={() => showBoard("all")}
+                >
+                  {current.length ? (
+                    <TopicBoard rows={current} limit={6} onOpen={onOpen} />
+                  ) : (
+                    <p className="portal-empty">スレッドはまだありません</p>
+                  )}
+                </HomeSection>
+                <HomeSection
+                  title="最近の納品"
+                  action="成果物を開く"
+                  onOpen={() => openMode("documents")}
+                >
+                  {documents && (
+                    <DeliveryList items={documents} open={onOpen} mark={mark} />
+                  )}
+                  {documents?.length === 0 && (
+                    <p className="portal-empty">新しい納品はありません</p>
+                  )}
+                </HomeSection>
+              </div>
             )}
             {mode === "inbox" && (
               <Inbox
-                initial={mailTarget}
+                initial={mailTarget === "decision" ? undefined : mailTarget}
+                decisionsOnly={mailTarget === "decision"}
                 threads={all}
                 open={onOpen}
                 busy={!!busy}
@@ -620,7 +522,7 @@ export function ProjectDashboard({
               <Documents items={documents} open={onOpen} mark={mark} />
             )}
             {mode === "activity" && (
-              <section aria-label="最近の報告">
+              <section className="workspace-list" aria-label="最近の報告">
                 {activity ? (
                   <RecentPosts posts={activity} onOpen={onOpen} />
                 ) : (
@@ -629,55 +531,43 @@ export function ProjectDashboard({
               </section>
             )}
             {mode === "board" && (
-              <section aria-label="掲示板">
-                <div className="portal-tools">
-                  <div
-                    className="portfolio-filter"
-                    role="group"
-                    aria-label="表示するスレッド"
-                  >
-                    {(
-                      [
-                        "all",
-                        "decision",
-                        "active",
-                        "delivered",
-                        "archived",
-                      ] as const
-                    ).map((value, i) => (
-                      <button
-                        key={value}
-                        aria-pressed={filter === value}
-                        onClick={() => setFilter(value)}
-                      >
-                        {
-                          [
-                            "すべて",
-                            "回答待ち",
-                            "進行中",
-                            "完了",
-                            "アーカイブ",
-                          ][i]
-                        }{" "}
-                        <span>{groups[value].length}</span>
-                      </button>
-                    ))}
-                  </div>
-                  <label className="portal-search">
-                    <Icon name="search" />
-                    <input
-                      type="search"
-                      aria-label="掲示板を検索"
-                      placeholder="件名・報告・担当で検索"
-                      value={boardQuery}
-                      onChange={(e) => setBoardQuery(e.target.value)}
-                    />
-                  </label>
-                </div>
+              <section className="workspace-list" aria-label="掲示板">
+                <ListToolbar
+                  label="表示するスレッド"
+                  value={filter}
+                  onSelect={setFilter}
+                  options={[
+                    { value: "all", label: "すべて", count: groups.all.length },
+                    {
+                      value: "decision",
+                      label: "回答待ち",
+                      count: groups.decision.length,
+                    },
+                    {
+                      value: "active",
+                      label: "進行中",
+                      count: groups.active.length,
+                    },
+                    {
+                      value: "delivered",
+                      label: "完了",
+                      count: groups.delivered.length,
+                    },
+                    {
+                      value: "archived",
+                      label: "アーカイブ",
+                      count: groups.archived.length,
+                    },
+                  ]}
+                  search="掲示板を検索"
+                  placeholder="件名・報告・担当で検索"
+                  query={boardQuery}
+                  onSearch={setBoardQuery}
+                />
                 {visible.length ? (
                   <TopicBoard rows={visible} onOpen={onOpen} />
                 ) : (
-                  <p className="work-empty">該当するスレッドはありません。</p>
+                  <p className="portal-empty">該当するスレッドはありません。</p>
                 )}
               </section>
             )}

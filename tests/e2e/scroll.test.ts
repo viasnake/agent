@@ -43,9 +43,8 @@ async function assertShell(page: Page) {
     await page
       .locator(".conversation-header")
       .evaluate((node) => node.getBoundingClientRect().top),
-    await page
-      .locator(".portal-bar")
-      .evaluate((node) => node.getBoundingClientRect().bottom),
+    0,
+    "The thread header stays at the top of the viewport",
   );
 }
 async function position(page: Page) {

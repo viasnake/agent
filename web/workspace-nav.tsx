@@ -10,16 +10,29 @@ export const workspaceViews = {
 export type WorkspaceView = keyof typeof workspaceViews;
 
 export function workspaceView(query: URLSearchParams): WorkspaceView {
-  const value = query.get("view") ?? query.get("projects");
+  const isThread = query.has("thread") || query.has("project");
+  const value = isThread
+    ? query.get("from")
+    : (query.get("view") ?? query.get("projects"));
   return value && Object.hasOwn(workspaceViews, value)
     ? (value as WorkspaceView)
-    : "home";
+    : isThread
+      ? "board"
+      : "home";
+}
+
+export function threadUrl(id: string, from: WorkspaceView) {
+  const query = new URLSearchParams({ thread: id });
+  if (from !== "board") query.set("from", from);
+  return "?" + query;
 }
 export function WorkspaceNav({
   current,
+  insideThread,
   onOpen,
 }: {
   current?: WorkspaceView;
+  insideThread: boolean;
   onOpen: (view: WorkspaceView) => void;
 }) {
   return (
@@ -31,7 +44,9 @@ export function WorkspaceNav({
           key={view}
           title={workspaceViews[view].label}
           aria-label={workspaceViews[view].label}
-          aria-current={view === current ? "page" : undefined}
+          aria-current={
+            view === current ? (insideThread ? "location" : "page") : undefined
+          }
           onClick={() => onOpen(view)}
         >
           <Icon name={workspaceViews[view].icon} />

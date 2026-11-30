@@ -1,21 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "./api.js";
+import { fetchTimelinePost } from "./api.js";
+import { ListToolbar, PostTime, ThreadLink } from "./workspace-list.js";
 import { Icon } from "./icons.js";
-import { Post, kindLabel } from "./project-timeline.js";
+import { Post, PostFile, actors, kindLabel } from "./project-timeline.js";
 import { DeliveryBody, ProjectAnswer } from "./project-response.js";
-import type { ProjectPost, TimelinePage } from "../src/project-timeline.js";
+import type { ProjectPost } from "../src/project-timeline.js";
 import type { WorkspaceThread, WorkspaceDocument } from "../src/workspace.js";
 import type { ReactNode } from "react";
 
-const stamp = new Intl.DateTimeFormat("ja-JP", {
-  month: "short",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-});
-export function postTime(at: number) {
-  return <time dateTime={new Date(at).toISOString()}>{stamp.format(at)}</time>;
-}
 export function unread(t: WorkspaceThread) {
   return !!t.notice && t.notice.id > t.readThrough;
 }
@@ -40,15 +32,8 @@ function OriginalPost({
   useEffect(() => {
     const abort = new AbortController();
     setError("");
-    void api<TimelinePage>(
-      `/api/conversations/${session}/timeline?before=${id + 1}&limit=1`,
-      "GET",
-      undefined,
-      abort.signal,
-    )
-      .then((page) => {
-        const found = page.posts[0];
-        if (found?.id !== id) throw new Error("投稿が見つかりません");
+    void fetchTimelinePost(session, id, abort.signal)
+      .then((found) => {
         if (!abort.signal.aborted) {
           setPost(found);
           read.current?.(found.id);
@@ -64,11 +49,14 @@ function OriginalPost({
   }, [session, id, retry]);
   if (showBody && post?.deliverable)
     return (
-      <DeliveryBody
-        session={session}
-        body={post.deliverable}
-        evidence={post.detail}
-      />
+      <>
+        <DeliveryBody
+          session={session}
+          body={post.deliverable}
+          evidence={post.detail}
+        />
+        {post.file && <PostFile session={session} file={post.file} />}
+      </>
     );
   return post ? (
     <Post session={session} post={post}>
@@ -85,26 +73,66 @@ function OriginalPost({
     <p role="status">投稿を読み込み中…</p>
   );
 }
-function SearchField({
+function RecordSummary({
   label,
-  value,
-  change,
+  at,
+  title,
+  excerpt,
 }: {
   label: string;
-  value: string;
-  change: (s: string) => void;
+  at: number;
+  title: string;
+  excerpt?: string;
 }) {
   return (
-    <label className="portal-search">
-      <Icon name="search" />
-      <input
-        type="search"
-        aria-label={label}
-        placeholder={label}
-        value={value}
-        onChange={(e) => change(e.target.value)}
+    <span className="record-copy">
+      <span className="record-meta">
+        <span>{label}</span>
+        <PostTime at={at} />
+      </span>
+      <strong>{title}</strong>
+      {excerpt && <span className="record-excerpt">{excerpt}</span>}
+    </span>
+  );
+}
+
+export function ReportRow({
+  thread,
+  selected,
+  onOpen,
+}: {
+  thread: WorkspaceThread;
+  selected?: boolean;
+  onOpen: (button: HTMLButtonElement) => void;
+}) {
+  const notice = thread.notice;
+  const isUnread = unread(thread);
+  const kind =
+    thread.status === "decision"
+      ? "回答待ち"
+      : notice
+        ? kindLabel[notice.kind]
+        : "質問";
+  return (
+    <button
+      type="button"
+      className="record-row mail-row"
+      aria-pressed={selected}
+      onClick={(e) => onOpen(e.currentTarget)}
+    >
+      <span
+        className={"mail-dot" + (isUnread ? " is-unread" : "")}
+        aria-label={isUnread ? "未読" : "既読"}
       />
-    </label>
+      <RecordSummary
+        label={
+          notice ? kind + " · " + (notice.name || actors[notice.actor]) : kind
+        }
+        at={notice?.at ?? thread.updatedAt}
+        title={thread.title}
+        excerpt={thread.question?.question || notice?.text}
+      />
+    </button>
   );
 }
 type MailHandlers = {
@@ -115,13 +143,20 @@ type MailHandlers = {
 };
 export function Inbox({
   initial,
+  decisionsOnly,
   threads,
   open,
   answer,
   busy,
   mark,
-}: MailHandlers & { initial?: WorkspaceThread; threads: WorkspaceThread[] }) {
-  const [filter, setFilter] = useState<"all" | "unread" | "decision">("all"),
+}: MailHandlers & {
+  initial?: WorkspaceThread;
+  decisionsOnly?: boolean;
+  threads: WorkspaceThread[];
+}) {
+  const [filter, setFilter] = useState<"all" | "unread" | "decision">(
+      decisionsOnly ? "decision" : "all",
+    ),
     [selection, setSelection] = useState<
       { session: string; postId?: number; questionId?: number } | undefined
     >(
@@ -156,6 +191,23 @@ export function Inbox({
   );
   const selected = mail.find((t) => t.id === selection?.session);
   const [limit, setLimit] = useState(30);
+  const inbox = useRef<HTMLElement>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  const opener = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (selected && back.current?.offsetParent) back.current.focus();
+  }, [selected?.id]);
+  function closeReport() {
+    setSelection(undefined);
+    requestAnimationFrame(() => {
+      const target = opener.current?.isConnected
+        ? opener.current
+        : inbox.current?.querySelector<HTMLButtonElement>(
+            ".list-filters [aria-pressed=true]",
+          );
+      target?.focus();
+    });
+  }
   const choices =
     selected?.question &&
     selected.status === "decision" &&
@@ -168,73 +220,48 @@ export function Inbox({
       />
     ) : null;
   return (
-    <section className="portal-inbox" aria-label="受信箱の報告">
-      <div className="portal-tools">
-        <div
-          className="portfolio-filter"
-          role="group"
-          aria-label="受信箱の表示"
-        >
-          {(["all", "unread", "decision"] as const).map((key, i) => (
-            <button
-              key={key}
-              aria-pressed={filter === key}
-              onClick={() => {
-                setFilter(key);
-                setSelection(undefined);
-                setLimit(30);
-              }}
-            >
-              {["すべて", "未読", "回答待ち"][i]}{" "}
-              <span>{group[key].length}</span>
-            </button>
-          ))}
-        </div>
-        <SearchField
-          label="受信箱を検索"
-          value={query}
-          change={(v) => {
-            setQuery(v);
-            setLimit(30);
-            setSelection(undefined);
-          }}
-        />
-      </div>
+    <section ref={inbox} className="workspace-list" aria-label="受信箱の報告">
+      <ListToolbar
+        label="受信箱の表示"
+        options={[
+          { value: "all", label: "すべて", count: group.all.length },
+          { value: "unread", label: "未読", count: group.unread.length },
+          {
+            value: "decision",
+            label: "回答待ち",
+            count: group.decision.length,
+          },
+        ]}
+        value={filter}
+        onSelect={(v) => {
+          setFilter(v);
+          setSelection(undefined);
+          setLimit(30);
+        }}
+        search="受信箱を検索"
+        query={query}
+        onSearch={(v) => {
+          setQuery(v);
+          setLimit(30);
+          setSelection(undefined);
+        }}
+      />
       <div className="mail-layout">
         <div className="mail-list" aria-label="受信した報告">
           {visible.slice(0, limit).map((t) => (
-            <button
-              type="button"
+            <ReportRow
               key={t.id}
-              className="mail-row"
-              aria-pressed={t.id === selected?.id}
-              onClick={() =>
+              thread={t}
+              selected={t.id === selected?.id}
+              onOpen={(button) => {
+                opener.current = button;
                 setSelection({
                   session: t.id,
                   postId: t.notice?.id,
                   questionId: t.question?.entryId,
-                })
-              }
-            >
-              <span
-                className={"mail-dot" + (unread(t) ? " is-unread" : "")}
-                aria-label={unread(t) ? "未読" : "既読"}
-              />
-              <span className="mail-row-body">
-                <span className="mail-meta">
-                  {t.status === "decision"
-                    ? "回答待ち"
-                    : t.notice
-                      ? kindLabel[t.notice.kind]
-                      : "質問"}
-                  <span>{postTime(t.notice?.at ?? t.updatedAt)}</span>
-                </span>
-                <strong>{t.title}</strong>
-                <span className="mail-excerpt">
-                  {t.question?.question || t.notice?.text}
-                </span>
-              </span>
-            </button>
+                });
+              }}
+            />
           ))}
           {!visible.length && (
             <p className="portal-empty">
@@ -256,17 +283,31 @@ export function Inbox({
             </button>
           )}
         </div>
-        <section className="mail-reader" aria-label="報告の本文">
+        <section
+          className="mail-reader"
+          data-open={selected ? "" : undefined}
+          aria-label="報告の本文"
+        >
           {selected && selection ? (
             <>
+              <button
+                ref={back}
+                type="button"
+                className="mail-back portal-link"
+                onClick={closeReport}
+              >
+                <Icon name="left" />
+                報告一覧に戻る
+              </button>
               <header>
                 <h2>{selected.title}</h2>
-                <button
+                <ThreadLink
                   className="portal-link"
-                  onClick={() => open(selected.id)}
+                  id={selected.id}
+                  onOpen={open}
                 >
                   スレッドを開く <Icon name="right" />
-                </button>
+                </ThreadLink>
               </header>
               {selection.postId ? (
                 <OriginalPost
@@ -302,7 +343,11 @@ export function Inbox({
     </section>
   );
 }
-export function Documents({
+function documentKind(d: WorkspaceDocument) {
+  return d.file ? "パッチ" : d.written ? "文書" : "完了報告";
+}
+
+export function DeliveryList({
   items,
   open,
   mark,
@@ -311,71 +356,26 @@ export function Documents({
   mark: (session: string, id: number) => void;
   open: (id: string) => void;
 }) {
-  const [query, setQuery] = useState(""),
-    [kind, setKind] = useState("すべて"),
-    [expanded, setExpanded] = useState(""),
-    [limit, setLimit] = useState(30);
-  const type = (d: WorkspaceDocument) =>
-    d.file ? "パッチ" : d.written ? "文書" : "完了報告";
-  const text = query.trim().toLocaleLowerCase();
-  const visible = items.filter(
-    (d) =>
-      (kind === "すべて" || kind === type(d)) &&
-      [d.title, d.text, d.name, d.model, d.file].some((v) =>
-        v?.toLocaleLowerCase().includes(text),
-      ),
-  );
+  const [expanded, setExpanded] = useState("");
   return (
-    <section className="filing-cabinet" aria-label="納品物一覧">
-      <div className="portal-tools">
-        <div
-          className="portfolio-filter"
-          role="group"
-          aria-label="成果物の種類"
-        >
-          {["すべて", "文書", "パッチ", "完了報告"].map((k) => (
-            <button
-              key={k}
-              aria-pressed={k === kind}
-              onClick={() => {
-                setKind(k);
-                setLimit(30);
-              }}
-            >
-              {k}
-            </button>
-          ))}
-        </div>
-        <SearchField
-          label="成果物を検索"
-          value={query}
-          change={(v) => {
-            setQuery(v);
-            setLimit(30);
-          }}
-        />
-      </div>
-      {visible.slice(0, limit).map((d) => {
+    <>
+      {items.map((d) => {
         const key = d.session + ":" + d.id;
         return (
           <article className="file-row" key={key}>
             <button
               type="button"
-              className="file-subject"
+              className="record-row file-subject"
               aria-expanded={key === expanded}
               onClick={() => setExpanded(key === expanded ? "" : key)}
             >
-              <span className="module-icon">
-                <Icon name={d.file ? "diff" : "file"} />
-              </span>
-              <span className="file-title">
-                <small>
-                  {type(d)} · {d.title}
-                  {d.archived ? " · アーカイブ" : ""}
-                </small>
-                <strong>{d.text}</strong>
-              </span>
-              <span className="file-date">{postTime(d.at)}</span>
+              <Icon name={d.file ? "diff" : "file"} />
+              <RecordSummary
+                label={documentKind(d) + (d.archived ? " · アーカイブ" : "")}
+                at={d.at}
+                title={d.title}
+                excerpt={d.text}
+              />
               <Icon name="chevron" />
             </button>
             {key === expanded && (
@@ -387,14 +387,63 @@ export function Documents({
                   id={d.id}
                   onRead={(id) => mark(d.session, id)}
                 />
-                <button className="portal-link" onClick={() => open(d.session)}>
+                <ThreadLink
+                  className="portal-link"
+                  id={d.session}
+                  onOpen={open}
+                >
                   元のスレッドを開く <Icon name="right" />
-                </button>
+                </ThreadLink>
               </div>
             )}
           </article>
         );
       })}
+    </>
+  );
+}
+
+export function Documents({
+  items,
+  open,
+  mark,
+}: {
+  items: WorkspaceDocument[];
+  mark: (session: string, id: number) => void;
+  open: (id: string) => void;
+}) {
+  const [query, setQuery] = useState(""),
+    [kind, setKind] = useState("すべて"),
+    [limit, setLimit] = useState(30);
+  const text = query.trim().toLocaleLowerCase();
+  const visible = items.filter(
+    (d) =>
+      (kind === "すべて" || kind === documentKind(d)) &&
+      [d.title, d.text, d.name, d.model, d.file].some((v) =>
+        v?.toLocaleLowerCase().includes(text),
+      ),
+  );
+  return (
+    <section className="workspace-list" aria-label="納品物一覧">
+      <ListToolbar
+        label="成果物の種類"
+        options={["すべて", "文書", "パッチ", "完了報告"].map((value) => ({
+          value,
+          label: value,
+        }))}
+        value={kind}
+        onSelect={(v) => {
+          setKind(v);
+          setLimit(30);
+        }}
+        search="成果物を検索"
+        query={query}
+        onSearch={(v) => {
+          setQuery(v);
+          setLimit(30);
+        }}
+      />
+      <DeliveryList items={visible.slice(0, limit)} open={open} mark={mark} />
       {!visible.length && (
         <p className="portal-empty">
           {items.length
