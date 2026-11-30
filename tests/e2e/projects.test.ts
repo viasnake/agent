@@ -158,10 +158,44 @@ test("one directive starts a project; the portfolio shows independent teams and 
       .waitFor();
     await mkdir("test-results", { recursive: true });
     await page.evaluate(() => document.fonts.ready);
-    await page.screenshot({
-      path: "test-results/workspace-home.png",
-      animations: "disabled",
-    });
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      const mismatches = await page.evaluate(() => {
+        const sample = document.createElement("span");
+        document.body.append(sample);
+        const surfaces = {
+          ".portal-compose": "--bs-primary-bg",
+          ".project-dashboard": "--bs-bg-1",
+          ".sidebar": "--bs-bg-1",
+          ".portal-bar": "--bs-bg-body",
+        };
+        const mismatches = Object.entries(surfaces).filter(
+          ([selector, token]) => {
+            sample.style.backgroundColor = `var(${token})`;
+            const surface = document.querySelector(selector)!;
+            return (
+              getComputedStyle(surface).backgroundColor !==
+              getComputedStyle(sample).backgroundColor
+            );
+          },
+        );
+        sample.remove();
+        return mismatches;
+      });
+      assert.deepEqual(
+        mismatches,
+        [],
+        `Workspace palette in ${colorScheme} mode`,
+      );
+      await page.screenshot({
+        path:
+          colorScheme === "light"
+            ? "test-results/workspace-home.png"
+            : "test-results/workspace-home-dark.png",
+        animations: "disabled",
+      });
+    }
+    await page.emulateMedia({ colorScheme: "light" });
     const background = dash.getByText(
       "初稿と校閲が完了しました。公開範囲の決定後に仕上げます。",
     );

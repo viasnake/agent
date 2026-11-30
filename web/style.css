@@ -2873,23 +2873,9 @@ button {
 
 /* Workspace portal */
 .app-shell {
-  --portal-ink: #163b37;
-  --portal-accent: #0e6557;
-  --portal-tint: #e7f3ef;
-  --portal-canvas: #eef2f1;
-  --portal-line: #d0dbd7;
   display: grid;
   grid-template-columns: 272px minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
-}
-@media (prefers-color-scheme: dark) {
-  .app-shell {
-    --portal-ink: #102824;
-    --portal-accent: #90dec7;
-    --portal-tint: #203f38;
-    --portal-canvas: #18211f;
-    --portal-line: #394943;
-  }
 }
 .portal-bar {
   grid-column: 1/-1;
@@ -2897,9 +2883,9 @@ button {
   align-items: stretch;
   flex: none;
   height: 58px;
-  background: var(--portal-ink);
-  color: white;
-  box-shadow: 0 1px 0 #0002;
+  background: var(--bs-bg-body);
+  color: var(--bs-fg-body);
+  border-bottom: 1px solid var(--bs-border-muted);
   z-index: 2;
 }
 .portal-brand {
@@ -2915,10 +2901,9 @@ button {
 .portal-logo {
   display: grid;
   place-items: center;
-  border: 1px solid #a3d7ca;
   border-radius: 5px;
-  background: #e1f5ee;
-  color: #1d5446;
+  background: var(--bs-primary-bg-subtle);
+  color: var(--bs-primary-fg);
   width: 29px;
   height: 29px;
 }
@@ -2935,7 +2920,7 @@ button {
   justify-content: center;
   gap: 8px;
   background: transparent;
-  color: #dceee8;
+  color: var(--bs-fg-2);
   border: 0;
   padding: 0 clamp(10px, 1.8vw, 29px);
   font-family: inherit;
@@ -2946,19 +2931,22 @@ button {
   width: 18px;
   height: 18px;
 }
-.portal-tab:is(:hover, [aria-current="page"]) {
-  background: #ffffff15;
-  color: white;
+.portal-tab:hover {
+  background: var(--bs-bg-2);
+  color: var(--bs-fg-body);
+}
+.portal-tab[aria-current="page"] {
+  background: var(--bs-bg-3);
+  color: var(--bs-fg-body);
 }
 .portal-tab[aria-current="page"]::after {
   content: "";
   position: absolute;
   inset: auto 12px 0;
   height: 3px;
-  background: #a1e9cb;
+  background: var(--bs-primary-fg);
 }
 .portal-tab:focus-visible {
-  outline: 2px solid white;
   outline-offset: -4px;
 }
 @media (min-width: 768px) {
@@ -2971,10 +2959,6 @@ button {
     grid-template-columns: minmax(0, 1fr);
   }
 }
-.sidebar {
-  background: var(--bs-bg-body);
-  border-right-color: var(--portal-line);
-}
 .workspace-name {
   color: var(--bs-fg-2);
   font-size: 0.78rem;
@@ -2983,13 +2967,13 @@ button {
 }
 #new-conversation {
   color: var(--bs-fg-body);
-  background: var(--portal-tint);
+  background: var(--bs-primary-bg-subtle);
   border-radius: 5px;
   font-weight: 650;
 }
 .project-dashboard {
   flex: 1;
-  background: var(--portal-canvas);
+  background: var(--bs-bg-1);
 }
 .project-body {
   max-width: 91rem;
@@ -3003,16 +2987,10 @@ button {
   letter-spacing: -0.035em;
 }
 .projects-header .portal-compose {
-  background: #176653;
-  border: 1px solid #176653;
-  color: white;
   font-size: 0.86rem;
   padding: 8px 15px;
   border-radius: 5px;
   font-weight: 600;
-}
-.projects-header .portal-compose:hover {
-  background: #0e5344;
 }
 .home-grid {
   display: grid;
@@ -3032,7 +3010,7 @@ button {
 .project-body > section[aria-label="掲示板"],
 .project-body > section[aria-label="最近の報告"] {
   background: var(--bs-bg-body);
-  border: 1px solid var(--portal-line);
+  border: 1px solid var(--bs-border-muted);
   border-radius: 7px;
   min-width: 0;
 }
@@ -3041,7 +3019,7 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  border-bottom: 1px solid var(--portal-line);
+  border-bottom: 1px solid var(--bs-border-muted);
   padding: 12px 15px;
 }
 .module-heading h2 {
@@ -3055,8 +3033,8 @@ button {
 .module-icon {
   display: inline-grid;
   place-items: center;
-  color: var(--portal-accent);
-  background: var(--portal-tint);
+  color: var(--bs-primary-fg);
+  background: var(--bs-primary-bg-subtle);
   border-radius: 5px;
   width: 30px;
   height: 30px;
@@ -3079,7 +3057,7 @@ button {
   gap: 3px;
   border: 0;
   background: none;
-  color: var(--portal-accent);
+  color: var(--bs-primary-fg);
   font-size: 0.79rem;
   font-weight: 600;
 }
@@ -3109,7 +3087,7 @@ button {
   margin: 0 14px 10px;
   padding: 13px 16px;
   border-radius: 4px;
-  border-left: 3px solid #af7c25;
+  border-left: 3px solid var(--bs-warning-fg);
 }
 .home-mail .decision-request h3 {
   margin: 6px 0 9px;
@@ -3122,7 +3100,7 @@ button {
   gap: 10px;
   text-align: left;
   border: 0;
-  border-top: 1px solid var(--portal-line);
+  border-top: 1px solid var(--bs-border-muted);
   background: transparent;
   color: var(--bs-fg-body);
   padding: 10px 15px;
@@ -3156,7 +3134,7 @@ button {
 }
 .home-file + .home-file,
 .home-module .work-stopped {
-  border-top: 1px solid var(--portal-line);
+  border-top: 1px solid var(--bs-border-muted);
 }
 .home-file .project-link {
   display: block;
@@ -3183,7 +3161,7 @@ button {
   gap: 10px;
   flex-wrap: wrap;
   padding: 12px 15px;
-  border-bottom: 1px solid var(--portal-line);
+  border-bottom: 1px solid var(--bs-border-muted);
 }
 .portal-tools .portfolio-filter {
   margin: 0;
@@ -3194,8 +3172,6 @@ button {
   min-height: 32px;
 }
 .portal-tools .portfolio-filter button[aria-pressed="true"] {
-  background: var(--portal-tint);
-  color: var(--portal-accent);
   font-weight: 650;
 }
 .portal-search {
@@ -3203,14 +3179,14 @@ button {
   align-items: center;
   gap: 6px;
   max-width: 100%;
-  border: 1px solid var(--portal-line);
+  border: 1px solid var(--bs-border-muted);
   padding: 5px 8px;
   border-radius: 4px;
   color: var(--bs-fg-2);
   background: var(--bs-bg-body);
 }
 .portal-search:focus-within {
-  outline: 2px solid var(--portal-accent);
+  outline: 2px solid var(--bs-primary-fg);
 }
 .portal-search svg {
   width: 15px;
@@ -3242,7 +3218,7 @@ button {
 }
 .mail-list {
   min-width: 0;
-  border-right: 1px solid var(--portal-line);
+  border-right: 1px solid var(--bs-border-muted);
 }
 .mail-row {
   width: 100%;
@@ -3250,15 +3226,15 @@ button {
   align-items: baseline;
   gap: 9px;
   border: 0;
-  border-bottom: 1px solid var(--portal-line);
+  border-bottom: 1px solid var(--bs-border-muted);
   background: transparent;
   color: var(--bs-fg-body);
   text-align: left;
   padding: 13px;
 }
 .mail-row[aria-pressed="true"] {
-  background: var(--portal-tint);
-  box-shadow: inset 3px 0 var(--portal-accent);
+  background: var(--bs-bg-2);
+  box-shadow: inset 3px 0 var(--bs-primary-fg);
 }
 .mail-dot {
   width: 7px;
@@ -3267,7 +3243,7 @@ button {
   flex: none;
 }
 .mail-dot.is-unread {
-  background: var(--portal-accent);
+  background: var(--bs-primary-fg);
 }
 .mail-row-body {
   display: grid;
@@ -3303,7 +3279,7 @@ button {
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-  border-bottom: 1px solid var(--portal-line);
+  border-bottom: 1px solid var(--bs-border-muted);
   padding-bottom: 12px;
 }
 .mail-reader h2 {
@@ -3333,7 +3309,7 @@ button {
   text-align: left;
 }
 .file-row + .file-row {
-  border-top: 1px solid var(--portal-line);
+  border-top: 1px solid var(--bs-border-muted);
 }
 .file-title {
   min-width: 0;
@@ -3355,7 +3331,7 @@ button {
 }
 .file-preview {
   margin: 0 18px 14px;
-  border: 1px solid var(--portal-line);
+  border: 1px solid var(--bs-border-muted);
   border-radius: 5px;
   padding: 8px 15px;
   overflow-wrap: anywhere;
@@ -3413,7 +3389,7 @@ button {
     border-right: 0;
     max-height: 34dvh;
     overflow: auto;
-    border-bottom: 1px solid var(--portal-line);
+    border-bottom: 1px solid var(--bs-border-muted);
   }
   .file-date {
     display: none;
