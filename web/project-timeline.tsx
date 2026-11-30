@@ -1,3 +1,4 @@
+import "./thread-view.css";
 import { ProjectTeamStatus, projectRoles } from "./project-team.js";
 import { ProjectAnswer, ProjectDeliverable } from "./project-response.js";
 import {
@@ -39,9 +40,9 @@ export const kindLabel = {
 };
 export const actors = {
   user: "あなた",
-  lead: projectRoles.lead.name,
+  lead: projectRoles.lead,
   member: "担当",
-  reviewer: projectRoles.reviewer.name,
+  reviewer: projectRoles.reviewer,
   system: "システム",
 };
 const time = new Intl.DateTimeFormat("ja-JP", {
@@ -69,23 +70,20 @@ export function Post({
   post,
   session,
   project,
+  currentAction,
   children,
 }: {
   post: ProjectPost;
   session: string;
   project?: ReactNode;
+  currentAction?: ReactNode;
   children?: ReactNode;
 }) {
   const name = post.name || actors[post.actor];
-  const number = !project && (
-    <span className="post-number" aria-label={`投稿 ${post.id}`}>
-      #{post.id}
-    </span>
-  );
   const timestamp = (
     <time
       dateTime={new Date(post.at).toISOString()}
-      title={new Date(post.at).toLocaleString("ja-JP")}
+      title={`${new Date(post.at).toLocaleString("ja-JP")} · 投稿 #${post.id}`}
     >
       {time.format(post.at)}
     </time>
@@ -98,11 +96,10 @@ export function Post({
       >
         <details className="start-notice">
           <summary>
+            <span className="post-kind">{kindLabel[post.kind]}</span>
             <span>{name}</span>
             {post.model && <small className="post-model">{post.model}</small>}
-            <span>{post.kind === "start" ? "着手" : "レビュー開始"}</span>
             {timestamp}
-            {number}
             <Icon name="chevron" />
           </summary>
           <p>{post.text}</p>
@@ -120,14 +117,13 @@ export function Post({
       <div className="post-main">
         {project}
         <header>
+          <span className="post-kind">{kindLabel[post.kind]}</span>
           <strong>{name}</strong>
           {post.model && <span className="post-model">{post.model}</span>}
-          <span className="post-kind">{kindLabel[post.kind]}</span>
           {timestamp}
-          {number}
         </header>
-        <p>{post.text}</p>
-        {post.deliverable && (
+        {currentAction ?? <p>{post.text}</p>}
+        {post.deliverable && !currentAction && (
           <ProjectDeliverable
             session={session}
             text={post.deliverable}
@@ -136,7 +132,7 @@ export function Post({
         )}
         {post.detail &&
           !post.deliverable &&
-          !(post.kind === "question" && children) && (
+          !(post.kind === "question" && (children || currentAction)) && (
             <details className="post-details">
               <summary>
                 {post.kind === "delivery"
@@ -221,7 +217,8 @@ export function ProjectTimeline({
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [newer, setNewer] = useState(false);
-  const viewport = useRef<HTMLDivElement>(null),
+  const briefing = useRef<HTMLDivElement>(null),
+    viewport = useRef<HTMLDivElement>(null),
     following = useRef(true),
     lastSeen = useRef(0),
     anchor = useRef<{ id: number; y: number } | null>(null);
@@ -268,52 +265,118 @@ export function ProjectTimeline({
       setBusy(false);
     }
   }
-  const choices = question && (
-    <ProjectAnswer
-      key={question.entryId}
-      question={question}
-      busy={disabled}
-      onAnswer={(value) => void onChoice(question.entryId, value)}
-    />
-  );
+  const delivered = project.status === "delivered";
+  const delivery = project.deliveryPost
+    ? rows.find(
+        (post) => post.id === project.deliveryPost && post.kind === "delivery",
+      )
+    : undefined;
+  const summary =
+    project.status === "interrupted"
+      ? project.detail || project.summary
+      : project.summary;
+  function openBriefing() {
+    const panel = briefing.current;
+    if (!panel) return;
+    const preview = panel.querySelector<HTMLDetailsElement>(
+      ".project-deliverable",
+    );
+    if (preview) preview.open = true;
+    const control = panel.querySelector<HTMLElement>(
+      "button:not(:disabled), summary",
+    );
+    (control ?? panel).focus();
+  }
+  function currentAction(post: ProjectPost) {
+    let label: string;
+    if (
+      post.kind === "question" &&
+      question &&
+      post.questionId === question.entryId
+    ) {
+      label = "質問に回答";
+    } else if (
+      post.kind === "delivery" &&
+      delivered &&
+      post.revision === project.revision &&
+      (post.id === project.deliveryPost ||
+        (!post.deliverable && post.text === summary))
+    ) {
+      label = project.deliveryPost ? "成果物を開く" : "完了報告を見る";
+    } else {
+      return;
+    }
+    return (
+      <button className="thread-log-link" onClick={openBriefing}>
+        {label}
+      </button>
+    );
+  }
   return (
     <div className="timeline-pane" hidden={!visible}>
       <section className="topic-intro" aria-label="スレッドの概要">
         <div className="topic-intro-inner">
-          {request && (
-            <details className="topic-request">
-              <summary>
-                <b>{revised ? "現在の依頼" : "最初の依頼"}</b>
-                <span>{request}</span>
-                <Icon name="chevron" />
-              </summary>
-              <p>{request}</p>
-              {revised && project.brief && (
+          {(question ||
+            summary ||
+            project.nextStep ||
+            project.deliveryPost) && (
+            <div
+              className={"thread-brief" + (question ? " thread-question" : "")}
+              ref={briefing}
+              tabIndex={-1}
+            >
+              {question ? (
                 <>
-                  <b>最初の依頼</b>
-                  <p>{project.brief}</p>
+                  <h2>{question.question}</h2>
+                  <ProjectAnswer
+                    key={question.entryId}
+                    question={question}
+                    busy={disabled}
+                    onAnswer={(value) => void onChoice(question.entryId, value)}
+                  />
                 </>
-              )}
-            </details>
-          )}
-          <ProjectTeamStatus
-            project={project}
-            includeLead
-            showSummary={false}
-          />
-          {project.status === "delivered" && (
-            <div className="topic-result">
-              <strong>結論</strong>
-              {project.summary && <p>{project.summary}</p>}
-              {project.deliveryPost && (
-                <ProjectDeliverable
-                  key={project.deliveryPost}
-                  session={session}
-                  postId={project.deliveryPost}
-                />
+              ) : (
+                <>
+                  <h2>{delivered ? "完了報告" : "進捗"}</h2>
+                  {summary && <p>{summary}</p>}
+                  {project.nextStep && (
+                    <p className="thread-next">
+                      <strong>次の作業</strong>
+                      {project.nextStep}
+                    </p>
+                  )}
+                  {delivered && project.deliveryPost && (
+                    <ProjectDeliverable
+                      key={project.deliveryPost}
+                      session={session}
+                      postId={project.deliveryPost}
+                      text={delivery?.deliverable}
+                      detail={delivery?.detail}
+                    />
+                  )}
+                </>
               )}
             </div>
           )}
+          <div className="thread-record-details">
+            {request && (
+              <details className="topic-request">
+                <summary>
+                  依頼内容
+                  <Icon name="chevron" />
+                </summary>
+                {revised && <b>現在の依頼</b>}
+                <p>{request}</p>
+                {revised && project.brief && (
+                  <>
+                    <b>最初の依頼</b>
+                    <p>{project.brief}</p>
+                  </>
+                )}
+              </details>
+            )}
+            <ProjectTeamStatus project={project} />
+          </div>
         </div>
       </section>
       <div
@@ -356,22 +419,13 @@ export function ProjectTimeline({
                 date.format(post.at) !== date.format(rows[i - 1]!.at)) && (
                 <div className="post-date">{date.format(post.at)}</div>
               )}
-              <Post post={post} session={session}>
-                {post.kind === "question" &&
-                  post.questionId === question?.entryId &&
-                  choices}
-              </Post>
+              <Post
+                post={post}
+                session={session}
+                currentAction={currentAction(post)}
+              />
             </Fragment>
           ))}
-          {question &&
-            !rows.some(
-              (p) => p.kind === "question" && p.questionId === question.entryId,
-            ) && (
-              <div className="conversation-notice">
-                <strong>{question.question}</strong>
-                {choices}
-              </div>
-            )}
           {active && (
             <div className="timeline-live" role="status">
               <span className="running-dot" />

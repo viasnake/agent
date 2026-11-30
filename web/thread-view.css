@@ -1,0 +1,169 @@
+.timeline-pane .topic-intro {
+  background: var(--bs-bg-body);
+}
+
+.topic-intro .topic-intro-inner {
+  padding-block: 10px;
+}
+
+.thread-brief {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 16px;
+  padding: 6px 0 10px;
+  overflow-wrap: anywhere;
+}
+
+.thread-brief > h2 {
+  grid-column: 1;
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 650;
+  color: var(--bs-fg-2);
+}
+
+.thread-brief > p {
+  grid-column: 1;
+  margin: 0;
+  white-space: pre-wrap;
+  line-height: 1.55;
+}
+
+.thread-brief > .project-deliverable {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+  margin: 0;
+}
+
+.thread-brief > .project-deliverable[open] {
+  grid-column: 1 / -1;
+  grid-row: auto;
+}
+
+.thread-brief > .thread-next,
+.thread-record-details {
+  font-size: 0.85rem;
+}
+
+.thread-next strong {
+  margin-inline-end: 0.7em;
+}
+
+.thread-question {
+  display: block;
+  margin-block: 4px;
+  border-inline-start: 3px solid var(--bs-warning-fg);
+  padding: 2px 0 4px 12px;
+}
+
+.thread-question h2 {
+  color: var(--bs-fg-body);
+  font-size: 1rem;
+}
+
+.thread-record-details {
+  display: flex;
+  gap: 0 20px;
+  flex-wrap: wrap;
+  align-items: start;
+}
+
+.thread-record-details > details {
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  color: var(--bs-fg-2);
+}
+
+.thread-record-details > details[open] {
+  width: 100%;
+  padding-bottom: 6px;
+}
+
+.thread-record-details > details > summary {
+  display: inline-flex;
+  gap: 5px;
+  min-height: 32px;
+  align-items: center;
+  font-size: 0.82rem;
+  font-weight: 550;
+}
+
+.thread-record-details .topic-request p {
+  color: var(--bs-fg-body);
+}
+
+.thread-record-details .team-roles {
+  gap: 4px;
+}
+
+.thread-record-details .team-roles > div {
+  display: grid;
+  grid-template-columns: minmax(5rem, max-content) 1fr;
+  align-items: baseline;
+}
+
+.thread-record-details .team-assignments {
+  padding: 0;
+  list-style: none;
+  margin: 0;
+}
+
+.team-assignments li,
+.team-review-record {
+  padding-top: 7px;
+  border-top: 1px solid var(--bs-border-muted);
+}
+
+.team-assignments p,
+.team-review-record p {
+  margin: 3px 0;
+  color: var(--bs-fg-body);
+}
+
+.timeline-stream .post-main > header > time,
+.timeline-stream .start-notice time {
+  margin-inline-start: auto;
+}
+
+.timeline-stream .post-main > header > .post-kind,
+.timeline-stream .start-notice .post-kind {
+  min-width: 3.5em;
+}
+
+.timeline-stream .post-date {
+  margin-block: 8px;
+}
+
+.timeline-stream .post-date::before {
+  display: none;
+}
+
+.thread-log-link {
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 3px 0;
+  color: var(--bs-primary-fg);
+  font-size: 0.85rem;
+}
+
+.thread-log-link:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 650px) {
+  .thread-brief {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .thread-brief > .project-deliverable {
+    grid-column: 1;
+    grid-row: auto;
+  }
+
+  .thread-record-details > details > summary {
+    min-height: 40px;
+  }
+}

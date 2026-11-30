@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import "./workspace-register.css";
 import { fetchTimelinePost } from "./api.js";
 import { ListToolbar, PostTime, ThreadLink } from "./workspace-list.js";
 import { Icon } from "./icons.js";
@@ -8,7 +9,7 @@ import type { ProjectPost } from "../src/project-timeline.js";
 import type { WorkspaceThread, WorkspaceDocument } from "../src/workspace.js";
 import type { ReactNode } from "react";
 
-export function unread(t: WorkspaceThread) {
+function unread(t: WorkspaceThread) {
   return !!t.notice && t.notice.id > t.readThrough;
 }
 function OriginalPost({
@@ -73,30 +74,47 @@ function OriginalPost({
     <p role="status">投稿を読み込み中…</p>
   );
 }
+function RegisterColumns({ kind, date }: { kind: string; date: string }) {
+  return (
+    <div className="register-columns" aria-hidden="true">
+      <span>件名</span>
+      <span>{kind}</span>
+      <span>{date}</span>
+    </div>
+  );
+}
+
 function RecordSummary({
   label,
+  secondary,
   at,
   title,
   excerpt,
 }: {
   label: string;
+  secondary?: string;
   at: number;
   title: string;
   excerpt?: string;
 }) {
   return (
     <span className="record-copy">
-      <span className="record-meta">
-        <span>{label}</span>
-        <PostTime at={at} />
+      <span className="record-subject">
+        <strong>{title}</strong>
+        {excerpt && excerpt !== title && (
+          <span className="record-excerpt">{excerpt}</span>
+        )}
       </span>
-      <strong>{title}</strong>
-      {excerpt && <span className="record-excerpt">{excerpt}</span>}
+      <span className="record-kind">
+        <span>{label}</span>
+        {secondary && <small>{secondary}</small>}
+      </span>
+      <PostTime at={at} />
     </span>
   );
 }
 
-export function ReportRow({
+function ReportRow({
   thread,
   selected,
   onOpen,
@@ -118,20 +136,20 @@ export function ReportRow({
       type="button"
       className="record-row mail-row"
       aria-pressed={selected}
+      data-unread={isUnread || undefined}
+      data-pending={thread.status === "decision" || undefined}
       onClick={(e) => onOpen(e.currentTarget)}
     >
-      <span
-        className={"mail-dot" + (isUnread ? " is-unread" : "")}
-        aria-label={isUnread ? "未読" : "既読"}
-      />
+      <span className="mail-dot" aria-hidden="true" />
+      <span className="visually-hidden">{isUnread ? "未読" : "既読"}</span>
       <RecordSummary
-        label={
-          notice ? kind + " · " + (notice.name || actors[notice.actor]) : kind
-        }
+        label={kind}
+        secondary={notice && (notice.name || actors[notice.actor])}
         at={notice?.at ?? thread.updatedAt}
         title={thread.title}
         excerpt={thread.question?.question || notice?.text}
       />
+      <Icon name="right" />
     </button>
   );
 }
@@ -195,7 +213,11 @@ export function Inbox({
   const back = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
-    if (selected && back.current?.offsetParent) back.current.focus();
+    if (
+      selected &&
+      !inbox.current?.querySelector<HTMLElement>(".mail-list")?.offsetWidth
+    )
+      back.current?.focus();
   }, [selected?.id]);
   function closeReport() {
     setSelection(undefined);
@@ -220,7 +242,12 @@ export function Inbox({
       />
     ) : null;
   return (
-    <section ref={inbox} className="workspace-list" aria-label="受信箱の報告">
+    <section
+      ref={inbox}
+      className="workspace-list inbox-register"
+      data-reading={selected ? "" : undefined}
+      aria-label="受信箱の報告"
+    >
       <ListToolbar
         label="受信箱の表示"
         options={[
@@ -248,12 +275,23 @@ export function Inbox({
       />
       <div className="mail-layout">
         <div className="mail-list" aria-label="受信した報告">
+          {visible.length > 0 && (
+            <RegisterColumns kind="報告" date="受信日時" />
+          )}
           {visible.slice(0, limit).map((t) => (
             <ReportRow
               key={t.id}
               thread={t}
               selected={t.id === selected?.id}
               onOpen={(button) => {
+                if (
+                  t.id === selection?.session &&
+                  t.notice?.id === selection.postId &&
+                  t.question?.entryId === selection.questionId
+                ) {
+                  closeReport();
+                  return;
+                }
                 opener.current = button;
                 setSelection({
                   session: t.id,
@@ -283,13 +321,9 @@ export function Inbox({
             </button>
           )}
         </div>
-        <section
-          className="mail-reader"
-          data-open={selected ? "" : undefined}
-          aria-label="報告の本文"
-        >
-          {selected && selection ? (
-            <>
+        {selected && selection && (
+          <section className="mail-reader" aria-label="報告の本文">
+            <div className="reader-navigation">
               <button
                 ref={back}
                 type="button"
@@ -299,46 +333,39 @@ export function Inbox({
                 <Icon name="left" />
                 報告一覧に戻る
               </button>
-              <header>
-                <h2>{selected.title}</h2>
-                <ThreadLink
-                  className="portal-link"
-                  id={selected.id}
-                  onOpen={open}
-                >
-                  スレッドを開く <Icon name="right" />
-                </ThreadLink>
-              </header>
-              {selection.postId ? (
-                <OriginalPost
-                  key={selected.id + ":" + selection.postId}
-                  session={selected.id}
-                  id={selection.postId}
-                  onRead={(id) => {
-                    if (id > selected.readThrough) mark(selected.id, id);
-                  }}
-                >
-                  {(post) =>
-                    post.kind === "question" &&
-                    post.questionId === selected.question?.entryId
-                      ? choices
-                      : null
-                  }
-                </OriginalPost>
-              ) : (
-                <>
-                  <p>{selected.question?.question}</p>
-                  {choices}
-                </>
-              )}
-            </>
-          ) : (
-            <div className="reader-idle">
-              <Icon name="inbox" />
-              <p>一覧から報告を選択</p>
+              <ThreadLink
+                className="portal-link"
+                id={selected.id}
+                onOpen={open}
+              >
+                スレッドを開く <Icon name="right" />
+              </ThreadLink>
             </div>
-          )}
-        </section>
+            <h2>{selected.title}</h2>
+            {selection.postId ? (
+              <OriginalPost
+                key={selected.id + ":" + selection.postId}
+                session={selected.id}
+                id={selection.postId}
+                onRead={(id) => {
+                  if (id > selected.readThrough) mark(selected.id, id);
+                }}
+              >
+                {(post) =>
+                  post.kind === "question" &&
+                  post.questionId === selected.question?.entryId
+                    ? choices
+                    : null
+                }
+              </OriginalPost>
+            ) : (
+              <>
+                <p>{selected.question?.question}</p>
+                {choices}
+              </>
+            )}
+          </section>
+        )}
       </div>
     </section>
   );
@@ -351,35 +378,45 @@ export function DeliveryList({
   items,
   open,
   mark,
+  columns = false,
 }: {
   items: WorkspaceDocument[];
   mark: (session: string, id: number) => void;
   open: (id: string) => void;
+  columns?: boolean;
 }) {
   const [expanded, setExpanded] = useState("");
+  const listId = useId();
   return (
-    <>
+    <div className="delivery-register">
+      {columns && items.length > 0 && (
+        <RegisterColumns kind="種類" date="納品日時" />
+      )}
       {items.map((d) => {
         const key = d.session + ":" + d.id;
+        const expandedHere = key === expanded;
+        const previewId = listId + "-" + key;
         return (
           <article className="file-row" key={key}>
             <button
               type="button"
               className="record-row file-subject"
-              aria-expanded={key === expanded}
-              onClick={() => setExpanded(key === expanded ? "" : key)}
+              aria-expanded={expandedHere}
+              aria-controls={expandedHere ? previewId : undefined}
+              onClick={() => setExpanded(expandedHere ? "" : key)}
             >
               <Icon name={d.file ? "diff" : "file"} />
               <RecordSummary
-                label={documentKind(d) + (d.archived ? " · アーカイブ" : "")}
+                label={documentKind(d)}
+                secondary={d.archived ? "アーカイブ" : undefined}
                 at={d.at}
                 title={d.title}
                 excerpt={d.text}
               />
               <Icon name="chevron" />
             </button>
-            {key === expanded && (
-              <div className="file-preview">
+            {expandedHere && (
+              <div className="file-preview" id={previewId}>
                 <OriginalPost
                   key={key}
                   session={d.session}
@@ -399,7 +436,7 @@ export function DeliveryList({
           </article>
         );
       })}
-    </>
+    </div>
   );
 }
 
@@ -443,7 +480,12 @@ export function Documents({
           setLimit(30);
         }}
       />
-      <DeliveryList items={visible.slice(0, limit)} open={open} mark={mark} />
+      <DeliveryList
+        items={visible.slice(0, limit)}
+        open={open}
+        mark={mark}
+        columns
+      />
       {!visible.length && (
         <p className="portal-empty">
           {items.length

@@ -14,6 +14,7 @@ import { Icon } from "./icons.js";
 
 type SessionAction = { session: Conversation; kind: "rename" | "delete" };
 export function SessionList({
+  pinnedOnly,
   sessions,
   selected,
   disabled,
@@ -23,6 +24,7 @@ export function SessionList({
   onDelete,
   onUpdate,
 }: {
+  pinnedOnly: boolean;
   sessions: Conversation[];
   selected: string | null;
   disabled: boolean;
@@ -60,11 +62,13 @@ export function SessionList({
       ),
     });
   }, [menuVersion, target]);
+  const showPins = pinnedOnly && !archived && !query.trim();
   const visible = useMemo(
     () =>
       sessions
         .filter(
           (session) =>
+            (!showPins || session.pinned) &&
             (query.trim() || !!session.archived === archived) &&
             session.title
               .toLocaleLowerCase()
@@ -75,7 +79,7 @@ export function SessionList({
             Number(!!b.pinned) - Number(!!a.pinned) ||
             b.updatedAt - a.updatedAt,
         ),
-    [sessions, query, archived],
+    [sessions, query, archived, showPins],
   );
   useEffect(() => {
     const close = () => menu.current?.hidePopover();
@@ -179,7 +183,7 @@ export function SessionList({
             </div>
           </div>
         ))}
-        {!visible.length && (
+        {!visible.length && !showPins && (
           <p className="session-list-empty">
             {query ? "一致するスレッド名はありません" : "スレッドはありません"}
           </p>

@@ -132,7 +132,19 @@ test("one directive starts a project; the portfolio shows independent teams and 
     });
     await page.goto(origin);
     await page.getByRole("button", { name: "ホーム" }).waitFor();
-    await page.getByRole("button", { name: "新しいスレッド" }).click();
+    const sidebar = page.locator("#sidebar");
+    const threadSearch = sidebar.getByRole("searchbox", {
+      name: "スレッドを検索",
+    });
+    await threadSearch.fill("次回リリース");
+    const recentThread = sidebar.getByRole("button", {
+      name: "次回リリースの告知を準備",
+      exact: true,
+    });
+    await recentThread.waitFor();
+    await threadSearch.clear();
+    await recentThread.waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "依頼を書く", exact: true }).click();
     await page.getByRole("heading", { name: "何を依頼しますか？" }).waitFor();
     await page
       .locator("#message")
@@ -196,14 +208,34 @@ test("one directive starts a project; the portfolio shows independent teams and 
       });
     }
     await page.emulateMedia({ colorScheme: "light" });
-    const background = dash.getByText(
-      "初稿と校閲が完了しました。公開範囲の決定後に仕上げます。",
-    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({
+      path: "test-results/workspace-mobile.png",
+      animations: "disabled",
+    });
+    await page.setViewportSize({ width: 1320, height: 900 });
+    const background = dash
+      .getByRole("region", { name: "回答待ち" })
+      .getByText("初稿と校閲が完了しました。公開範囲の決定後に仕上げます。");
     assert.equal(await background.isVisible(), false);
     await dash.getByText("背景", { exact: true }).click();
     await background.waitFor();
     await dash.getByText("背景", { exact: true }).click();
-    const delivery = dash.getByRole("region", { name: "最近の納品" });
+    const workList = dash.getByRole("table", { name: "作業一覧" });
+    assert.equal(await workList.locator("tbody tr").count(), 3);
+    const progressReport = workList.getByRole("button", {
+      name: /原因調査と回帰テスト/,
+    });
+    await progressReport.click();
+    await dash
+      .getByRole("region", { name: "報告の本文" })
+      .getByText("原因調査と回帰テストの設計を並行して進めています。", {
+        exact: true,
+      })
+      .waitFor();
+    await page.getByRole("button", { name: "ホーム", exact: true }).click();
+    const delivery = dash.locator(".home-deliveries");
+    await delivery.locator("summary").first().click();
     await delivery
       .getByRole("button", { name: /障害後の問い合わせ案内/ })
       .click();
@@ -287,6 +319,11 @@ test("one directive starts a project; the portfolio shows independent teams and 
     ]);
     const modules = page.getByRole("navigation", { name: "ワークスペース" });
     await modules.getByRole("button", { name: "受信箱" }).click();
+    await dash.locator(".mail-list .register-columns").waitFor();
+    assert.equal(
+      await dash.getByRole("region", { name: "報告の本文" }).count(),
+      0,
+    );
     await dash
       .locator(".mail-list")
       .getByRole("button", { name: /次回リリースの告知を準備/ })
@@ -328,6 +365,10 @@ test("one directive starts a project; the portfolio shows independent teams and 
       .getByRole("group", { name: "先行案内はどの利用者に届けますか？" })
       .waitFor();
     assert.equal(await dash.locator(".mail-list").isVisible(), false);
+    assert.equal(
+      await dash.getByRole("group", { name: "受信箱の表示" }).isVisible(),
+      false,
+    );
     await page.screenshot({
       path: "test-results/workspace-mobile-reader.png",
       animations: "disabled",
@@ -354,7 +395,8 @@ test("one directive starts a project; the portfolio shows independent teams and 
       .getByText("次回リリースの告知を準備", { exact: true })
       .waitFor();
     const stream = page.getByLabel("スレッドの投稿");
-    await stream
+    await page
+      .getByLabel("スレッドの概要")
       .getByText("既存ユーザー向けの案内が完成しました。", { exact: true })
       .waitFor();
     assert.equal(new URL(page.url()).searchParams.get("thread"), first.id);
@@ -374,7 +416,8 @@ test("one directive starts a project; the portfolio shows independent teams and 
     await page.getByRole("button", { name: "スレッドに戻る" }).click();
     await page.getByText("担当とモデル", { exact: true }).click();
     await page
-      .getByText("作業を分担し、報告をまとめて納品します。", { exact: true })
+      .locator(".topic-intro .project-team-detail")
+      .getByText("主担当", { exact: true })
       .waitFor();
     await page
       .locator(".topic-intro .project-team-detail")
@@ -467,7 +510,10 @@ test("project timeline retains the reader's place, accepts a decision inline and
       colorScheme: "light",
     });
     await page.goto(origin);
-    await page.locator(`[data-session-id="${id}"] .conversation-item`).click();
+    await page
+      .getByRole("table", { name: "作業一覧" })
+      .getByRole("link", { name: "請求書の二重発行を調査" })
+      .click();
     const stream = page.getByLabel("スレッドの投稿");
     const request = page.locator(".topic-request");
     await request.locator("summary").click();
@@ -503,11 +549,21 @@ test("project timeline retains the reader's place, accepts a decision inline and
       Math.abs((await stream.evaluate((el) => el.scrollTop)) - before) < 5,
     );
     await jump.click();
-    const decide = stream.getByRole("button", {
+    const decide = page.getByLabel("スレッドの概要").getByRole("button", {
       name: "確認用に一覧を作る",
       exact: true,
     });
-    await decide.waitFor();
+    await stream.getByRole("button", { name: "質問に回答" }).click();
+    assert.equal(
+      await decide.evaluate((el) => el === document.activeElement),
+      true,
+    );
+    assert.equal(
+      await page
+        .getByRole("group", { name: "既に発行した重複分はどう扱いますか？" })
+        .count(),
+      1,
+    );
     assert.equal(
       await stream.locator(".awaiting-answer .post-details").count(),
       0,
@@ -542,7 +598,7 @@ test("project timeline retains the reader's place, accepts a decision inline and
     await stream.locator(".post-delivery").waitFor();
     assert.equal(await stream.locator(".post-decision").count(), 1);
     await page.reload();
-    await page.locator(`[data-session-id="${id}"] .conversation-item`).click();
+    assert.equal(new URL(page.url()).searchParams.get("thread"), id);
     await stream.locator(".post-delivery").waitFor();
     await page.locator("#state").getByText("完了", { exact: true }).waitFor();
     assert.equal(await stream.locator(".post-decision").count(), 1);
@@ -745,12 +801,8 @@ test("saved model assignments route a project and stay visible on the board and 
     );
     await page.goto(origin);
     await page.getByRole("heading", { name: "ホーム", exact: true }).waitFor();
-    await page.getByRole("heading", { name: "最近のスレッド" }).waitFor();
+    await page.getByRole("table", { name: "作業一覧" }).waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.screenshot({
-      path: "test-results/workspace-mobile.png",
-      animations: "disabled",
-    });
     await page
       .getByRole("navigation", { name: "ワークスペース" })
       .getByRole("button", { name: "掲示板" })
@@ -760,6 +812,7 @@ test("saved model assignments route a project and stay visible on the board and 
     const modules = page.getByRole("navigation", { name: "ワークスペース" });
     await modules.getByRole("button", { name: "成果物", exact: true }).click();
     await page.getByRole("searchbox", { name: "成果物を検索" }).fill("請求書");
+    await page.locator(".delivery-register .register-columns").waitFor();
     await page.locator(".file-subject").first().click();
     const preview = page.locator(".file-preview");
     await preview
@@ -809,6 +862,58 @@ test("saved model assignments route a project and stay visible on the board and 
       )!;
       return row.readThrough === row.notice?.id;
     });
+    // A burst of ordinary replies must not push unfinished work off the home screen.
+    const overview = await f.service.workspaceOverview();
+    const reply = overview.threads.find((thread) => thread.id === quick.id)!;
+    const openQuestion = overview.threads.find(
+      (thread) => thread.id === pending.id,
+    )!;
+    const baseTime = openQuestion.lastPostedAt!;
+    const statuses = ["working", "interrupted", "waiting"] as const;
+    const open = [
+      openQuestion,
+      ...Array.from({ length: 8 }, (_, i) => ({
+        ...reply,
+        id: randomUUID(),
+        title: `調査 ${i + 1}`,
+        status: statuses[i % statuses.length]!,
+        lastPostedAt: baseTime - i - 1,
+      })),
+    ];
+    const replies = Array.from({ length: 10 }, (_, i) => ({
+      ...reply,
+      id: randomUUID(),
+      title: `連絡 ${i + 1}`,
+      lastPostedAt: baseTime + i + 1,
+    }));
+    await page.route("**/api/workspace*", (route) =>
+      route.fulfill({
+        json: {
+          ...overview,
+          threads: [...replies, ...open, { ...reply, archived: true }],
+        },
+      }),
+    );
+    await modules.getByRole("button", { name: "ホーム", exact: true }).click();
+    const work = page.getByRole("table", { name: "作業一覧" });
+    await work.getByRole("link", { name: "調査 8", exact: true }).waitFor();
+    assert.deepEqual(
+      await work.getByRole("link").allTextContents(),
+      open.map((t) => t.title),
+    );
+    await page.getByRole("button", { name: "掲示板で全件表示" }).click();
+    await board.getByRole("link", { name: "連絡 10", exact: true }).waitFor();
+    assert.equal(
+      await board.locator("tbody tr").count(),
+      open.length + replies.length,
+    );
+    assert.equal(await board.getByRole("link").first().innerText(), "連絡 10");
+    await page
+      .getByRole("button", { name: "アーカイブ 1", exact: true })
+      .click();
+    await board.getByRole("link", { name: reply.title, exact: true }).waitFor();
+    await board.getByText(reply.lastReport!, { exact: true }).waitFor();
+    assert.equal(await board.getByRole("button").count(), 0);
   } finally {
     await browser.close();
     await app.close();

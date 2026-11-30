@@ -28,15 +28,21 @@ export function threadUrl(id: string, from: WorkspaceView) {
 }
 export function WorkspaceNav({
   current,
+  drawerOpen,
   insideThread,
   onOpen,
 }: {
   current?: WorkspaceView;
   insideThread: boolean;
+  drawerOpen: boolean;
   onOpen: (view: WorkspaceView) => void;
 }) {
   return (
-    <nav className="workspace-nav" aria-label="ワークスペース">
+    <nav
+      className="workspace-nav"
+      aria-label="ワークスペース"
+      inert={drawerOpen}
+    >
       {(Object.keys(workspaceViews) as WorkspaceView[]).map((view) => (
         <button
           type="button"

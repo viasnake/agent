@@ -4,7 +4,7 @@ export async function returnToSession(page: Page) {
   const selected = page.locator('.conversation-item[aria-current="true"]');
   const target = (await selected.count())
     ? selected
-    : page.getByRole("button", { name: "新しいスレッド", exact: true });
+    : page.getByRole("button", { name: "依頼を書く", exact: true });
   if (!(await target.isVisible()))
     await page
       .getByRole("button", { name: "スレッド一覧を開く", exact: true })

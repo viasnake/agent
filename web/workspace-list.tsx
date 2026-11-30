@@ -2,14 +2,34 @@ import type { ReactNode } from "react";
 import { threadUrl, workspaceView } from "./workspace-nav.js";
 import { Icon } from "./icons.js";
 
-const stamp = new Intl.DateTimeFormat("ja-JP", {
-  month: "short",
+const time = new Intl.DateTimeFormat("ja-JP", {
+  hour: "2-digit",
+  minute: "2-digit",
+});
+const dateTime = new Intl.DateTimeFormat("ja-JP", {
+  month: "numeric",
   day: "numeric",
   hour: "2-digit",
   minute: "2-digit",
 });
+const fullStamp = new Intl.DateTimeFormat("ja-JP", {
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
 export function PostTime({ at }: { at: number }) {
-  return <time dateTime={new Date(at).toISOString()}>{stamp.format(at)}</time>;
+  const posted = new Date(at),
+    today = new Date();
+  const title = fullStamp.format(posted);
+  return (
+    <time dateTime={posted.toISOString()} title={title} aria-label={title}>
+      {posted.toDateString() === today.toDateString()
+        ? time.format(posted)
+        : posted.getFullYear() === today.getFullYear()
+          ? dateTime.format(posted)
+          : title}
+    </time>
+  );
 }
 
 export function ThreadLink({

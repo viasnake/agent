@@ -1,4 +1,4 @@
-import { mkdir, copyFile, rm } from "node:fs/promises";
+import { mkdir, copyFile, rename, rm } from "node:fs/promises";
 import { build } from "esbuild";
 if (process.argv.includes("--clean")) {
   await rm("dist", { recursive: true, force: true });
@@ -25,6 +25,7 @@ if (process.argv.includes("--clean")) {
     "node_modules/bootstrap/LICENSE",
     "dist/web/bootstrap.LICENSE",
   );
-  for (const name of ["index.html", "style.css", "terminal.html"])
+  await rename("dist/web/app.css", "dist/web/style.css");
+  for (const name of ["index.html", "terminal.html"])
     await copyFile(`web/${name}`, `dist/web/${name}`);
 }

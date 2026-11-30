@@ -1,13 +1,7 @@
 import type { ProjectRow } from "../src/projects.js";
 import { Icon } from "./icons.js";
 
-export const projectRoles = {
-  lead: { name: "主担当", task: "作業を分担し、報告をまとめて納品します。" },
-  reviewer: {
-    name: "レビュアー",
-    task: "成果物を依頼と証拠に照らし、納品または差し戻しを判定します。",
-  },
-};
+export const projectRoles = { lead: "主担当", reviewer: "レビュアー" } as const;
 const memberLabels = {
   queued: "待機中",
   running: "作業中",
@@ -15,112 +9,81 @@ const memberLabels = {
   failed: "実行失敗",
   interrupted: "中断",
 };
-export function ProjectTeamStatus({
-  project: p,
-  showSummary = true,
-  includeLead = false,
-}: {
-  project: ProjectRow;
-  showSummary?: boolean;
-  includeLead?: boolean;
-}) {
-  const hasReview = !!(p.evidence || p.assessment);
-  if (
-    !includeLead &&
-    !p.members.length &&
-    !hasReview &&
-    !(showSummary && p.summary)
-  )
-    return null;
+const reviewLabels = {
+  checking: "確認中",
+  revise: "要修正",
+  unavailable: "中断",
+  accept: "確認済み",
+};
+export function ProjectTeamStatus({ project: p }: { project: ProjectRow }) {
   return (
     <details className="project-team-detail">
       <summary>
-        <span>
-          {includeLead
-            ? "担当とモデル"
-            : p.members.length
-              ? `分担 ${p.members.length} 件`
-              : hasReview
-                ? "検証記録"
-                : "進捗"}
-        </span>
-        {p.members.length > 0 && (
-          <span className="team-names">
-            {p.members.map((member) => member.role).join("・")}
-          </span>
-        )}
+        <span>担当とモデル</span>
         <Icon name="chevron" />
       </summary>
-      {includeLead && (
-        <dl className="team-roles">
-          {Object.entries(projectRoles).map(([role, { name, task }]) => (
-            <div key={name}>
-              <dt>{name}</dt>
-              {p.models && (
-                <dd className="post-model">
-                  {role === "lead" ? p.models.lead : p.models.reviewer}
-                </dd>
+      <dl className="team-roles">
+        {(["lead", "reviewer"] as const).map((role) => (
+          <div key={role}>
+            <dt>{projectRoles[role]}</dt>
+            <dd className="post-model">{p.models?.[role] || "記録なし"}</dd>
+          </div>
+        ))}
+      </dl>
+      {p.members.length > 0 && (
+        <ul className="team-assignments">
+          {p.members.map((m) => (
+            <li key={m.id}>
+              <b>{m.role}</b> · {memberLabels[m.status]}{" "}
+              {m.model && <span className="post-model">{m.model}</span>}
+              <div>{m.task}</div>
+              {m.status === "running" && <div>{m.activity}</div>}
+              {m.report && <p>{m.report}</p>}
+              {m.check && (
+                <details>
+                  <summary>テスト{m.check.passed ? "成功" : "失敗"}</summary>
+                  <pre>
+                    {m.check.command && "$ " + m.check.command + "\n"}
+                    {m.check.output || "出力なし"}
+                  </pre>
+                </details>
               )}
-              <dd>{task}</dd>
-            </div>
+              {m.file && (
+                <a
+                  href={`/api/conversations/${p.id}/download?path=${encodeURIComponent(m.file)}`}
+                >
+                  パッチを保存
+                </a>
+              )}
+            </li>
           ))}
-        </dl>
+        </ul>
       )}
-      {p.assessment && (
-        <p>
-          <strong>納品判定 </strong>
-          {p.assessment.verdict === "checking"
-            ? "確認中"
-            : p.assessment.verdict === "revise"
-              ? "要修正"
-              : p.assessment.verdict === "unavailable"
-                ? "検証中断"
-                : "確認済み"}
-          {p.assessment.reason && " · " + p.assessment.reason}
-        </p>
-      )}
-      {p.assessment &&
-        "sources" in p.assessment &&
-        p.assessment.sources?.map(({ label, quote }) => (
-          <blockquote className="work-source" key={quote}>
-            <strong>{label}</strong>
-            {quote}
-          </blockquote>
-        ))}
-      {showSummary && p.summary && <p>{p.summary}</p>}
-      {p.evidence && (
-        <p>
-          <strong>根拠 </strong>
-          {p.evidence}
-        </p>
-      )}
-      <ul>
-        {p.members.map((m) => (
-          <li key={m.id}>
-            <b>{m.role}</b> · {memberLabels[m.status]}{" "}
-            {m.model && <span className="post-model">{m.model}</span>}
-            <div>{m.task}</div>
-            {m.status === "running" && <div>{m.activity}</div>}
-            {m.report && <p>{m.report}</p>}
-            {m.check && (
-              <details>
-                <summary>テスト{m.check.passed ? "成功" : "失敗"}</summary>
-                <pre>
-                  {m.check.command && "$ " + m.check.command + "\n"}
-                  {m.check.output || "出力なし"}
-                </pre>
-              </details>
+      {(p.assessment || p.evidence) && (
+        <details className="team-review-record">
+          <summary>
+            検証記録
+            {p.assessment && (
+              <span> · {reviewLabels[p.assessment.verdict]}</span>
             )}
-            {m.file && (
-              <a
-                href={`/api/conversations/${p.id}/download?path=${encodeURIComponent(m.file)}`}
-              >
-                パッチを保存
-              </a>
-            )}
-          </li>
-        ))}
-      </ul>
+          </summary>
+          {p.assessment?.reason && <p>{p.assessment.reason}</p>}
+          {p.evidence && (
+            <p>
+              <strong>根拠 </strong>
+              {p.evidence}
+            </p>
+          )}
+          {p.assessment &&
+            "sources" in p.assessment &&
+            p.assessment.sources?.map(({ label, quote }) => (
+              <blockquote className="work-source" key={quote}>
+                <strong>{label}</strong>
+                {quote}
+              </blockquote>
+            ))}
+        </details>
+      )}
     </details>
   );
 }

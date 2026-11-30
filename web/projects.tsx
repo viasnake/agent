@@ -3,16 +3,10 @@ import type {
   WorkspaceOverview,
   WorkspaceThread,
 } from "../src/workspace.js";
-import {
-  DeliveryList,
-  Documents,
-  Inbox,
-  ReportRow,
-  unread,
-} from "./workspace-mail.js";
+import { DeliveryList, Documents, Inbox } from "./workspace-mail.js";
+import "./workspace-home.css";
 import { ListToolbar, PostTime, ThreadLink } from "./workspace-list.js";
 import { workspaceViews, type WorkspaceView } from "./workspace-nav.js";
-import { ProjectTeamStatus } from "./project-team.js";
 import { ProjectAnswer } from "./project-response.js";
 import { RecentPosts } from "./project-timeline.js";
 import type { PortfolioPost } from "../src/project-timeline.js";
@@ -39,143 +33,110 @@ function StateLabel({ status }: { status: ProjectRow["status"] }) {
     </span>
   );
 }
-function TopicBoard({
-  limit,
-  rows,
-  onOpen,
-}: {
-  limit?: number;
-  rows: ProjectRow[];
-  onOpen: (id: string) => void;
-}) {
-  const topics = [...rows].sort(
-    (a, b) =>
-      (b.lastPostedAt ?? b.updatedAt) - (a.lastPostedAt ?? a.updatedAt) ||
-      b.updatedAt - a.updatedAt ||
-      a.id.localeCompare(b.id),
-  );
+function byLastPost(a: ProjectRow, b: ProjectRow) {
   return (
-    <table className="topic-board" aria-label="スレッド一覧">
+    (b.lastPostedAt ?? b.updatedAt) - (a.lastPostedAt ?? a.updatedAt) ||
+    b.updatedAt - a.updatedAt ||
+    a.id.localeCompare(b.id)
+  );
+}
+function homeThreads(rows: WorkspaceThread[]) {
+  const open: WorkspaceThread[] = [];
+  const recent: WorkspaceThread[] = [];
+  for (const thread of [...rows].sort(byLastPost)) {
+    if (
+      ["decision", "working", "waiting", "interrupted"].includes(thread.status)
+    )
+      open.push(thread);
+    else recent.push(thread);
+  }
+  return open.concat(recent.slice(0, Math.max(0, 8 - open.length)));
+}
+
+function ThreadTable({
+  view,
+  rows,
+  open,
+  read,
+}: {
+  view: "home" | "board";
+  rows: WorkspaceThread[];
+  open: (id: string) => void;
+  read: (thread: WorkspaceThread) => void;
+}) {
+  const board = view === "board";
+  return (
+    <table
+      className="work-index"
+      aria-label={board ? "スレッド一覧" : "作業一覧"}
+    >
       <thead>
         <tr>
-          <th scope="col">件名・最新投稿</th>
+          <th scope="col">依頼</th>
           <th scope="col">状態</th>
+          <th scope="col">最新の状況</th>
           <th scope="col">更新</th>
         </tr>
       </thead>
       <tbody>
-        {topics.slice(0, limit).map((p) => {
-          const excerpt =
-            p.status === "decision"
-              ? p.question?.question
-              : p.status === "interrupted"
-                ? p.detail
-                : p.lastReport || p.summary;
+        {rows.map((thread) => {
+          const { notice, summary } = thread;
+          let progress =
+            notice?.kind === "question" ? summary : notice?.text || summary;
+          if (board)
+            progress =
+              (thread.status === "decision" && thread.question?.question) ||
+              thread.lastReport ||
+              summary;
+          if (thread.status === "interrupted" && thread.detail)
+            progress = thread.detail;
+          if (board && progress === thread.title) progress = "";
+          const at = thread.lastPostedAt ?? thread.updatedAt;
           return (
-            <tr key={p.id}>
-              <th scope="row">
-                <ThreadLink id={p.id} onOpen={onOpen}>
-                  {p.title}
+            <tr key={thread.id}>
+              <th scope="row" className="work-subject">
+                <ThreadLink id={thread.id} onOpen={open}>
+                  {thread.title}
                 </ThreadLink>
-                {excerpt && excerpt !== p.title && <p>{excerpt}</p>}
               </th>
-              <td>
-                <StateLabel status={p.status} />
+              <td className="work-status">
+                <StateLabel status={thread.status} />
               </td>
-              <td>
-                {p.lastPostedAt || p.updatedAt ? (
-                  <PostTime at={p.lastPostedAt ?? p.updatedAt} />
+              <td className="work-progress">
+                {!thread.archived && notice && progress === notice.text ? (
+                  <button
+                    type="button"
+                    className="work-report"
+                    onClick={() => read(thread)}
+                    title="報告を読む"
+                  >
+                    {progress}
+                  </button>
+                ) : progress ? (
+                  <span>{progress}</span>
                 ) : (
-                  "—"
+                  <span className="work-no-report">—</span>
                 )}
-                <small className="topic-total">
-                  {p.postCount ? (
-                    <>
-                      <span className="topic-count">{p.postCount}</span> 投稿
-                    </>
-                  ) : null}
-                </small>
+                {thread.status === "working" && thread.nextStep && (
+                  <small>
+                    <b>次の作業</b>
+                    {thread.nextStep}
+                  </small>
+                )}
+              </td>
+              <td className="work-time">
+                {at ? <PostTime at={at} /> : "—"}
+                {board && thread.postCount > 0 && (
+                  <small className="thread-posts">
+                    <span className="topic-count">{thread.postCount}</span> 投稿
+                  </small>
+                )}
               </td>
             </tr>
           );
         })}
       </tbody>
     </table>
-  );
-}
-
-function ProjectCard({
-  project: p,
-  onOpen,
-  showStatus,
-}: {
-  showStatus: boolean;
-  project: ProjectRow;
-  onOpen: (id: string) => void;
-}) {
-  const note =
-    p.status === "interrupted"
-      ? p.detail
-      : p.assessment?.verdict === "revise"
-        ? p.assessment.reason
-        : p.summary || (p.instruction !== p.title ? p.instruction : "");
-  return (
-    <article className="work-card">
-      <div className="card-heading">
-        <h3>
-          <ThreadLink className="project-link" id={p.id} onOpen={onOpen}>
-            {p.title}
-          </ThreadLink>
-        </h3>
-        <PostTime at={p.updatedAt} />
-      </div>
-      {showStatus && <StateLabel status={p.status} />}
-      {note && <p className="portfolio-summary">{note}</p>}
-      {p.status === "working" && p.nextStep && (
-        <p className="work-next">
-          <strong>次の作業</strong>
-          {p.nextStep}
-        </p>
-      )}
-      {(p.members.length > 0 || p.evidence || p.assessment) && (
-        <ProjectTeamStatus project={p} showSummary={note !== p.summary} />
-      )}
-    </article>
-  );
-}
-
-function HomeSection({
-  title,
-  count,
-  action,
-  onOpen,
-  children,
-  className,
-}: {
-  title: string;
-  count?: React.ReactNode;
-  action: string;
-  onOpen: () => void;
-  children: React.ReactNode;
-  className?: string;
-}) {
-  return (
-    <section
-      className={className ? "home-module " + className : "home-module"}
-      aria-label={title}
-    >
-      <header className="module-heading">
-        <h2>
-          {title}
-          {count !== undefined && <span className="module-count">{count}</span>}
-        </h2>
-        <button type="button" className="portal-link" onClick={onOpen}>
-          {action}
-          <Icon name="right" />
-        </button>
-      </header>
-      {children}
-    </section>
   );
 }
 
@@ -327,28 +288,10 @@ export function ProjectDashboard({
       ...t.members.map((m) => m.role),
     ].some((v) => v?.toLocaleLowerCase().includes(boardText)),
   );
-  const reports = current
-    .filter((t) => t.notice && t.status !== "decision")
-    .sort((a, b) => b.notice!.at - a.notice!.at);
-  const unreadCount = current.filter(unread).length;
-  const working = groups.active,
-    stopped = current.filter(
-      (p) => p.status === "interrupted" || p.status === "waiting",
-    );
-  function showBoard(next: typeof filter) {
-    setFilter(next);
-    setBoardQuery("");
-    openMode("board");
-  }
-  function card(p: ProjectRow) {
-    return (
-      <ProjectCard
-        key={p.id}
-        project={p}
-        onOpen={onOpen}
-        showStatus={p.status === "waiting" || p.status === "interrupted"}
-      />
-    );
+  const work = mode === "home" ? homeThreads(current) : [];
+  function readReport(thread: WorkspaceThread) {
+    setMailTarget(thread);
+    openMode("inbox");
   }
 
   return (
@@ -359,6 +302,7 @@ export function ProjectDashboard({
             className="mobile-only btn-text theme-secondary btn-sm"
             onClick={onMenu}
             aria-label="スレッド一覧を開く"
+            aria-controls="sidebar"
           >
             <Icon name="menu" />
           </button>
@@ -386,29 +330,32 @@ export function ProjectDashboard({
         {rows && (
           <>
             {mode === "home" && (
-              <div className="home-grid">
+              <div className="home-content">
                 {decisions.length > 0 && (
-                  <HomeSection
-                    title="回答待ち"
-                    className="home-decisions"
-                    count={decisions.length}
-                    action="すべて見る"
-                    onOpen={() => {
-                      setMailTarget("decision");
-                      openMode("inbox");
-                    }}
-                  >
+                  <section className="home-attention" aria-label="回答待ち">
+                    <header className="home-heading">
+                      <h2>
+                        回答待ち <span>{decisions.length}</span>
+                      </h2>
+                      <button
+                        type="button"
+                        className="portal-link"
+                        onClick={() => {
+                          setMailTarget("decision");
+                          openMode("inbox");
+                        }}
+                      >
+                        受信箱で確認 <Icon name="right" />
+                      </button>
+                    </header>
                     {decisions.slice(0, 2).map((p) => (
-                      <article className="decision-request" key={p.id}>
-                        <ThreadLink
-                          className="project-link"
-                          id={p.id}
-                          onOpen={onOpen}
-                        >
-                          {p.title}
-                          <Icon name="right" />
-                        </ThreadLink>
-                        <h3>{p.question!.question}</h3>
+                      <article className="home-question" key={p.id}>
+                        <div className="question-subject">
+                          <ThreadLink id={p.id} onOpen={onOpen}>
+                            {p.title} <Icon name="right" />
+                          </ThreadLink>
+                          <h3>{p.question!.question}</h3>
+                        </div>
                         <ProjectAnswer
                           key={p.question!.entryId}
                           question={p.question!}
@@ -434,74 +381,55 @@ export function ProjectDashboard({
                         ) : null}
                       </article>
                     ))}
-                  </HomeSection>
+                  </section>
                 )}
-                <HomeSection
-                  title="受信箱"
-                  count={unreadCount ? `未読 ${unreadCount}` : undefined}
-                  action="受信箱を開く"
-                  onOpen={() => {
-                    setMailTarget(undefined);
-                    openMode("inbox");
-                  }}
-                >
-                  {reports.slice(0, 3).map((t) => (
-                    <ReportRow
-                      key={t.id}
-                      thread={t}
-                      onOpen={() => {
-                        setMailTarget(t);
-                        openMode("inbox");
-                      }}
+                <section className="home-work" aria-label="作業の進捗">
+                  <header className="home-heading">
+                    <h2>
+                      作業一覧 <span>{current.length}</span>
+                    </h2>
+                    {current.length > work.length && (
+                      <button
+                        type="button"
+                        className="portal-link"
+                        onClick={() => {
+                          setFilter("all");
+                          setBoardQuery("");
+                          openMode("board");
+                        }}
+                      >
+                        掲示板で全件表示 <Icon name="right" />
+                      </button>
+                    )}
+                  </header>
+                  {work.length ? (
+                    <ThreadTable
+                      view="home"
+                      rows={work}
+                      open={onOpen}
+                      read={readReport}
                     />
-                  ))}
-                  {!reports.length && (
-                    <p className="portal-empty">新しい報告はありません</p>
-                  )}
-                </HomeSection>
-                <HomeSection
-                  title="進行中"
-                  count={working.length}
-                  action="一覧へ"
-                  onOpen={() => showBoard("active")}
-                >
-                  {working.length ? (
-                    working.slice(0, 4).map(card)
                   ) : (
-                    <p className="portal-empty">進行中のスレッドはありません</p>
+                    <p className="portal-empty">依頼はまだありません</p>
                   )}
-                  {stopped.length > 0 && (
-                    <div className="work-stopped">
-                      <h3>
-                        要確認 <span>{stopped.length}</span>
-                      </h3>
-                      {stopped.map(card)}
-                    </div>
-                  )}
-                </HomeSection>
-                <HomeSection
-                  title="最近のスレッド"
-                  action="掲示板を開く"
-                  onOpen={() => showBoard("all")}
-                >
-                  {current.length ? (
-                    <TopicBoard rows={current} limit={6} onOpen={onOpen} />
-                  ) : (
-                    <p className="portal-empty">スレッドはまだありません</p>
-                  )}
-                </HomeSection>
-                <HomeSection
-                  title="最近の納品"
-                  action="成果物を開く"
-                  onOpen={() => openMode("documents")}
-                >
-                  {documents && (
+                </section>
+                {!!documents?.length && (
+                  <details className="home-deliveries">
+                    <summary>
+                      <Icon name="library" />
+                      最近の成果物
+                      <Icon name="chevron" />
+                    </summary>
                     <DeliveryList items={documents} open={onOpen} mark={mark} />
-                  )}
-                  {documents?.length === 0 && (
-                    <p className="portal-empty">新しい納品はありません</p>
-                  )}
-                </HomeSection>
+                    <button
+                      type="button"
+                      className="portal-more"
+                      onClick={() => openMode("documents")}
+                    >
+                      成果物一覧へ <Icon name="right" />
+                    </button>
+                  </details>
+                )}
               </div>
             )}
             {mode === "inbox" && (
@@ -565,7 +493,12 @@ export function ProjectDashboard({
                   onSearch={setBoardQuery}
                 />
                 {visible.length ? (
-                  <TopicBoard rows={visible} onOpen={onOpen} />
+                  <ThreadTable
+                    view="board"
+                    rows={visible.sort(byLastPost)}
+                    open={onOpen}
+                    read={readReport}
+                  />
                 ) : (
                   <p className="portal-empty">該当するスレッドはありません。</p>
                 )}

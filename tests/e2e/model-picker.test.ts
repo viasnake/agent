@@ -128,9 +128,7 @@ test("model search focuses immediately and recent choices follow the user across
       "true",
     );
     await page.keyboard.press("Escape");
-    await page
-      .getByRole("button", { name: "新しいスレッド", exact: true })
-      .click();
+    await page.getByRole("button", { name: "依頼を書く", exact: true }).click();
     f.faux.setResponses([answer("選択したモデルで完了")]);
     await page.locator("#message").fill("新しいスレッドを作成");
     await page.locator("#send").click();

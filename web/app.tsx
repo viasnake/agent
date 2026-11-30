@@ -1,3 +1,4 @@
+import "./style.css";
 import {
   WorkspaceNav,
   workspaceViews,
@@ -911,17 +912,36 @@ function App() {
     void list().catch(notice);
     void refreshFiles(selected).catch(notice);
   }, [ready, selected, currentStatus, list, refreshFiles, notice]);
+  function dismissSidebar() {
+    setSidebar(false);
+    requestAnimationFrame(() => {
+      document
+        .querySelector<HTMLElement>(
+          '.workspace-stack .mobile-only[aria-controls="sidebar"]:not([hidden])',
+        )
+        ?.focus();
+    });
+  }
   useEffect(() => {
     if (!sidebar) return;
+    document.getElementById("new-conversation")?.focus({ preventScroll: true });
     const close = (event: KeyboardEvent) => {
       if (
         event.key === "Escape" &&
         !document.querySelector(":popover-open, dialog[open]")
       )
-        setSidebar(false);
+        dismissSidebar();
     };
+    const desktop = matchMedia("(min-width: 768px)");
+    const resize = () => {
+      if (desktop.matches) setSidebar(false);
+    };
+    desktop.addEventListener("change", resize);
     window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
+    return () => {
+      desktop.removeEventListener("change", resize);
+      window.removeEventListener("keydown", close);
+    };
   }, [sidebar]);
   const [choiceFocus, setChoiceFocus] = useState<string | null>(null);
   useEffect(() => {
@@ -1295,6 +1315,7 @@ function App() {
         current={
           !settingsOpen && (dashboard || selected) ? workspacePage : undefined
         }
+        drawerOpen={sidebar}
         insideThread={!dashboard}
         onOpen={openWorkspace}
       />
@@ -1302,21 +1323,19 @@ function App() {
         <button
           className="sidebar-backdrop"
           aria-label="スレッド一覧を閉じる"
-          onClick={() => setSidebar(false)}
+          tabIndex={-1}
+          onClick={dismissSidebar}
         />
       )}
       <aside
         id="sidebar"
         className={`sidebar ${sidebar ? "sidebar-open" : ""}`}
       >
-        <div className="workspace-name">
-          <span className="sidebar-label-text">スレッド</span>
-        </div>
         <div className="sidebar-header">
           <button
             id="new-conversation"
-            aria-label="新しいスレッド"
-            title="新しいスレッド"
+            aria-label="依頼を書く"
+            title="依頼を書く"
             className="btn-solid theme-primary new-conversation"
             disabled={sending || deleting}
             onClick={() => {
@@ -1325,11 +1344,12 @@ function App() {
             }}
           >
             <Icon name="plus" />
-            <span className="sidebar-label-text">新しいスレッド</span>
+            <span className="sidebar-label-text">依頼を書く</span>
           </button>
         </div>
 
         <SessionList
+          pinnedOnly={dashboard && !settingsOpen && !sidebar}
           sessions={conversations.map((session) =>
             session.id === view?.conversation.id ? view.conversation : session,
           )}
@@ -1392,7 +1412,7 @@ function App() {
             aria-label="スレッド一覧を閉じる"
             title="一覧を閉じる"
             aria-controls="sidebar"
-            onClick={() => setSidebar(false)}
+            onClick={dismissSidebar}
           >
             <Icon name="left" />
           </button>
@@ -1410,7 +1430,7 @@ function App() {
           )}
         </div>
       </aside>
-      <div className="workspace-stack">
+      <div className="workspace-stack" inert={sidebar}>
         {dashboard && !settingsOpen && (
           <ProjectDashboard
             mode={workspacePage}

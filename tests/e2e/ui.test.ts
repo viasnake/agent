@@ -375,7 +375,7 @@ printf 'CSV verified'`,
       );
       await assertReadable(page.locator("#message"), "::placeholder");
       const create = page.getByRole("button", {
-        name: "新しいスレッド",
+        name: "依頼を書く",
         exact: true,
       });
       await assertReadable(create);
