@@ -1,10 +1,19 @@
 import { useId, useRef, useState } from "react";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { createPortal } from "react-dom";
 import { Icon } from "./icons.js";
 
-type Choice = { id: string; name: string; available?: boolean; group?: string };
+type Choice = {
+  id: string;
+  name: string;
+  available?: boolean;
+  group?: string;
+  efforts: ModelThinkingLevel[];
+  recentEffort?: ModelThinkingLevel;
+};
 export function ModelPicker({
   value,
+  effort,
   models,
   recent,
   onChange,
@@ -14,9 +23,10 @@ export function ModelPicker({
   onManage,
 }: {
   value: string;
+  effort?: ModelThinkingLevel;
   models: Choice[];
   recent: string[];
-  onChange: (id: string) => void;
+  onChange: (id: string, effort?: ModelThinkingLevel) => void;
   disabled?: boolean;
   label: string;
   compact?: boolean;
@@ -56,7 +66,7 @@ export function ModelPicker({
         aria-pressed={m.id === value}
         onClick={() => {
           close();
-          onChange(m.id);
+          onChange(m.id, m.id === value ? effort : m.recentEffort);
         }}
       >
         <span className="model-option-icon">
@@ -89,12 +99,42 @@ export function ModelPicker({
           if (list.current) list.current.scrollTop = 0;
         }}
       >
-        <Icon name="agent" />
+        <span className="d-none sm:d-inline-flex flex-shrink-0">
+          <Icon name="agent" />
+        </span>
         <span>
           {selected?.name ?? (value ? "モデルを選び直す" : "モデルを選択")}
         </span>
         <Icon name="chevron" />
       </button>
+      {selected && (selected.efforts.length > 0 || effort) && (
+        <label className="d-inline-flex flex-column sm:flex-row align-items-start sm:align-items-center sm:gap-2 text-nowrap small fg-2">
+          推論強度
+          <select
+            className="form-control form-control-sm w-auto"
+            disabled={disabled}
+            value={effort ?? ""}
+            onChange={(event) =>
+              onChange(
+                value,
+                selected.efforts.find((level) => level === event.target.value),
+              )
+            }
+          >
+            <option value="">指定なし</option>
+            {effort && !selected.efforts.includes(effort) && (
+              <option value={effort} disabled>
+                {effort}（利用不可）
+              </option>
+            )}
+            {selected.efforts.map((level) => (
+              <option key={level} value={level}>
+                {level}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {createPortal(
         <dialog
           ref={dialog}

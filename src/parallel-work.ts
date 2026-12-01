@@ -1,4 +1,4 @@
-import type { Usage } from "@earendil-works/pi-ai";
+import type { ModelThinkingLevel, Usage } from "@earendil-works/pi-ai";
 import { z } from "zod";
 import { defineDoc } from "@earendil-works/pi-durable";
 
@@ -91,6 +91,7 @@ export type Work = {
   plan: Plan;
   connection?: string;
   model: string;
+  effort?: ModelThinkingLevel;
   status: WorkStatus;
   detail: string;
   assignments: { attempts: Attempt[] }[];

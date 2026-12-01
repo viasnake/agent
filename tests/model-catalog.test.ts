@@ -6,7 +6,7 @@ import { settingsInput } from "../src/settings.js";
 import { modelChoices } from "../web/api.js";
 
 test("conversation models are account-specific, cached, secret-free and never require inference", async (t) => {
-  const f = await fixture([], { modelCatalog: undefined });
+  const f = await fixture([], { modelCatalog: undefined, noModel: true });
   const oauth = randomUUID(),
     api = randomUUID(),
     missing = randomUUID();
@@ -115,6 +115,16 @@ test("conversation models are account-specific, cached, secret-free and never re
     );
     assert.ok(!JSON.stringify(first).includes("fixture-oauth"));
     assert.ok(!JSON.stringify(first).includes("sk-fixture"));
+    assert.deepEqual(first.models[0]!.efforts["gpt-6.2-sol"], [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    assert.equal(first.models[0]!.efforts["gpt-6.2-astra"], undefined);
+    assert.deepEqual(first.models[1]!.efforts["gpt-4.1-mini"], []);
+    assert.deepEqual(first.models[2]!.efforts, {});
     const latest = await f.service.create(
       randomUUID(),
       "latest",

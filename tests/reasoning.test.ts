@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
 import {
   fauxAssistantMessage,
   fauxText,
@@ -8,6 +9,75 @@ import {
   fauxProvider,
 } from "@earendil-works/pi-ai";
 import { fixture, until } from "./support.js";
+
+test("effort is bound to the response, inherited by forks and cleared independently after restart", async (t) => {
+  let f = await fixture();
+  const connection = randomUUID();
+  const receipt = randomUUID();
+  const seen: (string | undefined)[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  t.after(async () => {
+    release();
+    await f.service.close();
+    await rm(f.root, { recursive: true, force: true });
+  });
+  await f.service.saveSettings({
+    revision: 0,
+    defaultModel: connection,
+    models: [{ id: connection, provider: "openai", key: "test-key" }],
+    mcp: [],
+    instructions: "",
+    limits: { modelRequests: 5, runSeconds: 60, commandSeconds: 10 },
+  });
+  const create = (effort: "high" | "low") =>
+    f.service.create(receipt, "effort", connection, "faux-1", false, effort);
+  const { id } = await create("high");
+  assert.deepEqual(await create("high"), { id });
+  await assert.rejects(create("low"), { statusCode: 409 });
+  await assert.rejects(
+    f.service.selectModel(id, connection, "gpt-4.1", "high"),
+    { statusCode: 400 },
+  );
+  f.faux.setResponses([
+    async (_context, options) => {
+      seen.push(options?.reasoning);
+      await gate;
+      return fauxAssistantMessage("first");
+    },
+  ]);
+  await f.service.send(id, randomUUID(), "first");
+  await assert.rejects(f.service.selectModel(id, connection, "faux-1", "low"), {
+    statusCode: 409,
+  });
+  release();
+  await until(async () => (await f.service.conversation(id)).status === "idle");
+  const entry = (await f.service.view(id)).transcript.find((e) =>
+    e.messages.some((m) => m.role === "assistant"),
+  )!;
+  const fork = await f.service.branch(id, randomUUID(), entry.id, "fork");
+  await f.service.close();
+  f = await fixture([], { root: f.root });
+  assert.equal((await f.service.conversation(id)).effort, "high");
+  await f.service.selectModel(id, connection, "faux-1");
+  assert.equal((await f.service.conversation(id)).effort, undefined);
+  assert.equal((await f.service.conversation(fork.id)).effort, "high");
+  for (const session of [id, fork.id]) {
+    f.faux.setResponses([
+      (_context, options) => {
+        seen.push(options?.reasoning);
+        return fauxAssistantMessage("done");
+      },
+    ]);
+    await f.service.send(session, randomUUID(), "next");
+    await until(
+      async () => (await f.service.conversation(session)).status === "idle",
+    );
+  }
+  assert.deepEqual(seen, ["high", undefined, "high"]);
+});
 
 test("reasoning projections are bounded and omit redacted blocks and provider signatures", async () => {
   const f = await fixture([

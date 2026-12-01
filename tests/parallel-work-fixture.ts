@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-export async function workFixture(managedProject = false) {
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+export async function workFixture(
+  managedProject = false,
+  effort?: ModelThinkingLevel,
+) {
   const f = await fixture();
   const { id } = await f.service.create(
     randomUUID(),
@@ -12,6 +16,7 @@ export async function workFixture(managedProject = false) {
     undefined,
     undefined,
     managedProject,
+    effort,
   );
   const repo = join(f.root, "work/conversations", id, "repo");
   await mkdir(repo, { recursive: true });

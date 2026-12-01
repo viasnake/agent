@@ -2,10 +2,12 @@ import type { PendingQuestion } from "../src/choices.js";
 import type { LongCommand } from "../src/long-command.js";
 import type { ConversationUsage } from "../src/usage.js";
 import type { ModelSelection } from "../src/state.js";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 
 export type Message = {
   role: string;
   model?: string;
+  effort?: ModelThinkingLevel;
   visibleInTranscript: boolean;
   content: string;
   reasoning: string;
@@ -26,6 +28,7 @@ export type Conversation = {
   updatedAt: number;
   modelConfigId?: string;
   model?: string;
+  effort?: ModelThinkingLevel;
   parentId?: string;
   forkEntry?: number;
   branchSource?: { entryId: number; mode: "fork" | "edit" | "regenerate" };
@@ -207,10 +210,12 @@ export type ModelOptions = {
     provider?: string;
     available: boolean;
     catalog?: string[];
+    efforts?: Record<string, ModelThinkingLevel[]>;
     error?: string;
   }[];
   initialModel: string | null;
   autoAvailable?: boolean;
+  autoEfforts?: ModelThinkingLevel[];
   recentModels: ModelSelection[];
 };
 
@@ -238,10 +243,11 @@ export function modelChoices(options: ModelOptions) {
         group: connection.name,
         connectionId: connection.id,
         model,
+        efforts: connection.efforts?.[model] ?? [],
         available: connection.available,
       })),
     );
-  return options.autoAvailable
+  const choices = options.autoAvailable
     ? [
         {
           id: autoModelChoiceId,
@@ -249,9 +255,21 @@ export function modelChoices(options: ModelOptions) {
           group: "自動選択",
           connectionId: "auto",
           model: "auto",
+          efforts: options.autoEfforts ?? [],
           available: true,
         },
         ...manual,
       ]
     : manual;
+  return choices.map((choice) => {
+    const effort = options.recentModels.find(
+      (item) =>
+        item.modelId === choice.connectionId && item.model === choice.model,
+    )?.effort;
+    return {
+      ...choice,
+      recentEffort:
+        effort && choice.efforts.includes(effort) ? effort : undefined,
+    };
+  });
 }

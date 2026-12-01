@@ -409,7 +409,8 @@ export function bedrockProvider(connection: Connection) {
     id: native.id,
     name: native.name,
     auth: native.auth,
-    models: native.getModels(),
+    // This adapter does not implement Bedrock thinking requests or their history.
+    models: native.getModels().map((model) => ({ ...model, reasoning: false })),
     api: { stream, streamSimple: stream },
   });
 }

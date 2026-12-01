@@ -9,7 +9,11 @@ import { answer, fixture } from "../support.js";
 
 test("model search focuses immediately and recent choices follow the user across sessions", async () => {
   const f = await fixture([], {
-    modelCatalog: async () => ["gpt-4.1", "gpt-4.1-mini"],
+    modelCatalog: async (connection) => [
+      "gpt-4.1",
+      "gpt-4.1-mini",
+      ...(connection.id === primary ? ["faux-1"] : []),
+    ],
   });
   const primary = randomUUID();
   const secondary = randomUUID();
@@ -55,6 +59,12 @@ test("model search focuses immediately and recent choices follow the user across
   const picker = page.getByRole("button", { name: "セッションのモデル" });
   const search = page.getByRole("searchbox", { name: "モデルを検索" });
   const recent = page.getByRole("group", { name: "最近選択したモデル" });
+  const effort = page.getByRole("combobox", { name: "推論強度" });
+  async function chooseEffort(value: string) {
+    const saved = page.waitForResponse((r) => r.request().method() === "PUT");
+    await effort.selectOption(value);
+    assert.equal((await saved).status(), 200);
+  }
   async function choose(group: string, name: string) {
     await picker.click();
     const saved = page.waitForResponse(
@@ -108,7 +118,7 @@ test("model search focuses immediately and recent choices follow the user across
         .evaluate((option) => option === document.activeElement),
       true,
     );
-    assert.equal(await page.locator(".model-option").count(), 4);
+    assert.equal(await page.locator(".model-option").count(), 5);
     await page.keyboard.press("Escape");
 
     await page
@@ -150,6 +160,27 @@ test("model search focuses immediately and recent choices follow the user across
       await recent.getByRole("button").first().getAttribute("aria-pressed"),
       "true",
     );
+    await page.keyboard.press("Escape");
+    assert.equal(await effort.count(), 0);
+    await choose("Primary", "faux-1");
+    await chooseEffort("high");
+    await page.reload();
+    await effort.waitFor();
+    assert.equal(await effort.inputValue(), "high");
+    f.faux.setResponses([answer("確認しました")]);
+    await page.locator("#message").fill("強度の確認");
+    await page.locator("#send").click();
+    await page.getByText("確認しました", { exact: true }).waitFor();
+    const session = (await f.service.list()).find(
+      (s) => s.title === "強度の確認",
+    )!;
+    assert.equal(session.effort, "high");
+    await chooseEffort("low");
+    assert.equal((await f.service.conversation(session.id)).effort, "low");
+    await page.getByText("faux-1 · high", { exact: true }).waitFor();
+    await choose("最近選択したモデル", "gpt-4.1 Primary");
+    assert.equal(await effort.count(), 0);
+    assert.equal((await f.service.conversation(session.id)).effort, undefined);
   } finally {
     await browser.close();
     await server.close();

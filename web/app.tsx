@@ -19,6 +19,7 @@ import { readDraft, saveDraft } from "./drafts.js";
 import { ConversationSearch } from "./search.js";
 import type { MemoryDraft, MemorySource } from "./memory.js";
 import type { ReactNode } from "react";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { Settings, confirmSettingsExit } from "./settings.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -514,6 +515,7 @@ function App() {
           id !== autoModelChoiceId &&
           choices.some((choice) => choice.id === id),
       ) ?? initialModel);
+  const draftChoice = choices.find((model) => model.id === draftModel);
   const [changingModel, setChangingModel] = useState(false);
   const modelSelectionVersion = useRef(0);
   const [settingsOpen, setSettingsOpen] = useState(
@@ -730,11 +732,15 @@ function App() {
       active = false;
     };
   }, [ready, settingsOpen, notice, notify]);
-  async function changeModel(choiceId: string) {
+  async function changeModel(choiceId: string, effort?: ModelThinkingLevel) {
     const choice = choices.find((m) => m.id === choiceId);
     if (!choice) return;
     const id = selectedRef.current;
-    const selection = { modelId: choice.connectionId, model: choice.model };
+    const selection = {
+      modelId: choice.connectionId,
+      model: choice.model,
+      effort,
+    };
     setChangingModel(true);
     try {
       type RecentModels = Pick<ModelOptions, "recentModels">;
@@ -844,6 +850,25 @@ function App() {
     };
   }, [ready, selected, reload, merge, notice]);
   const currentStatus = view?.conversation.status;
+  const connectionId = view?.conversation.modelConfigId;
+  const currentModelId = !selected
+    ? draftModel
+    : connectionId === "auto"
+      ? autoModelChoiceId
+      : connectionId
+        ? modelChoiceId(
+            connectionId,
+            view?.conversation.model ??
+              modelOptions.models.find((m) => m.id === connectionId)?.model,
+          )
+        : initialModel;
+  const modelDisabled =
+    sending ||
+    deleting ||
+    changingModel ||
+    (selected !== null && !view) ||
+    currentStatus === "running" ||
+    currentStatus === "stopping";
   useEffect(() => {
     if (!ready || !selected) return;
     void list().catch(notice);
@@ -906,13 +931,16 @@ function App() {
       let id = selectedRef.current;
       if (!id) {
         const title = text.slice(0, 80);
-        const choice = choices.find((m) => m.id === draftModel);
-        if (draftAuto && !choice)
+        if (draftAuto && !draftChoice)
           throw new Error("Auto を利用できません。モデルを選び直してください");
         const selection = {
           ...(newProject ? { managedProject: true } : {}),
-          ...(choice
-            ? { modelId: choice.connectionId, model: choice.model }
+          ...(draftChoice
+            ? {
+                modelId: draftChoice.connectionId,
+                model: draftChoice.model,
+                effort: draftChoice.recentEffort,
+              }
             : {}),
         };
         const created = await api<{ id: string }>(
@@ -1694,44 +1722,24 @@ function App() {
                         setReload((value) => value + 1);
                       }}
                       modelPicker={
-                        <>
-                          <ModelPicker
-                            label="セッションのモデル"
-                            compact
-                            value={
-                              view?.conversation.modelConfigId === "auto"
-                                ? autoModelChoiceId
-                                : view?.conversation.modelConfigId
-                                  ? modelChoiceId(
-                                      view.conversation.modelConfigId,
-                                      view.conversation.model ??
-                                        modelOptions.models.find(
-                                          (m) =>
-                                            m.id ===
-                                            view.conversation.modelConfigId,
-                                        )?.model,
-                                    )
-                                  : selected
-                                    ? initialModel
-                                    : draftModel
-                            }
-                            models={choices}
-                            recent={recentChoices}
-                            disabled={
-                              sending ||
-                              deleting ||
-                              changingModel ||
-                              (selected !== null && !view) ||
-                              currentStatus === "running" ||
-                              currentStatus === "stopping"
-                            }
-                            onChange={(id) => void changeModel(id)}
-                            onManage={() => {
-                              setMemoryDraft(null);
-                              setSettingsOpen(true);
-                            }}
-                          />
-                        </>
+                        <ModelPicker
+                          label="セッションのモデル"
+                          compact
+                          value={currentModelId}
+                          effort={
+                            selected
+                              ? view?.conversation.effort
+                              : draftChoice?.recentEffort
+                          }
+                          models={choices}
+                          recent={recentChoices}
+                          disabled={modelDisabled}
+                          onChange={changeModel}
+                          onManage={() => {
+                            setMemoryDraft(null);
+                            setSettingsOpen(true);
+                          }}
+                        />
                       }
                       attachments={attachments}
                       setAttachments={setAttachments}

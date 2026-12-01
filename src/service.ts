@@ -34,14 +34,17 @@ import type {
   Provider,
   OAuthAuth,
   ImageContent,
+  ModelThinkingLevel,
   UserMessage,
 } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import {
+  assertModelEffort,
   chatgptTestModel,
   copilotAccountModels,
   openaiAccountModels,
   modelCatalogs,
+  modelEfforts,
   modelProvider,
   modelTestFailure,
 } from "./model-providers.js";
@@ -76,7 +79,7 @@ import type { AutoModelConfig, McpConfig, ModelConfig } from "./settings.js";
 import { RemoteMcp } from "./mcp.js";
 import type { McpStatus, RemoteOptions } from "./mcp.js";
 import { ConversationsDoc, promoteRecentModel } from "./state.js";
-import type { Conversation } from "./state.js";
+import type { Conversation, ModelSelection } from "./state.js";
 import { AppError, byteHash, hash, safeRelative } from "./security.js";
 import { WorkerCleanupError, WorkerClient } from "./execution/client.js";
 import { maxLongCommandSeconds } from "./execution/protocol.js";
@@ -137,6 +140,7 @@ type AutoAdmission = {
   digest: string;
   revision: number;
   updatedAt: number;
+  effort?: ModelThinkingLevel;
   result: Promise<string>;
 };
 type SkillDraft = { name: string; content: string; summary: string };
@@ -246,7 +250,12 @@ export class AgentService {
       bind: async (id, work, signal, reserve) => {
         const session = await this.conversation(id);
         const bound = await this.sessionModel(
-          { ...session, modelConfigId: work.connection, model: work.model },
+          {
+            ...session,
+            modelConfigId: work.connection,
+            model: work.model,
+            effort: work.effort,
+          },
           signal,
           this.settings.snapshot(),
           undefined,
@@ -478,27 +487,35 @@ export class AgentService {
       if (!currentKeys.has(key) || entry.expires <= Date.now())
         this.accountCatalogs.delete(key);
     const models = await Promise.all(
-      options.models.map(async (connection) => ({
-        ...connection,
-        ...(connection.available
-          ? await this.connectionCatalog(
-              snapshot.models.find((model) => model.id === connection.id)!,
-            )
-          : { catalog: [] }),
-      })),
+      options.models.map(async (connection) => {
+        const config = snapshot.models.find((m) => m.id === connection.id)!;
+        const account = connection.available
+          ? await this.connectionCatalog(config)
+          : { catalog: [] };
+        const visible = new Set(account.catalog);
+        const efforts = Object.fromEntries(
+          (this.options.provider ?? modelProvider(config))
+            .getModels()
+            .filter((model) => visible.has(model.id))
+            .map((model) => [model.id, modelEfforts(model)]),
+        );
+        return { ...connection, ...account, efforts };
+      }),
     );
     this.assertHealthy();
     const state = await this.harness.snapshot(ConversationsDoc, ctx);
     if (this.settings.snapshot().revision !== snapshot.revision)
       throw new AppError(409, "接続が変更されました。再読み込みしてください");
+    const auto = snapshot.autoModel;
+    const autoConnection = models.find(
+      (model) => model.id === auto?.connectionId,
+    );
     return this.sanitize({
       ...options,
       models,
       autoAvailable:
-        !!snapshot.autoModel &&
-        !!models
-          .find((model) => model.id === snapshot.autoModel?.connectionId)
-          ?.catalog.includes(snapshot.autoModel.fallback),
+        !!auto && !!autoConnection?.catalog.includes(auto.fallback),
+      autoEfforts: (auto && autoConnection?.efforts[auto.fallback]) ?? [],
       recentModels: state?.recentModels ?? [],
     });
   }
@@ -581,6 +598,7 @@ export class AgentService {
     text: string,
     reusableModel: string | undefined,
     revision: number,
+    effort?: ModelThinkingLevel,
   ) {
     const { catalog } = await this.connectionCatalog(connection);
     const models = (
@@ -598,11 +616,13 @@ export class AgentService {
         409,
         "Auto の既定モデルを利用できません。設定のモデルを確認してください",
       );
+    assertModelEffort(fallback, effort);
     const compatible = config.rules.filter((rule) => {
       const model = available.get(rule.model);
       // Preserve support for the existing transcript, including images in prior turns.
       return (
         model &&
+        (!effort || modelEfforts(model).includes(effort)) &&
         model.api === fallback.api &&
         model.contextWindow >= fallback.contextWindow &&
         fallback.input.every((input) => model.input.includes(input))
@@ -639,23 +659,23 @@ export class AgentService {
     return fallback.id;
   }
 
-  private selectedModel(config: ModelConfig | undefined, requested?: string) {
-    if (
-      requested &&
-      requested !== config?.model &&
-      !this.options.provider?.getModels().some((m) => m.id === requested) &&
-      !(config ? modelProvider(config) : openaiProvider())
-        .getModels()
-        .some((m) => m.id === requested)
-    )
+  private selectedModel(
+    config: ModelConfig | undefined,
+    requested?: string,
+    effort?: ModelThinkingLevel,
+  ) {
+    const catalog = (
+      config ? modelProvider(config) : openaiProvider()
+    ).getModels();
+    const id =
+      requested ?? config?.model ?? this.options.modelId ?? catalog[0]?.id;
+    const model =
+      this.options.provider?.getModels().find((m) => m.id === id) ??
+      catalog.find((m) => m.id === id);
+    if (requested && requested !== config?.model && !model)
       throw new AppError(400, "モデルを選び直してください");
-    return (
-      requested ??
-      config?.model ??
-      this.options.modelId ??
-      (config ? modelProvider(config) : openaiProvider()).getModels()[0]?.id ??
-      null
-    );
+    assertModelEffort(model, effort);
+    return id ?? null;
   }
   private applySettings(s = this.settings.snapshot()) {
     if (this.appliedRevision === s.revision) return;
@@ -1130,15 +1150,19 @@ export class AgentService {
       },
     });
     models.setProvider(
-      guardedProvider(provider, (session, model) =>
-        workReserve
-          ? workReserve()
-          : this.reserve(conversation.id, session, model),
+      guardedProvider(
+        provider,
+        (session, model) =>
+          workReserve
+            ? workReserve()
+            : this.reserve(conversation.id, session, model),
+        conversation.effort,
       ),
     );
 
     const model = models.getModel(provider.id, modelId);
     if (!model) throw new AppError(409, "モデルを選び直してください");
+    assertModelEffort(model, conversation.effort);
     if (!resolvedAuto && provider.id === "github-copilot") {
       let available: string[];
       try {
@@ -1281,6 +1305,7 @@ export class AgentService {
     modelId?: string,
     model?: string,
     managedProject = false,
+    effort?: ModelThinkingLevel,
   ): Promise<{ id: string }> {
     return this.exclusive(async () => {
       this.assertHealthy();
@@ -1289,6 +1314,7 @@ export class AgentService {
         ...(managedProject ? { managedProject: true } : {}),
         ...(modelId ? { modelId } : {}),
         ...(model ? { model } : {}),
+        ...(effort ? { effort } : {}),
       });
       const result = await this.harness.commit(async (tx) => {
         const state = await tx.doc(ConversationsDoc),
@@ -1300,8 +1326,12 @@ export class AgentService {
             throw new AppError(410, "セッションは削除されています");
           return { id: previous.id };
         }
-        if (modelId) this.configuredModel(modelId, model);
-        else if (model) this.selectedModel(undefined, model);
+        const settings = this.settings.snapshot();
+        const connectionId =
+          modelId ?? settings.defaultModel ?? settings.models[0]?.id;
+        const selectedModel = connectionId
+          ? this.configuredModel(connectionId, model, effort)
+          : this.selectedModel(undefined, model, effort);
         if (
           state.conversations.filter((c) => !c.deletedAt).length >= 1000 ||
           Object.keys(state.receipts).length >= 10000
@@ -1322,10 +1352,11 @@ export class AgentService {
           detail: "",
           updatedAt: Date.now(),
           workspaceCreated: false,
-          ...(modelId || this.modelOptions().initialModel
-            ? { modelConfigId: modelId ?? this.modelOptions().initialModel! }
+          ...(connectionId ? { modelConfigId: connectionId } : {}),
+          ...((model || effort) && selectedModel && connectionId !== autoModelId
+            ? { model: selectedModel }
             : {}),
-          ...(model && modelId !== autoModelId ? { model } : {}),
+          ...(effort ? { effort } : {}),
           requests: 0,
           deadlineAt: null,
         });
@@ -1473,6 +1504,7 @@ export class AgentService {
             ? { modelConfigId: parent.modelConfigId }
             : {}),
           ...(parent.model ? { model: parent.model } : {}),
+          ...(parent.effort ? { effort: parent.effort } : {}),
           ...(mode === "regenerate" &&
           parent.autoResolvedModel &&
           target?.model?.some(
@@ -1682,31 +1714,45 @@ export class AgentService {
     return command.snapshot();
   }
 
-  private configuredModel(modelId: string, model?: string) {
+  private configuredModel(
+    modelId: string,
+    model?: string,
+    effort?: ModelThinkingLevel,
+  ) {
     if (modelId === autoModelId) {
       if (model !== undefined && model !== autoModelId)
         throw new AppError(400, "モデルを選び直してください");
-      this.autoConnection();
+      const { connection, config } = this.autoConnection();
+      if (effort) this.selectedModel(connection, config.fallback, effort);
       return autoModelId;
     }
     const config = this.settings
       .snapshot()
       .models.find((m) => m.id === modelId);
     if (!config) throw new AppError(400, "モデルを選び直してください");
-    return this.selectedModel(config, model);
+    return this.selectedModel(config, model, effort);
   }
-  async rememberModel(modelId: string, model: string) {
+  async rememberModel(selection: ModelSelection) {
     return this.exclusive(async () => {
       this.assertHealthy();
-      this.configuredModel(modelId, model);
+      this.configuredModel(
+        selection.modelId,
+        selection.model,
+        selection.effort,
+      );
       const recentModels = await this.harness.commit(async (tx) => {
         const state = await tx.doc(ConversationsDoc);
-        return promoteRecentModel(state, { modelId, model });
+        return promoteRecentModel(state, selection);
       }, ctx);
       return { recentModels };
     });
   }
-  async selectModel(id: string, modelId: string, model?: string) {
+  async selectModel(
+    id: string,
+    modelId: string,
+    model?: string,
+    effort?: ModelThinkingLevel,
+  ) {
     return this.exclusive(async () => {
       this.assertHealthy();
       const conversation = await this.conversation(id);
@@ -1715,18 +1761,24 @@ export class AgentService {
         conversation.status === "stopping"
       )
         throw new AppError(409, "応答が終わってからモデルを変更してください");
-      const selectedModel = this.configuredModel(modelId, model);
+      const selectedModel = this.configuredModel(modelId, model, effort);
       const recentModels = await this.harness.commit(async (tx) => {
         const state = await tx.doc(ConversationsDoc);
         const record = state.conversations.find((c) => c.id === id)!;
         record.modelConfigId = modelId;
         if (modelId === autoModelId) delete record.model;
         else if (selectedModel) record.model = selectedModel;
+        if (effort) record.effort = effort;
+        else delete record.effort;
         if (conversation.modelConfigId !== modelId)
           delete record.autoResolvedModel;
         record.updatedAt = Date.now();
         return selectedModel
-          ? promoteRecentModel(state, { modelId, model: selectedModel })
+          ? promoteRecentModel(state, {
+              modelId,
+              model: selectedModel,
+              ...(effort ? { effort } : {}),
+            })
           : undefined;
       }, ctx);
       this.notify();
@@ -1879,6 +1931,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
         (!starting ||
           !auto ||
           prepared.route.revision !== settings.revision ||
+          prepared.route.effort !== conversation.effort ||
           prepared.route.updatedAt !== conversation.updatedAt)
       )
         throw new AppError(
@@ -1925,6 +1978,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
             classifierText,
             reusable,
             settings.revision,
+            conversation.effort,
           ),
         );
         const route = {
@@ -1932,6 +1986,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
           digest,
           revision: settings.revision,
           updatedAt: conversation.updatedAt,
+          effort: conversation.effort,
           result,
         };
         this.autoAdmissions.set(id, route);
@@ -2092,6 +2147,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
           await pi.configure(
             {
               model: { provider: model.provider, modelId: model.model },
+              thinkingLevel: conversation.effort ?? null,
               extensions: [...common, ...extensions],
               tools: null,
               instructions:
@@ -2697,8 +2753,13 @@ ${this.config.instructions}${this.redact(catalog)}`;
       const workId = await this.work.start(
         session,
         plan,
-        active.model.configId,
-        active.model.model,
+        {
+          model: active.model.model,
+          ...(active.model.configId
+            ? { connection: active.model.configId }
+            : {}),
+          ...(session.effort ? { effort: session.effort } : {}),
+        },
         { deadline: active.deadlineAt, limit: active.limits.modelRequests },
         active.limits.modelRequests - session.requests,
         active.limits.commandSeconds,
@@ -3008,6 +3069,11 @@ ${this.config.instructions}${this.redact(catalog)}`;
           timestamp: message.timestamp,
           ...(message.role === "assistant" && message.model
             ? { model: message.model }
+            : {}),
+          ...(message.role === "assistant" &&
+          message.thinkingLevel &&
+          message.thinkingLevel !== "off"
+            ? { effort: message.thinkingLevel }
             : {}),
           isError: message.role === "toolResult" ? message.isError : false,
           toolName: message.role === "toolResult" ? message.toolName : null,

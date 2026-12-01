@@ -11,6 +11,7 @@ import { readFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
 import {
   BACKGROUND_CONTEXT as ctx,
   withAbortSignal,
@@ -42,7 +43,11 @@ const identifier = z.object({ id: z.string().uuid() });
 const fileQuery = z.object({ path: z.string().max(240) }).strict();
 const modelConnectionId = z.union([z.string().uuid(), z.literal(autoModelId)]);
 const modelSelection = z
-  .object({ modelId: modelConnectionId, model: z.string().min(1).max(200) })
+  .object({
+    modelId: modelConnectionId,
+    model: z.string().min(1).max(200),
+    effort: z.enum(MODEL_THINKING_LEVELS).optional(),
+  })
   .strict();
 const usagePeriod = z
   .object({
@@ -81,6 +86,7 @@ function inputError(error: z.ZodError): string {
     entries: "接続先",
     email: "メールアドレス",
     model: "モデル",
+    effort: "推論強度",
     provider: "プロバイダー",
     key: "API キー",
     auth: "認証方式",
@@ -519,15 +525,13 @@ export async function createServer(
     safe({ conversations: (await service.list()).reverse() }),
   );
   app.post("/api/conversations", async (request, reply) => {
-    const body = z
-      .object({
+    const body = modelSelection
+      .partial()
+      .extend({
         requestId,
         title: z.string().min(1).max(200),
         managedProject: z.boolean().optional(),
-        modelId: modelConnectionId.optional(),
-        model: z.string().min(1).max(200).optional(),
       })
-      .strict()
       .parse(request.body);
     return reply
       .code(201)
@@ -538,6 +542,7 @@ export async function createServer(
           body.modelId,
           body.model,
           body.managedProject,
+          body.effort,
         ),
       );
   });
@@ -604,15 +609,16 @@ export async function createServer(
     );
   });
   app.put("/api/recent-models", async (request) => {
-    const { modelId, model } = modelSelection.parse(request.body);
-    return safe(await service.rememberModel(modelId, model));
+    return safe(
+      await service.rememberModel(modelSelection.parse(request.body)),
+    );
   });
   app.put("/api/conversations/:id/model", async (request) => {
     const { id } = identifier.parse(request.params);
-    const { modelId, model } = modelSelection
+    const { modelId, model, effort } = modelSelection
       .partial({ model: true })
       .parse(request.body);
-    return safe(await service.selectModel(id, modelId, model));
+    return safe(await service.selectModel(id, modelId, model, effort));
   });
   app.post("/api/conversations/:id/messages", async (request, reply) => {
     const { id } = identifier.parse(request.params),

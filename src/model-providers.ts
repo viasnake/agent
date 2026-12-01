@@ -4,7 +4,15 @@ import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { googleVertexProvider } from "@earendil-works/pi-ai/providers/google-vertex";
 import { amazonBedrockProvider } from "@earendil-works/pi-ai/providers/amazon-bedrock";
-import type { CredentialStore, Models, Provider } from "@earendil-works/pi-ai";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
+import type {
+  Api,
+  CredentialStore,
+  Model,
+  Models,
+  ModelThinkingLevel,
+  Provider,
+} from "@earendil-works/pi-ai";
 import { z } from "zod";
 import { AppError } from "./security.js";
 import type { ModelConfig } from "./settings.js";
@@ -18,6 +26,20 @@ const catalogs = {
   "google-vertex": googleVertexProvider,
   "amazon-bedrock": amazonBedrockProvider,
 };
+
+export function modelEfforts(
+  model: Model<Api> | undefined,
+): ModelThinkingLevel[] {
+  return model?.reasoning ? getSupportedThinkingLevels(model) : [];
+}
+
+export function assertModelEffort(
+  model: Model<Api> | undefined,
+  effort?: ModelThinkingLevel,
+) {
+  if (effort && !modelEfforts(model).includes(effort))
+    throw new AppError(400, "選択したモデルではこの推論強度を使えません");
+}
 
 export async function copilotAccountModels(
   models: Models,

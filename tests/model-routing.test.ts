@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { test } from "node:test";
 import { matchAutoRule } from "../src/model-routing.js";
 import { modelChoices } from "../web/api.js";
@@ -218,6 +219,47 @@ test("Auto persists as a selection, binds each response, and falls back without 
   } finally {
     await f.service.close();
   }
+});
+
+test("Auto excludes candidates that cannot honor the requested effort", async (t) => {
+  const seen: string[] = [];
+  const f = await fixture(
+    [
+      (_context, options, _state, model) => {
+        seen.push(model.id + "/" + options?.reasoning);
+        return fauxAssistantMessage("done");
+      },
+    ],
+    {
+      modelCatalog: async () => [coding.model, translation.model],
+      classifyRoute: async (_config, _text, rules) => {
+        seen.push(...rules.map((rule) => rule.model));
+        return translation.id;
+      },
+    },
+  );
+  t.after(() => f.service.close());
+  await f.service.saveSettings({
+    ...settings,
+    revision: 0,
+    autoModel: { ...autoModel, fallback: coding.model },
+  });
+  const options = await f.service.conversationModelOptions();
+  assert.deepEqual(
+    options.autoEfforts,
+    options.models[0]!.efforts[coding.model],
+  );
+  const { id } = await f.service.create(
+    randomUUID(),
+    "auto",
+    "auto",
+    "auto",
+    false,
+    "high",
+  );
+  await f.service.send(id, randomUUID(), "短い翻訳");
+  await until(async () => (await f.service.conversation(id)).status === "idle");
+  assert.deepEqual(seen, [coding.model, coding.model + "/high"]);
 });
 
 test("pending Auto routing does not block another session or use the replaced settings", async () => {
