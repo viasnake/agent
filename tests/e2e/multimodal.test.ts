@@ -81,6 +81,7 @@ test("Web settings save cloud connections and display private image inputs acros
       .getByRole("dialog")
       .getByRole("button", { name: "gemini-2.5-flash", exact: true })
       .click();
+    await page.getByRole("button", { name: "適用", exact: true }).click();
     const bytes = await sharp({
       create: { width: 2048, height: 128, channels: 3, background: "red" },
     })

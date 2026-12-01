@@ -120,6 +120,8 @@ test("web search uses the admitted OpenAI connection and returns provider citati
         "Search",
         connection,
         model,
+        false,
+        "high",
       );
       await service.send(id, randomUUID(), "Private conversation context");
       await until(
@@ -129,6 +131,17 @@ test("web search uses the admitted OpenAI connection and returns provider citati
       assert.equal(conversation.status, "idle");
       assert.equal(conversation.requests, 3);
       assert.equal(requests.length, 3);
+      for (const { body } of requests) {
+        if (auth === "oauth") {
+          assert.equal((body.reasoning as { effort: string }).effort, "high");
+        } else {
+          // Pi sends the effective per-turn effort as the last input item for this API model.
+          assert.deepEqual((body.input as unknown[]).at(-1), {
+            type: "configuration_update",
+            reasoning: { effort: "high" },
+          });
+        }
+      }
       assert.match(JSON.stringify(requests[0]!.body), /"name":"web_search"/);
       const search = requests[1]!;
       assert.equal(search.request.url, "https://api.openai.com/v1/responses");

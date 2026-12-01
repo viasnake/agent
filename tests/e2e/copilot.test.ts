@@ -139,8 +139,9 @@ test("Copilot device UI, reauthentication, disconnect and model picker in light 
       exact: true,
     });
     await group.waitFor();
-    assert.equal(await group.locator(".model-option").count(), 1);
+    assert.equal(await group.getByRole("button").count(), 1);
     await group.getByRole("button", { name: "gpt-4.1", exact: true }).click();
+    await page.getByRole("button", { name: "適用", exact: true }).click();
     await page.getByRole("button", { name: "設定", exact: true }).click();
     await page.locator(".settings-disclosure > summary").first().click();
     await page

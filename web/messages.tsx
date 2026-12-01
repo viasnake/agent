@@ -131,6 +131,7 @@ export function conversationThread(entries: Entry[], view: View | null) {
         custom: {
           finalAnswer: message.role === "assistant",
           model: message.model,
+          effort: message.effort,
         },
       },
     });
@@ -491,6 +492,7 @@ export function AssistantMessage() {
     (state) => state.message.metadata.custom.finalAnswer === true,
   );
   const model = useAuiState((state) => state.message.metadata.custom.model);
+  const effort = useAuiState((state) => state.message.metadata.custom.effort);
   const { activeEntry } = useContext(MessageActions);
   if (activity)
     return (
@@ -519,6 +521,7 @@ export function AssistantMessage() {
           {typeof model === "string" && (
             <small className="fg-2 d-block" data-aui-quote-selectable="false">
               {model}
+              {typeof effort === "string" && ` · ${effort}`}
             </small>
           )}
           <MessageFooter />

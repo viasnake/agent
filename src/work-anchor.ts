@@ -113,8 +113,7 @@ export class WorkAnchor {
   async start(
     owner: Owner,
     plan: Plan,
-    connection: string | undefined,
-    model: string,
+    selection: Pick<Work, "connection" | "model" | "effort">,
     budget: ResponseBudget,
     remainingCalls: number,
     checkSeconds: number,
@@ -145,8 +144,7 @@ export class WorkAnchor {
       doc.items.push({
         id,
         plan,
-        model,
-        ...(connection ? { connection } : {}),
+        ...selection,
         status: "running",
         detail: "",
         assignments: plan.assignments.map(() => ({ attempts: [] })),

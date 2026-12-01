@@ -13,11 +13,12 @@ import { WorkDoc, planInput } from "../src/parallel-work.js";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { workFixture } from "./parallel-work-fixture.js";
 test("normal Pi request overlaps both producers, checks a frozen patch, repairs one assignment and delivers the same bytes after reopen", async () => {
-  const f = await workFixture();
+  const f = await workFixture(false, "high");
   let release!: () => void;
   const together = new Promise<void>((r) => (release = r));
   const seen = new Set<string>();
-  const producer: FauxResponseFactory = async (context) => {
+  const producer: FauxResponseFactory = async (context, options) => {
+    assert.equal(options?.reasoning, "high");
     const { assignment } = JSON.parse(String(context.messages.at(-1)!.content));
     seen.add(assignment.path);
     if (seen.size === 2) release();
@@ -62,13 +63,27 @@ test("normal Pi request overlaps both producers, checks a frozen patch, repairs 
       }),
     );
     await writeFile(join(f.repo, "README.md"), "uncommitted user text\n");
+    const connection = randomUUID();
+    const { schemaVersion: _, ...settings } = f.service.settings.public();
+    await f.service.saveSettings({
+      ...settings,
+      models: [{ id: connection, provider: "openai", key: "test-key" }],
+    });
+    await f.service.selectModel(f.id, connection, "faux-1", "low");
     f.faux.setResponses([
       call("parallel_work_retry", {
         id: first.id,
         path: "app.txt",
         guidance: "Use new.",
       }),
-      answer('{"content":"new\\n"}'),
+      (_context, options) => {
+        assert.equal(
+          options?.reasoning,
+          "high",
+          "retry uses the original work's effort",
+        );
+        return fauxAssistantMessage('{"content":"new\\n"}');
+      },
       answer("Verified"),
     ]);
     await f.service.send(f.id, randomUUID(), "Repair the code file");

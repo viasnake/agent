@@ -604,7 +604,10 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
       .getByRole("button", { name: "gpt-4.1-mini", exact: true })
       .waitFor();
     assert.equal(
-      await page.locator(".model-option").count(),
+      await page
+        .getByRole("group", { name: "モデル一覧", exact: true })
+        .getByRole("button")
+        .count(),
       2,
       "only this connection's published models appear",
     );
@@ -618,6 +621,7 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
       .getByRole("dialog")
       .getByRole("button", { name: "gpt-4.1", exact: true })
       .click();
+    await page.getByRole("button", { name: "適用", exact: true }).click();
     await page.locator("#message").fill("MCP とファイルを使って");
     await page.locator("#send").click();
     await until(async () => (await f.service.list())[0]?.status === "idle");
@@ -640,6 +644,7 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
       .getByRole("dialog")
       .getByRole("button", { name: "gpt-4.1-mini", exact: true })
       .click();
+    await page.getByRole("button", { name: "適用", exact: true }).click();
     await until(
       async () => (await f.service.list())[0]?.model === "gpt-4.1-mini",
     );

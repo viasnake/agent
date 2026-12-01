@@ -84,7 +84,11 @@ export async function fixture(
   };
   const faux = fauxProvider({
     tokensPerSecond: Infinity,
-    models: [{ id: "faux-1" }, { id: "gpt-4.1" }, { id: "gpt-4.1-mini" }],
+    models: [
+      { id: "faux-1", reasoning: true },
+      { id: "gpt-4.1" },
+      { id: "gpt-4.1-mini" },
+    ],
   });
   faux.setResponses(responses);
   const runner = options.runner ?? new TestRunner(join(root, "work"));

@@ -1,4 +1,5 @@
 import type { SkillVersions } from "./skills.js";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { defineDoc } from "@earendil-works/pi-durable";
 import type { ConversationId } from "@earendil-works/pi-durable";
 
@@ -22,6 +23,7 @@ export type Conversation = {
   project?: { repositories: { key: string }[] };
   modelConfigId?: string;
   model?: string;
+  effort?: ModelThinkingLevel;
   autoResolvedModel?: { connectionId: string; model: string };
   skills?: SkillVersions;
   skillNotice?: string;
@@ -34,7 +36,11 @@ export type State = {
   receipts: Record<string, { hash: string; id: string }>;
   recentModels?: ModelSelection[];
 };
-export type ModelSelection = { modelId: string; model: string };
+export type ModelSelection = {
+  modelId: string;
+  model: string;
+  effort?: ModelThinkingLevel;
+};
 
 export function promoteRecentModel(state: State, selection: ModelSelection) {
   // Copy older selections so no Pi transaction drafts escape the commit.
@@ -44,7 +50,7 @@ export function promoteRecentModel(state: State, selection: ModelSelection) {
         item.modelId !== selection.modelId || item.model !== selection.model,
     )
     .slice(0, 2)
-    .map(({ modelId, model }) => ({ modelId, model }));
+    .map((item) => ({ ...item }));
   const recent = [selection, ...previous];
   state.recentModels = recent;
   return recent;

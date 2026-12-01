@@ -14,13 +14,14 @@ import { fixture, call, answer, until } from "./support.js";
 import type { Member } from "../src/projects.js";
 
 test("the lead delegates competing solutions, specialists investigate and repair against one pinned file and only the selected passing bytes ship", async (t) => {
-  const f = await workFixture(true);
+  const f = await workFixture(true, "high");
   t.after(() => f.service.close());
   let release!: () => void;
   const overlap = new Promise<void>((r) => (release = r)),
     seen = new Set<string>();
   const actual = new Set<string>();
-  const worker: FauxResponseFactory = async (context) => {
+  const worker: FauxResponseFactory = async (context, options) => {
+    assert.equal(options?.reasoning, "high");
     const args = JSON.parse(String(context.messages.at(-1)!.content));
     seen.add(args.role);
     if (seen.size === 2) release();

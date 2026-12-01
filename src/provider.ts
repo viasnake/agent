@@ -3,18 +3,26 @@ import type {
   Provider,
   AssistantMessage,
   AssistantMessageEventStream,
+  ModelThinkingLevel,
 } from "@earendil-works/pi-ai";
 
 // Generation hooks may be skipped on failure. The provider boundary must refuse dispatch itself.
 export function guardedProvider(
   provider: Provider,
   reserve: (sessionId: string | undefined, modelId: string) => Promise<void>,
+  effort?: ModelThinkingLevel,
 ): Provider {
   // Provider threads can outlive the credential bound to a conversation run.
   const dispatchOptions = {
     disableContinuation: true,
     maxRetries: 0,
     maxTokens: 8192,
+  };
+  // Specialists, file assignments and web search use this same admitted provider
+  // directly, outside the durable conversation's generation loop.
+  const simpleOptions = {
+    ...dispatchOptions,
+    ...(effort ? { reasoning: effort === "off" ? undefined : effort } : {}),
   };
   function guarded(
     start: () => AssistantMessageEventStream,
@@ -100,7 +108,7 @@ export function guardedProvider(
           return provider.streamSimple(
             model,
             context,
-            Object.assign({}, options, dispatchOptions),
+            Object.assign({}, options, simpleOptions),
           );
         },
         options?.sessionId,
