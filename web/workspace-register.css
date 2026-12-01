@@ -153,10 +153,13 @@
   font-size: clamp(1.1rem, 2cqi, 1.36rem);
   line-height: 1.5;
 }
-.mail-reader .awaiting-answer .post-main {
-  padding: 0;
-  border: 0;
-  background: transparent;
+.mail-question {
+  margin-block: 16px;
+}
+.mail-question h3 {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.6;
 }
 .mail-reader .post-main > p {
   margin-top: 12px;

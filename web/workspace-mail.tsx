@@ -7,25 +7,25 @@ import {
   PostTime,
   ThreadLink,
 } from "./workspace-list.js";
+import { useListLocation } from "./workspace-nav.js";
 import { Icon } from "./icons.js";
 import { Post, PostFile, actors, kindLabel } from "./project-timeline.js";
 import { DeliveryBody, ProjectAnswer } from "./project-response.js";
 import type { ProjectPost } from "../src/project-timeline.js";
 import type { WorkspaceThread, WorkspaceDocument } from "../src/workspace.js";
-import type { ReactNode } from "react";
 
 function OriginalPost({
   session,
   id,
   onRead,
   showBody,
-  children,
+  displayedQuestion,
 }: {
   session: string;
   id: number;
   onRead?: (id: number) => void;
   showBody?: boolean;
-  children?: (post: ProjectPost) => ReactNode;
+  displayedQuestion?: number;
 }) {
   const [post, setPost] = useState<ProjectPost>(),
     [error, setError] = useState(""),
@@ -55,16 +55,21 @@ function OriginalPost({
       <>
         <DeliveryBody
           session={session}
+          postId={post.id}
           body={post.deliverable}
           evidence={post.detail}
         />
         {post.file && <PostFile session={session} file={post.file} />}
       </>
     );
+  if (
+    post?.kind === "question" &&
+    displayedQuestion !== undefined &&
+    post.questionId === displayedQuestion
+  )
+    return null;
   return post ? (
-    <Post session={session} post={post}>
-      {children?.(post)}
-    </Post>
+    <Post session={session} post={post} />
   ) : error ? (
     <p role="alert">
       {error}{" "}
@@ -170,11 +175,14 @@ export function Inbox({
 }: MailHandlers & {
   threads: WorkspaceThread[];
 }) {
-  const [filter, setFilter] = useState<"all" | "unread" | "decision">("all"),
-    [selection, setSelection] = useState<
-      { session: string; postId?: number; questionId?: number } | undefined
-    >(),
-    [query, setQuery] = useState("");
+  const list = useListLocation("inbox");
+  const filter =
+    list.filter === "decision" || list.filter === "unread"
+      ? list.filter
+      : "all";
+  const [selection, setSelection] = useState<
+    { session: string; postId?: number; questionId?: number } | undefined
+  >();
   const mail = threads
     .filter((t) => !t.archived && (t.notice || t.question))
     .sort(
@@ -185,7 +193,7 @@ export function Inbox({
     unread: mail.filter(hasUnreadPost),
     decision: mail.filter((t) => t.status === "decision"),
   };
-  const text = query.trim().toLocaleLowerCase();
+  const text = list.query.trim().toLocaleLowerCase();
   const visible = group[filter].filter((t) =>
     [
       t.title,
@@ -195,18 +203,29 @@ export function Inbox({
       t.notice?.model,
     ].some((v) => v?.toLocaleLowerCase().includes(text)),
   );
-  const selected = mail.find((t) => t.id === selection?.session);
-  const [limit, setLimit] = useState(30);
+  // Marking a report as read keeps it open. Resolving a decision returns to its queue.
+  const selected = mail.find(
+    (t) =>
+      t.id === selection?.session &&
+      (filter !== "decision" ||
+        (t.status === "decision" &&
+          t.question?.entryId === selection.questionId)),
+  );
+  const limit = list.page * 30;
   const inbox = useRef<HTMLElement>(null);
   const back = useRef<HTMLButtonElement>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
+    if (selection && !selected) {
+      closeReport();
+      return;
+    }
     if (
       selected &&
       !inbox.current?.querySelector<HTMLElement>(".mail-list")?.offsetWidth
     )
       back.current?.focus();
-  }, [selected?.id]);
+  }, [selected?.id, selection]);
   function closeReport() {
     setSelection(undefined);
     requestAnimationFrame(() => {
@@ -218,17 +237,11 @@ export function Inbox({
       target?.focus();
     });
   }
-  const choices =
-    selected?.question &&
-    selected.status === "decision" &&
-    selection?.questionId === selected.question.entryId ? (
-      <ProjectAnswer
-        key={selected.question.entryId}
-        question={selected.question}
-        busy={busy}
-        onAnswer={(v) => answer(selected, v)}
-      />
-    ) : null;
+  const question =
+    selected?.status === "decision" &&
+    selected.question?.entryId === selection?.questionId
+      ? selected.question
+      : undefined;
   return (
     <section
       ref={inbox}
@@ -249,15 +262,13 @@ export function Inbox({
         ]}
         value={filter}
         onSelect={(v) => {
-          setFilter(v);
+          list.change({ filter: v, query: list.query, page: 1 });
           setSelection(undefined);
-          setLimit(30);
         }}
         search="受信箱を検索"
-        query={query}
+        query={list.query}
         onSearch={(v) => {
-          setQuery(v);
-          setLimit(30);
+          list.change({ filter, query: v, page: 1 });
           setSelection(undefined);
         }}
       />
@@ -303,7 +314,9 @@ export function Inbox({
           {visible.length > limit && (
             <button
               className="portal-more"
-              onClick={() => setLimit((n) => n + 30)}
+              onClick={() =>
+                list.change({ filter, query: list.query, page: list.page + 1 })
+              }
             >
               さらに表示
             </button>
@@ -330,27 +343,27 @@ export function Inbox({
               </ThreadLink>
             </div>
             <h2>{selected.title}</h2>
-            {selection.postId ? (
+            {question && (
+              <section className="mail-question">
+                <h3>{question.question}</h3>
+                <ProjectAnswer
+                  key={question.entryId}
+                  question={question}
+                  busy={busy}
+                  onAnswer={(value) => answer(selected, value)}
+                />
+              </section>
+            )}
+            {selection.postId && (
               <OriginalPost
                 key={selected.id + ":" + selection.postId}
                 session={selected.id}
                 id={selection.postId}
+                displayedQuestion={question?.entryId}
                 onRead={(id) => {
                   if (id > selected.readThrough) mark(selected.id, id);
                 }}
-              >
-                {(post) =>
-                  post.kind === "question" &&
-                  post.questionId === selected.question?.entryId
-                    ? choices
-                    : null
-                }
-              </OriginalPost>
-            ) : (
-              <>
-                <p>{selected.question?.question}</p>
-                {choices}
-              </>
+              />
             )}
           </section>
         )}
@@ -358,8 +371,14 @@ export function Inbox({
     </section>
   );
 }
+const documentKinds = {
+  all: "すべて",
+  written: "文書",
+  patch: "パッチ",
+  report: "完了報告",
+} as const;
 function documentKind(d: WorkspaceDocument) {
-  return d.file ? "パッチ" : d.written ? "文書" : "完了報告";
+  return d.file ? "patch" : d.written ? "written" : "report";
 }
 
 function DeliveryList({
@@ -391,7 +410,7 @@ function DeliveryList({
             >
               <Icon name={d.file ? "diff" : "file"} />
               <RecordSummary
-                label={documentKind(d)}
+                label={documentKinds[documentKind(d)]}
                 secondary={d.archived ? "アーカイブ" : undefined}
                 at={d.at}
                 title={d.title}
@@ -433,13 +452,13 @@ export function Documents({
   mark: (session: string, id: number) => void;
   open: (id: string) => void;
 }) {
-  const [query, setQuery] = useState(""),
-    [kind, setKind] = useState("すべて"),
-    [limit, setLimit] = useState(30);
-  const text = query.trim().toLocaleLowerCase();
+  const list = useListLocation("documents");
+  const kind = Object.hasOwn(documentKinds, list.filter) ? list.filter : "all";
+  const limit = list.page * 30;
+  const text = list.query.trim().toLocaleLowerCase();
   const visible = items.filter(
     (d) =>
-      (kind === "すべて" || kind === documentKind(d)) &&
+      (kind === "all" || kind === documentKind(d)) &&
       [d.title, d.text, d.name, d.model, d.file].some((v) =>
         v?.toLocaleLowerCase().includes(text),
       ),
@@ -448,21 +467,17 @@ export function Documents({
     <section className="workspace-list" aria-label="納品物一覧">
       <ListToolbar
         label="成果物の種類"
-        options={["すべて", "文書", "パッチ", "完了報告"].map((value) => ({
+        options={Object.entries(documentKinds).map(([value, label]) => ({
           value,
-          label: value,
+          label,
         }))}
         value={kind}
-        onSelect={(v) => {
-          setKind(v);
-          setLimit(30);
-        }}
+        onSelect={(filter) =>
+          list.change({ filter, query: list.query, page: 1 })
+        }
         search="成果物を検索"
-        query={query}
-        onSearch={(v) => {
-          setQuery(v);
-          setLimit(30);
-        }}
+        query={list.query}
+        onSearch={(query) => list.change({ filter: kind, query, page: 1 })}
       />
       <DeliveryList items={visible.slice(0, limit)} open={open} mark={mark} />
       {!visible.length && (
@@ -473,7 +488,16 @@ export function Documents({
         </p>
       )}
       {visible.length > limit && (
-        <button className="portal-more" onClick={() => setLimit((n) => n + 30)}>
+        <button
+          className="portal-more"
+          onClick={() =>
+            list.change({
+              filter: kind,
+              query: list.query,
+              page: list.page + 1,
+            })
+          }
+        >
           さらに表示
         </button>
       )}

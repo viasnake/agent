@@ -59,31 +59,69 @@ export function ProjectTeamStatus({ project: p }: { project: ProjectRow }) {
           ))}
         </ul>
       )}
-      {(p.assessment || p.evidence) && (
-        <details className="team-review-record">
-          <summary>
-            検証記録
-            {p.assessment && (
-              <span> · {reviewLabels[p.assessment.verdict]}</span>
-            )}
-          </summary>
-          {p.assessment?.reason && <p>{p.assessment.reason}</p>}
-          {p.evidence && (
-            <p>
-              <strong>根拠 </strong>
-              {p.evidence}
-            </p>
-          )}
-          {p.assessment &&
-            "sources" in p.assessment &&
-            p.assessment.sources?.map(({ label, quote }) => (
-              <blockquote className="work-source" key={quote}>
-                <strong>{label}</strong>
-                {quote}
-              </blockquote>
-            ))}
-        </details>
-      )}
     </details>
+  );
+}
+
+export function ProjectReviewRecord({ project: p }: { project: ProjectRow }) {
+  if (!p.assessment && !p.evidence) return null;
+  if (p.assessment?.verdict === "checking")
+    return (
+      <span className="review-running" role="status">
+        レビュー中
+      </span>
+    );
+  return (
+    <details className="team-review-record">
+      <summary>
+        レビュー
+        {p.assessment && <span> · {reviewLabels[p.assessment.verdict]}</span>}
+        <Icon name="chevron" />
+      </summary>
+      {p.assessment?.reason && <p>{p.assessment.reason}</p>}
+      {p.evidence && (
+        <p>
+          <strong>根拠 </strong>
+          {p.evidence}
+        </p>
+      )}
+      {p.assessment &&
+        "sources" in p.assessment &&
+        p.assessment.sources?.map(({ label, quote }) => (
+          <blockquote className="work-source" key={quote}>
+            <strong>{label}</strong>
+            {quote}
+          </blockquote>
+        ))}
+    </details>
+  );
+}
+
+export function CurrentAssignments({ project }: { project: ProjectRow }) {
+  if (project.status !== "working") return null;
+  const current = project.members.filter(
+    (m) => m.status === "running" || m.status === "queued",
+  );
+  if (!current.length) return null;
+  return (
+    <section className="current-assignments" aria-label="現在の分担">
+      <h2>現在の分担</h2>
+      <ul>
+        {current.map((m) => (
+          <li key={m.id}>
+            <strong>{m.role}</strong>
+            <span className="assignment-task">{m.task}</span>
+            <span
+              className="assignment-state"
+              data-running={m.status === "running"}
+            >
+              {m.status === "running" && m.activity
+                ? m.activity
+                : memberLabels[m.status]}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

@@ -75,13 +75,13 @@ export function ProjectDeliverable({
   session: string;
   text?: string;
   detail?: string;
-  postId?: number;
+  postId: number;
 }) {
   const [open, setOpen] = useState(false),
     [loaded, setLoaded] = useState<TimelinePage["posts"][number]>(),
     [error, setError] = useState("");
   useEffect(() => {
-    if (!open || text || loaded || !postId) return;
+    if (!open || text || loaded) return;
     const abort = new AbortController();
     setError("");
     void fetchTimelinePost(session, postId, abort.signal)
@@ -112,7 +112,12 @@ export function ProjectDeliverable({
       </summary>
       {open &&
         (body ? (
-          <DeliveryBody session={session} body={body} evidence={evidence} />
+          <DeliveryBody
+            session={session}
+            postId={postId}
+            body={body}
+            evidence={evidence}
+          />
         ) : (
           <p role={error ? "alert" : "status"}>
             {error || "本文を読み込み中…"}
@@ -124,15 +129,33 @@ export function ProjectDeliverable({
 
 export function DeliveryBody({
   session,
+  postId,
   body,
   evidence,
 }: {
   session: string;
+  postId: number;
   body: string;
   evidence?: string;
 }) {
+  const [download, setDownload] = useState("");
+  useEffect(() => {
+    const url = URL.createObjectURL(
+      new Blob([body], { type: "text/markdown;charset=utf-8" }),
+    );
+    setDownload(url);
+    return () => URL.revokeObjectURL(url);
+  }, [body]);
+  const firstLine = body.trimStart().split("\n", 1)[0] ?? "";
+  const title = firstLine.replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
+  const filename = `納品-${postId}-${Array.from(title).slice(0, 48).join("").trimEnd() || session.slice(0, 8)}.md`;
   return (
     <div className="delivered-sheet">
+      {download && (
+        <a className="portal-link" href={download} download={filename}>
+          <Icon name="down" /> Markdown を保存
+        </a>
+      )}
       <ConversationId.Provider value={session}>
         <MarkdownText text={body} finalAnswer />
       </ConversationId.Provider>

@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ProjectRow } from "../src/projects.js";
 import { api, forget, requestId } from "./api.js";
 import { Icon } from "./icons.js";
+import { useNotify } from "./notifications.js";
 
 export { projectStatusLabels } from "./forum.js";
 
@@ -28,6 +29,7 @@ export function ProjectDashboard({
   mode: WorkspaceView;
   sidebarOpen: boolean;
 }) {
+  const notify = useNotify();
   const [activity, setActivity] = useState<PortfolioPost[] | null>(null);
   const [rows, setRows] = useState<WorkspaceThread[] | null>(null),
     [error, setError] = useState(""),
@@ -98,6 +100,7 @@ export function ProjectDashboard({
         choice,
       });
       forget(key);
+      notify(`「${p.title}」に回答しました`);
     } catch (e) {
       setAnswerError(e instanceof Error ? e.message : "回答を送れませんでした");
     } finally {

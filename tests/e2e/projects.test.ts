@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { fauxProvider } from "@earendil-works/pi-ai";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -58,13 +58,14 @@ test("the forum opens a topic from a single directive, lists reports and allows 
     undefined,
     true,
   );
+  const written =
+    "### お問い合わせの際に\n請求番号と発行日を添えて、サポート窓口までお知らせください。";
   f.faux.setResponses([
     call("project_report", {
       revision: 1,
       stage: "delivered",
       summary: "問い合わせ窓口と必要な情報を一枚にまとめました。",
-      deliverable:
-        "### お問い合わせの際に\n請求番号と発行日を添えて、サポート窓口までお知らせください。",
+      deliverable: written,
       evidence: "案内に必要な二項目を依頼文と照合",
     }),
     answer(
@@ -235,10 +236,11 @@ test("the forum opens a topic from a single directive, lists reports and allows 
     });
     await page.setViewportSize({ width: 1320, height: 900 });
     const board = dash.getByRole("table", { name: "スレッド一覧" });
-    assert.equal(await board.locator("tbody tr").count(), 4);
+    assert.equal(await board.locator(".forum-row").count(), 4);
     const liveRow = board
       .getByRole("row")
       .filter({ hasText: "保存したパッチ" });
+    await liveRow.getByText("担当報告 0/2", { exact: true }).waitFor();
     // The last cell is part of the same native subject link (mouse or touch).
     await liveRow.locator(".forum-latest").click({ force: true });
     await page.getByLabel("スレッドの投稿").waitFor();
@@ -247,10 +249,31 @@ test("the forum opens a topic from a single directive, lists reports and allows 
     await board.waitFor();
     await modules.getByRole("link", { name: "成果物", exact: true }).click();
     const delivery = dash.locator(".delivery-register");
+    const documentsQuery = dash.getByRole("searchbox", {
+      name: "成果物を検索",
+    });
+    await dash.getByRole("button", { name: "文書", exact: true }).click();
+    await documentsQuery.fill("問い合わせ");
     await delivery
       .getByRole("button", { name: /障害後の問い合わせ案内/ })
       .click();
     await dash.getByRole("heading", { name: "お問い合わせの際に" }).waitFor();
+    const saveDocument = async () => {
+      const [file] = await Promise.all([
+        page.waitForEvent("download"),
+        page
+          .getByRole("link", { name: "Markdown を保存", exact: true })
+          .click(),
+      ]);
+      const path = await file.path();
+      assert.ok(path);
+      assert.deepEqual(await readFile(path), Buffer.from(written));
+      assert.match(
+        file.suggestedFilename(),
+        /^納品-\d+-お問い合わせの際に\.md$/u,
+      );
+    };
+    await saveDocument();
     const proof = dash.locator(".delivered-proof");
     assert.equal(await proof.locator("p").isVisible(), false);
     await proof.locator("summary").focus();
@@ -263,12 +286,26 @@ test("the forum opens a topic from a single directive, lists reports and allows 
     await page.reload();
     await page.getByRole("link", { name: "成果物に戻る" }).click();
     await dash.getByRole("heading", { name: "成果物", exact: true }).waitFor();
+    assert.equal(await documentsQuery.inputValue(), "問い合わせ");
+    assert.equal(
+      await dash
+        .getByRole("button", { name: "文書", exact: true })
+        .getAttribute("aria-pressed"),
+      "true",
+    );
     await modules.getByRole("link", { name: "掲示板", exact: true }).click();
     await page.reload();
     await board.getByRole("link", { name: "障害後の問い合わせ案内" }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get("view"), "board");
-    assert.equal(await board.locator("tbody tr").count(), 4);
+    assert.equal(await board.locator(".forum-row").count(), 4);
+    const attention = board.getByRole("rowgroup", { name: "対応が必要" });
+    assert.equal(
+      await board.getByRole("link").first().innerText(),
+      "次回リリースの告知を準備",
+    );
+    await attention.getByText("先行案内はどの利用者に届けますか？").waitFor();
     const times = await board
+      .getByRole("rowgroup", { name: "完了・返信済み" })
       .locator("time")
       .evaluateAll((elements) =>
         elements.map((el) => el.getAttribute("datetime")),
@@ -283,7 +320,7 @@ test("the forum opens a topic from a single directive, lists reports and allows 
       String(pendingView.timeline!.posts.at(-1)!.id),
     );
     await dash.getByRole("button", { name: /^回答待ち 1$/ }).click();
-    assert.equal(await board.locator("tbody tr").count(), 1);
+    assert.equal(await board.locator(".forum-row").count(), 1);
     await dash.getByRole("button", { name: /^すべて 4$/ }).click();
     for (const width of [320, 390, 1320]) {
       await page.setViewportSize({ width, height: 900 });
@@ -295,6 +332,7 @@ test("the forum opens a topic from a single directive, lists reports and allows 
     const intro = page.getByLabel("スレッドの概要");
     await intro.getByText("本文を読む", { exact: true }).click();
     await intro.getByRole("heading", { name: "お問い合わせの際に" }).waitFor();
+    await saveDocument();
     await page.getByRole("link", { name: "掲示板に戻る" }).click();
     await board.waitFor();
     await modules.getByRole("link", { name: "更新履歴" }).click();
@@ -380,11 +418,34 @@ test("the forum opens a topic from a single directive, lists reports and allows 
       animations: "disabled",
     });
     await page.setViewportSize({ width: 1320, height: 900 });
+    const pendingInbox = dash.getByRole("button", {
+      name: "回答待ち 1",
+      exact: true,
+    });
+    await pendingInbox.click();
+    const mailQuery = dash.getByRole("searchbox", { name: "受信箱を検索" });
+    await mailQuery.fill("次回リリース");
+    await notice.click();
+    await reader.getByRole("link", { name: "スレッドを開く" }).click();
+    await page.reload();
+    await page.getByRole("link", { name: "受信箱に戻る" }).click();
+    await notice.waitFor();
+    assert.equal(await pendingInbox.getAttribute("aria-pressed"), "true");
+    assert.equal(await mailQuery.inputValue(), "次回リリース");
+    await notice.click();
     await dash.getByRole("button", { name: "自由回答" }).click();
     await dash
       .getByRole("textbox", { name: "質問への回答" })
       .fill("既存ユーザーのうち試用中の方に先行案内してください");
     await dash.getByRole("button", { name: "回答を送信" }).click();
+    await page
+      .getByRole("status")
+      .filter({ hasText: "「次回リリースの告知を準備」に回答しました" })
+      .waitFor();
+    await reader.waitFor({ state: "hidden" });
+    await dash
+      .getByRole("button", { name: "回答待ち 0", exact: true })
+      .waitFor();
     await until(
       async () =>
         (await f.service.projects()).filter((p) => p.status === "delivered")
@@ -523,6 +584,10 @@ test("project timeline retains the reader's place, accepts a decision inline and
       .getByRole("link", { name: "請求書の二重発行を調査" })
       .click();
     const stream = page.getByLabel("スレッドの投稿");
+    const assignments = page.getByRole("region", { name: "現在の分担" });
+    await assignments.getByText("再送時の保存処理を調査します。").waitFor();
+    await assignments.getByText("二重発行の再現手順を確認します。").waitFor();
+    assert.equal(await assignments.getByRole("listitem").count(), 2);
     const request = page.locator(".topic-request");
     await request.locator("summary").click();
     await request
@@ -561,6 +626,15 @@ test("project timeline retains the reader's place, accepts a decision inline and
       name: "確認用に一覧を作る",
       exact: true,
     });
+    await assignments.waitFor({ state: "detached" });
+    const intro = page.getByLabel("スレッドの概要");
+    await intro.getByText("直前の進捗報告", { exact: true }).click();
+    await intro
+      .getByText(
+        "修正案と再現手順が揃いました。既存データの扱いだけ決定が必要です。",
+        { exact: true },
+      )
+      .waitFor();
     await stream.getByRole("button", { name: "質問に回答" }).click();
     assert.equal(
       await decide.evaluate((el) => el === document.activeElement),
@@ -573,7 +647,7 @@ test("project timeline retains the reader's place, accepts a decision inline and
       1,
     );
     assert.equal(
-      await stream.locator(".awaiting-answer .post-details").count(),
+      await stream.locator(".post-question .post-details").count(),
       0,
     );
     await page
@@ -609,6 +683,14 @@ test("project timeline retains the reader's place, accepts a decision inline and
     assert.equal(new URL(page.url()).searchParams.get("thread"), id);
     await stream.locator(".post-delivery").waitFor();
     await page.locator("#state").getByText("完了", { exact: true }).waitFor();
+    await intro
+      .locator("summary")
+      .filter({ hasText: "レビュー · 確認済み" })
+      .click();
+    await intro
+      .getByText("元の依頼と修正方針が一致", { exact: true })
+      .waitFor();
+    await intro.getByText("依頼、担当の報告、公開範囲の回答を照合").waitFor();
     assert.equal(await stream.locator(".post-decision").count(), 1);
     assert.equal(
       await stream
@@ -845,7 +927,7 @@ test("saved model assignments route a project and stay visible on the board and 
       .waitFor();
     const boardSearch = page.getByRole("searchbox", { name: "掲示板を検索" });
     await boardSearch.fill("月次");
-    assert.equal(await board.locator("tbody tr").count(), 1);
+    assert.equal(await board.locator(".forum-row").count(), 1);
     await boardSearch.clear();
     await page.screenshot({
       path: "test-results/project-model-board.png",
@@ -903,16 +985,27 @@ test("saved model assignments route a project and stay visible on the board and 
     );
     await modules.getByRole("link", { name: "掲示板", exact: true }).click();
     await board.getByRole("link", { name: "連絡 32", exact: true }).waitFor();
-    assert.equal(await board.locator("tbody tr").count(), 25);
+    assert.equal(await board.locator(".forum-row").count(), 25);
+    const priority = board.getByRole("rowgroup", { name: "対応が必要" });
+    await priority.getByRole("link", { name: openQuestion.title }).waitFor();
+    await priority.getByRole("link", { name: "調査 8", exact: true }).waitFor();
+    const firstPage = await board.getByRole("link").allTextContents();
     await page.getByRole("button", { name: "次へ", exact: true }).click();
-    await board.getByRole("link", { name: "調査 8", exact: true }).waitFor();
+    await board.getByRole("link", { name: "連絡 1", exact: true }).waitFor();
     assert.equal(
-      await board.locator("tbody tr").count(),
+      await board.locator(".forum-row").count(),
       open.length + replies.length - 25,
     );
     assert.equal(new URL(page.url()).searchParams.get("page"), "2");
     await page.reload();
-    await board.getByRole("link", { name: "調査 8", exact: true }).waitFor();
+    await board.getByRole("link", { name: "連絡 1", exact: true }).waitFor();
+    assert.deepEqual(
+      [
+        ...firstPage,
+        ...(await board.getByRole("link").allTextContents()),
+      ].sort(),
+      [...open, ...replies].map((thread) => thread.title).sort(),
+    );
     await page.getByRole("button", { name: "未完了 9", exact: true }).click();
     assert.deepEqual(
       await board.getByRole("link").allTextContents(),
@@ -928,7 +1021,7 @@ test("saved model assignments route a project and stay visible on the board and 
     await page.getByRole("link", { name: "掲示板に戻る" }).click();
     await subject.waitFor();
     assert.equal(await search.inputValue(), "先行");
-    assert.equal(await board.locator("tbody tr").count(), 1);
+    assert.equal(await board.locator(".forum-row").count(), 1);
     assert.equal(new URL(page.url()).searchParams.get("filter"), "open");
     await search.clear();
     await page

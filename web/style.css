@@ -2215,21 +2215,6 @@ button {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.awaiting-answer .post-main {
-  border-radius: 8px;
-  background: color-mix(
-    in srgb,
-    var(--bs-warning-bg-subtle) 35%,
-    var(--bs-bg-body)
-  );
-  border: 1px solid
-    color-mix(in srgb, var(--bs-warning-border) 35%, var(--bs-border-muted));
-  padding: 12px 16px;
-}
-.awaiting-answer .post-main > p {
-  font-weight: 650;
-  font-size: 1rem;
-}
 .post-main time,
 .post-kind {
   font-size: 0.73rem;

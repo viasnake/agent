@@ -1,5 +1,5 @@
-import { useRef, useSyncExternalStore } from "react";
-import { navigate, subscribeLocation } from "./workspace-nav.js";
+import { useRef } from "react";
+import { useListLocation } from "./workspace-nav.js";
 import type { WorkspaceThread } from "../src/workspace.js";
 import { Icon } from "./icons.js";
 import { actors } from "./project-timeline.js";
@@ -22,6 +22,19 @@ export const projectStatusLabels = {
   answered: "返信済み",
 };
 
+// Section order prioritizes questions and interrupted work on the full board.
+const sectionByStatus = {
+  decision: "対応が必要",
+  interrupted: "対応が必要",
+  working: "進行中・未完了",
+  waiting: "進行中・未完了",
+  delivered: "完了・返信済み",
+  answered: "完了・返信済み",
+  draft: "未投稿・履歴",
+  history: "未投稿・履歴",
+} satisfies Record<WorkspaceThread["status"], string>;
+const boardSections = [...new Set(Object.values(sectionByStatus))];
+
 const filters = {
   all: "すべて",
   unread: "未読",
@@ -32,20 +45,6 @@ const filters = {
 } as const;
 type Filter = keyof typeof filters;
 const pageSize = 25;
-
-function boardLocation(search: string) {
-  const params = new URLSearchParams(search);
-  const filter = params.get("filter");
-  const page = Number(params.get("page"));
-  return {
-    filter:
-      filter && Object.hasOwn(filters, filter)
-        ? (filter as Filter)
-        : ("all" as const),
-    query: params.get("q") ?? "",
-    page: Number.isSafeInteger(page) && page > 0 ? page : 1,
-  };
-}
 
 function ThreadIndexRow({
   thread,
@@ -61,6 +60,10 @@ function ThreadIndexRow({
     thread.lastReport ||
     notice?.text ||
     thread.summary;
+  const members = thread.members;
+  const reported = members.filter(
+    (member) => member.status === "reported",
+  ).length;
   const unread = hasUnreadPost(thread);
   const lastActor =
     thread.lastPoster &&
@@ -94,6 +97,11 @@ function ThreadIndexRow({
         <span className={"project-state state-" + status}>
           {projectStatusLabels[status]}
         </span>
+        {status === "working" && members.length > 0 && (
+          <small className="forum-progress">
+            担当報告 {reported}/{members.length}
+          </small>
+        )}
       </td>
       <td className="forum-count">
         <span className="topic-count">{thread.postCount}</span>
@@ -114,23 +122,20 @@ export function ForumIndex({
   threads: WorkspaceThread[];
   open: (id: string) => void;
 }) {
-  const search = useSyncExternalStore(subscribeLocation, () => location.search);
-  const view = boardLocation(search);
+  const {
+    filter,
+    query,
+    page: requestedPage,
+    change,
+  } = useListLocation("board");
+  const view = {
+    filter: Object.hasOwn(filters, filter)
+      ? (filter as Filter)
+      : ("all" as const),
+    query,
+    page: requestedPage,
+  };
   const index = useRef<HTMLElement>(null);
-  function change(next: typeof view) {
-    const url = new URL(location.href);
-    url.searchParams.delete("projects");
-    url.searchParams.set("view", "board");
-    for (const [key, value] of [
-      ["filter", next.filter === "all" ? "" : next.filter],
-      ["q", next.query],
-      ["page", next.page === 1 ? "" : String(next.page)],
-    ] as const) {
-      if (value) url.searchParams.set(key, value);
-      else url.searchParams.delete(key);
-    }
-    navigate(url.search, true);
-  }
   const current = threads.filter((thread) => !thread.archived);
   const groups = {
     all: current,
@@ -166,6 +171,23 @@ export function ForumIndex({
   const pages = Math.ceil(visible.length / pageSize);
   const page = Math.min(view.page, Math.max(1, pages));
   const first = (page - 1) * pageSize;
+  // Group the complete result before paging so newer replies cannot bury a question.
+  const sections =
+    view.filter === "all"
+      ? boardSections.map((label) => ({
+          label,
+          rows: visible.filter(
+            ({ status }) => sectionByStatus[status] === label,
+          ),
+        }))
+      : [{ label: "", rows: visible }];
+  let offset = 0;
+  const pageSections = sections.map(({ label, rows }) => {
+    const start = Math.max(0, first - offset);
+    const end = Math.max(0, first + pageSize - offset);
+    offset += rows.length;
+    return { label, rows: rows.slice(start, end) };
+  });
   function movePage(next: number) {
     change({ ...view, page: next });
     index.current?.focus({ preventScroll: true });
@@ -201,16 +223,30 @@ export function ForumIndex({
               <th scope="col">スレッド</th>
               <th scope="col">状態</th>
               <th scope="col">投稿数</th>
-              <th scope="col" aria-sort="descending">
+              <th
+                scope="col"
+                aria-sort={view.filter === "all" ? undefined : "descending"}
+              >
                 最終更新
               </th>
             </tr>
           </thead>
-          <tbody>
-            {visible.slice(first, first + pageSize).map((thread) => (
-              <ThreadIndexRow key={thread.id} thread={thread} open={open} />
-            ))}
-          </tbody>
+          {pageSections.map(({ label, rows }) =>
+            rows.length > 0 ? (
+              <tbody key={label} aria-label={label || undefined}>
+                {label && (
+                  <tr className="forum-section">
+                    <th scope="rowgroup" colSpan={4}>
+                      {label}
+                    </th>
+                  </tr>
+                )}
+                {rows.map((thread) => (
+                  <ThreadIndexRow key={thread.id} thread={thread} open={open} />
+                ))}
+              </tbody>
+            ) : null,
+          )}
         </table>
       ) : (
         <div className="forum-empty">

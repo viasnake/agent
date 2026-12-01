@@ -1,5 +1,10 @@
 import "./thread-view.css";
-import { ProjectTeamStatus, projectRoles } from "./project-team.js";
+import {
+  CurrentAssignments,
+  ProjectReviewRecord,
+  ProjectTeamStatus,
+  projectRoles,
+} from "./project-team.js";
 import { ProjectAnswer, ProjectDeliverable } from "./project-response.js";
 import {
   Fragment,
@@ -68,13 +73,11 @@ export function Post({
   session,
   project,
   currentAction,
-  children,
 }: {
   post: ProjectPost;
   session: string;
   project?: ReactNode;
   currentAction?: ReactNode;
-  children?: ReactNode;
 }) {
   const name = post.name || actors[post.actor];
   const byline = (
@@ -104,9 +107,7 @@ export function Post({
   }
   return (
     <article
-      className={
-        "timeline-post post-" + post.kind + (children ? " awaiting-answer" : "")
-      }
+      className={"timeline-post post-" + post.kind}
       data-post-id={post.id}
     >
       <div className="post-main">
@@ -116,13 +117,14 @@ export function Post({
         {post.deliverable && !currentAction && (
           <ProjectDeliverable
             session={session}
+            postId={post.id}
             text={post.deliverable}
             detail={post.detail}
           />
         )}
         {post.detail &&
           !post.deliverable &&
-          !(post.kind === "question" && (children || currentAction)) && (
+          !(post.kind === "question" && currentAction) && (
             <details className="post-details">
               <summary>
                 {post.kind === "delivery"
@@ -137,7 +139,6 @@ export function Post({
             </details>
           )}
         {post.file && <PostFile session={session} file={post.file} />}
-        {children}
       </div>
     </article>
   );
@@ -324,6 +325,12 @@ export function ProjectTimeline({
                     busy={disabled}
                     onAnswer={(value) => void onChoice(question.entryId, value)}
                   />
+                  {summary && summary !== question.question && (
+                    <details className="decision-context">
+                      <summary>直前の進捗報告</summary>
+                      <p>{summary}</p>
+                    </details>
+                  )}
                 </>
               ) : (
                 <>
@@ -348,6 +355,7 @@ export function ProjectTimeline({
               )}
             </div>
           )}
+          <CurrentAssignments project={project} />
           <div className="thread-record-details">
             {original && (
               <details className="topic-request">
@@ -366,6 +374,7 @@ export function ProjectTimeline({
               </details>
             )}
             <ProjectTeamStatus project={project} />
+            <ProjectReviewRecord project={project} />
           </div>
         </div>
       </section>
