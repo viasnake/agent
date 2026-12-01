@@ -158,6 +158,7 @@ test("Auto is configured from saved models and remains selected after an answer 
     await returnToSession(page);
     await picker.filter({ hasNotText: "Auto" }).click();
     await page.getByRole("button", { name: "Auto", exact: true }).click();
+    await page.getByRole("button", { name: "適用", exact: true }).click();
     await picker.filter({ hasText: "Auto" }).waitFor();
     const prompt = "猫を英語で何と言う？";
     await page.locator("#message").fill(prompt);

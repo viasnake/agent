@@ -60,21 +60,21 @@ test("model search focuses immediately and recent choices follow the user across
   const search = page.getByRole("searchbox", { name: "モデルを検索" });
   const recent = page.getByRole("group", { name: "最近選択したモデル" });
   const effort = page.getByRole("combobox", { name: "推論強度" });
-  async function chooseEffort(value: string) {
+  const apply = page.getByRole("button", { name: "適用", exact: true });
+  async function applySelection() {
     const saved = page.waitForResponse((r) => r.request().method() === "PUT");
-    await effort.selectOption(value);
+    await apply.click();
     assert.equal((await saved).status(), 200);
+  }
+  function option(group: string, name: string) {
+    return page
+      .getByRole("group", { name: group, exact: true })
+      .getByRole("button", { name, exact: true });
   }
   async function choose(group: string, name: string) {
     await picker.click();
-    const saved = page.waitForResponse(
-      (response) => response.request().method() === "PUT",
-    );
-    await page
-      .getByRole("group", { name: group, exact: true })
-      .getByRole("button", { name, exact: true })
-      .click();
-    assert.equal((await saved).status(), 200);
+    await option(group, name).click();
+    await applySelection();
   }
   async function assertRecent(names: string[]) {
     assert.deepEqual(
@@ -100,6 +100,14 @@ test("model search focuses immediately and recent choices follow the user across
       true,
     );
 
+    assert.equal(
+      await page.evaluate(
+        () => document.documentElement.scrollHeight <= innerHeight,
+      ),
+      true,
+      "the closed picker must not extend the page",
+    );
+
     await choose("Primary", "gpt-4.1-mini");
     await choose("Secondary", "gpt-4.1");
     await choose("Secondary", "gpt-4.1-mini");
@@ -118,7 +126,13 @@ test("model search focuses immediately and recent choices follow the user across
         .evaluate((option) => option === document.activeElement),
       true,
     );
-    assert.equal(await page.locator(".model-option").count(), 5);
+    assert.equal(
+      await page
+        .getByRole("group", { name: "モデル一覧", exact: true })
+        .getByRole("button")
+        .count(),
+      5,
+    );
     await page.keyboard.press("Escape");
 
     await page
@@ -160,13 +174,22 @@ test("model search focuses immediately and recent choices follow the user across
       await recent.getByRole("button").first().getAttribute("aria-pressed"),
       "true",
     );
-    await page.keyboard.press("Escape");
     assert.equal(await effort.count(), 0);
-    await choose("Primary", "faux-1");
-    await chooseEffort("high");
+    const supported = option("Primary", "faux-1");
+    await supported.click();
+    await effort.selectOption("high");
+    await page.getByRole("button", { name: "キャンセル", exact: true }).click();
+    await picker.click();
+    assert.equal(await effort.count(), 0);
+    assert.equal(await supported.getAttribute("aria-pressed"), "false");
+    await supported.click();
+    assert.equal(await effort.inputValue(), "");
+    await effort.selectOption("high");
+    await applySelection();
     await page.reload();
-    await effort.waitFor();
+    await picker.filter({ hasText: "high" }).click();
     assert.equal(await effort.inputValue(), "high");
+    await page.keyboard.press("Escape");
     f.faux.setResponses([answer("確認しました")]);
     await page.locator("#message").fill("強度の確認");
     await page.locator("#send").click();
@@ -175,11 +198,15 @@ test("model search focuses immediately and recent choices follow the user across
       (s) => s.title === "強度の確認",
     )!;
     assert.equal(session.effort, "high");
-    await chooseEffort("low");
+    await picker.click();
+    await effort.selectOption("low");
+    await applySelection();
     assert.equal((await f.service.conversation(session.id)).effort, "low");
     await page.getByText("faux-1 · high", { exact: true }).waitFor();
-    await choose("最近選択したモデル", "gpt-4.1 Primary");
+    await picker.click();
+    await option("最近選択したモデル", "gpt-4.1 Primary").click();
     assert.equal(await effort.count(), 0);
+    await applySelection();
     assert.equal((await f.service.conversation(session.id)).effort, undefined);
   } finally {
     await browser.close();
