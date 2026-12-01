@@ -428,6 +428,10 @@ installation, UID/network/cgroup, live-service and model-quality acceptance
 separately. Nonprivileged same-UID fixtures do not establish isolation. Keep
 generated evidence in ignored test-results/.
 
+For every UI change, attach browser screenshots of the changed screens and states
+to the user-facing completion report. Capture the final build with representative
+fixture data at desktop and mobile widths, and label each image by screen and viewport.
+
 CI has one Linux test job: Node tests, browser E2E and Python unit tests.
 Build only as a test prerequisite; keep formatting, standalone type/syntax
 checks and evidence uploads out of CI. README contains only setup, use,
