@@ -1,6 +1,6 @@
 import type { WorkspaceThread } from "../src/workspace.js";
 import type { ReactNode } from "react";
-import { followLink, threadUrl, workspaceView } from "./workspace-nav.js";
+import { followLink, threadUrl } from "./workspace-nav.js";
 import { Icon } from "./icons.js";
 
 const time = new Intl.DateTimeFormat("ja-JP", {
@@ -51,7 +51,7 @@ export function ThreadLink({
   return (
     <a
       className={className}
-      href={threadUrl(id, workspaceView(new URLSearchParams(location.search)))}
+      href={threadUrl(id)}
       onClick={(event) => followLink(event, () => onOpen(id))}
     >
       {children}

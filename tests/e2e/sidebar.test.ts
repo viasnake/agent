@@ -6,7 +6,7 @@ import { chromium } from "playwright";
 import { createServer } from "../../src/server.js";
 import { fixture } from "../support.js";
 
-test("the forum and thread share a sidebar and retain its desktop width across navigation and reload", async () => {
+test("the thread index is reachable from the sidebar and mobile drawer and preserves native navigation", async () => {
   const f = await fixture();
   const titles = ["月末の集計", "見積書の確認"];
   for (const title of titles) await f.service.create(randomUUID(), title);
@@ -19,31 +19,31 @@ test("the forum and thread share a sidebar and retain its desktop width across n
     const page = await browser.newPage({
       viewport: { width: 1320, height: 900 },
     });
-    const board = page
-      .getByRole("navigation", { name: "ワークスペース" })
-      .getByRole("link", { name: "掲示板" });
     const sidebar = page.locator("#sidebar");
+    const index = sidebar.getByRole("link", { name: "スレッド", exact: true });
     const subjects = sidebar.locator(".conversation-item");
     const title = titles[0]!;
     await page.goto(origin + "/?projects=home");
-    await page.getByRole("heading", { name: "掲示板", exact: true }).waitFor();
-    assert.equal(await board.getAttribute("aria-current"), "page");
+    await page
+      .getByRole("heading", { name: "スレッド", exact: true })
+      .waitFor();
+    assert.equal(await index.getAttribute("aria-current"), "page");
     await sidebar.getByRole("button", { name: title, exact: true }).waitFor();
-    const search = page.getByRole("searchbox", { name: "掲示板を検索" });
+    const search = page.getByRole("searchbox", { name: "スレッド一覧を検索" });
     const filter = page.getByRole("button", { name: /^未読 / });
     await search.fill(title);
     await filter.click();
-    assert.equal(await board.getAttribute("href"), "?view=board");
+    assert.equal(await index.getAttribute("href"), "?view=threads");
     const newTabPromise = page.context().waitForEvent("page");
-    await board.click({ modifiers: ["Control"] });
+    await index.click({ modifiers: ["Control"] });
     const newTab = await newTabPromise;
     await newTab
-      .getByRole("heading", { name: "掲示板", exact: true })
+      .getByRole("heading", { name: "スレッド", exact: true })
       .waitFor();
-    assert.equal(new URL(newTab.url()).search, "?view=board");
+    assert.equal(new URL(newTab.url()).search, "?view=threads");
     assert.equal(
       await newTab
-        .getByRole("searchbox", { name: "掲示板を検索" })
+        .getByRole("searchbox", { name: "スレッド一覧を検索" })
         .inputValue(),
       "",
     );
@@ -51,15 +51,15 @@ test("the forum and thread share a sidebar and retain its desktop width across n
     const filtered = new URL(page.url()).search;
     assert.equal(new URLSearchParams(filtered).get("q"), title);
     assert.equal(new URLSearchParams(filtered).get("filter"), "unread");
-    await board.click();
-    assert.equal(new URL(page.url()).search, "?view=board");
+    await index.click();
+    assert.equal(new URL(page.url()).search, "?view=threads");
     assert.equal(await search.inputValue(), "");
     assert.equal(await filter.getAttribute("aria-pressed"), "false");
     await page.goBack();
     assert.equal(new URL(page.url()).search, filtered);
     assert.equal(await search.inputValue(), title);
     assert.equal(await filter.getAttribute("aria-pressed"), "true");
-    await board.click();
+    await index.click();
     const order = await subjects.allTextContents();
     assert.deepEqual([...order].sort(), [...titles].sort());
 
@@ -68,12 +68,12 @@ test("the forum and thread share a sidebar and retain its desktop width across n
       .getByRole("link", { name: title, exact: true })
       .click();
     await page.getByRole("heading", { name: title, exact: true }).waitFor();
-    assert.equal(await board.getAttribute("aria-current"), "location");
+    assert.equal(await index.getAttribute("aria-current"), "location");
     assert.deepEqual(await subjects.allTextContents(), order);
     await sidebar.getByRole("button", { name: "スレッド一覧を閉じる" }).click();
-    await page.getByRole("link", { name: "掲示板に戻る" }).click();
+    await page.getByRole("link", { name: "スレッド一覧に戻る" }).click();
     await page.reload();
-    await board.waitFor();
+    await index.waitFor();
     assert.equal(
       await sidebar.locator(".sidebar-toggle").getAttribute("aria-expanded"),
       "false",
@@ -81,9 +81,10 @@ test("the forum and thread share a sidebar and retain its desktop width across n
     assert.equal(await subjects.first().isVisible(), false);
 
     await page.setViewportSize({ width: 390, height: 844 });
-    const menu = page
-      .getByRole("main")
-      .getByRole("button", { name: "スレッド一覧を開く" });
+    const menu = page.getByRole("button", {
+      name: "スレッド一覧を開く",
+      exact: true,
+    });
     await menu.click();
     await sidebar.getByRole("button", { name: title, exact: true }).waitFor();
     assert.deepEqual(await subjects.allTextContents(), order);
@@ -96,6 +97,21 @@ test("the forum and thread share a sidebar and retain its desktop width across n
     assert.equal(
       await menu.evaluate((el) => el === document.activeElement),
       true,
+    );
+    await menu.click();
+    await sidebar.getByRole("button", { name: "設定", exact: true }).click();
+    await page.getByRole("heading", { name: "設定", exact: true }).waitFor();
+    await menu.click();
+    await index.click();
+    await page
+      .getByRole("heading", { name: "スレッド", exact: true })
+      .waitFor();
+    assert.equal(await sidebar.isVisible(), false);
+    assert.equal(
+      await page
+        .locator(".workspace-stack")
+        .evaluate((el) => el.getBoundingClientRect().bottom),
+      844,
     );
     await page.setViewportSize({ width: 1320, height: 900 });
     assert.equal(await subjects.first().isVisible(), false);

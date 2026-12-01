@@ -1,144 +1,60 @@
-import type {
-  WorkspaceDocument,
-  WorkspaceOverview,
-  WorkspaceThread,
-} from "../src/workspace.js";
-import { Documents, Inbox } from "./workspace-mail.js";
-import { ForumIndex } from "./forum.js";
-import { workspaceViews, type WorkspaceView } from "./workspace-nav.js";
-import { RecentPosts } from "./project-timeline.js";
-import type { PortfolioPost } from "../src/project-timeline.js";
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { ProjectRow } from "../src/projects.js";
-import { api, forget, requestId } from "./api.js";
+import { useEffect, useState } from "react";
+import type { WorkspaceOverview, WorkspaceThread } from "../src/workspace.js";
+import { api } from "./api.js";
+import { ThreadIndex } from "./forum.js";
 import { Icon } from "./icons.js";
-import { useNotify } from "./notifications.js";
 
-export { projectStatusLabels } from "./forum.js";
-
-export function ProjectDashboard({
-  mode,
+export function ThreadIndexPage({
   sidebarOpen,
   onOpen,
   onNew,
   onMenu,
 }: {
+  sidebarOpen: boolean;
   onOpen: (id: string) => void;
   onNew: () => void;
   onMenu: () => void;
-  mode: WorkspaceView;
-  sidebarOpen: boolean;
 }) {
-  const notify = useNotify();
-  const [activity, setActivity] = useState<PortfolioPost[] | null>(null);
-  const [rows, setRows] = useState<WorkspaceThread[] | null>(null),
-    [error, setError] = useState(""),
-    [answerError, setAnswerError] = useState(""),
-    [busy, setBusy] = useState<string | null>(null);
-  const [documents, setDocuments] = useState<WorkspaceDocument[] | null>(null);
-  const showDocuments = mode === "documents";
-  const showActivity = mode === "activity";
-  const alive = useRef(false),
-    generation = useRef(0);
-  const refresh = useCallback(async () => {
-    const version = ++generation.current;
-    try {
-      const result = await api<WorkspaceOverview>(
-        "/api/workspace" + (showDocuments ? "?documents=1" : ""),
-      );
-      const feed = showActivity
-        ? await api<{ posts: PortfolioPost[] }>(
-            "/api/project-dashboard/activity",
-          )
-        : undefined;
-      if (alive.current && version === generation.current) {
-        if (feed) setActivity(feed.posts);
-        setRows(result.threads);
-        setDocuments(result.documents);
-        setError("");
-      }
-    } catch (e) {
-      if (alive.current && version === generation.current)
-        setError(e instanceof Error ? e.message : "進捗を取得できませんでした");
-    }
-  }, [showActivity, showDocuments]);
+  const [threads, setThreads] = useState<WorkspaceThread[] | null>(null);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    alive.current = true;
-    setDocuments(null);
-    let timer: ReturnType<typeof setTimeout>,
-      disposed = false;
-    const poll = async () => {
-      if (!document.hidden) await refresh();
-      if (!disposed) timer = setTimeout(() => void poll(), 3500);
-    };
-    const visible = () => {
-      if (!document.hidden) void refresh();
-    };
-    void poll();
-    document.addEventListener("visibilitychange", visible);
-    return () => {
-      disposed = true;
-      alive.current = false;
-      generation.current++;
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", visible);
-    };
-  }, [refresh]);
-  async function decide(p: ProjectRow, option: number | string) {
-    if (!p.question || busy) return;
-    const entryId = p.question.entryId,
-      choice =
-        typeof option === "string"
-          ? { entryId, answer: option }
-          : { entryId, option },
-      key = `choice-${p.id}-${choice.entryId}`;
-    setBusy(p.id);
-    setAnswerError("");
-    try {
-      await api(`/api/conversations/${p.id}/choices`, "POST", {
-        requestId: await requestId(key, choice),
-        choice,
-      });
-      forget(key);
-      notify(`「${p.title}」に回答しました`);
-    } catch (e) {
-      setAnswerError(e instanceof Error ? e.message : "回答を送れませんでした");
-    } finally {
-      await refresh();
-      setBusy(null);
-    }
-  }
-  async function mark(session: string, id: number) {
-    if ((rows?.find((t) => t.id === session)?.readThrough ?? 0) >= id) return;
-    try {
-      const result = await api<{ readThrough: number }>(
-        `/api/conversations/${session}/read-through`,
-        "POST",
-        { postId: id },
-      );
-      if (alive.current) {
-        generation.current++;
-        setRows(
-          (current) =>
-            current?.map((t) =>
-              t.id === session
-                ? {
-                    ...t,
-                    readThrough: Math.max(t.readThrough, result.readThrough),
-                  }
-                : t,
-            ) ?? null,
+    const controller = new AbortController();
+    let loading = false;
+    async function refresh() {
+      if (document.hidden || loading) return;
+      loading = true;
+      try {
+        const result = await api<WorkspaceOverview>(
+          "/api/workspace",
+          "GET",
+          undefined,
+          controller.signal,
         );
+        if (!controller.signal.aborted) {
+          setThreads(result.threads);
+          setError("");
+        }
+      } catch (e) {
+        if (!controller.signal.aborted)
+          setError(
+            e instanceof Error ? e.message : "スレッドを取得できませんでした",
+          );
+      } finally {
+        loading = false;
       }
-    } catch (e) {
-      if (alive.current)
-        setAnswerError(
-          e instanceof Error ? e.message : "既読を保存できませんでした",
-        );
     }
-  }
+    void refresh();
+    const timer = setInterval(refresh, 3500);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [attempt]);
   return (
-    <main className="project-dashboard" aria-labelledby="projects-heading">
+    <main className="project-dashboard" aria-labelledby="threads-heading">
       <div className="project-body">
         <header className="projects-header">
           <button
@@ -150,12 +66,9 @@ export function ProjectDashboard({
           >
             <Icon name="menu" />
           </button>
-          <h1 id="projects-heading">{workspaceViews[mode].label}</h1>
+          <h1 id="threads-heading">スレッド</h1>
           <button
-            className={
-              (mode === "board" ? "forum-create" : "mobile-compose") +
-              " btn-solid theme-primary"
-            }
+            className="forum-create btn-solid theme-primary"
             onClick={onNew}
           >
             <Icon name="plus" /> スレッドを作成
@@ -166,43 +79,14 @@ export function ProjectDashboard({
             {error}{" "}
             <button
               className="btn-text theme-primary"
-              onClick={() => void refresh()}
+              onClick={() => setAttempt((value) => value + 1)}
             >
               再読み込み
             </button>
           </p>
         )}
-        {answerError && <p role="alert">{answerError}</p>}
-        {!rows && !error && <p role="status">進捗を読み込み中…</p>}
-        {rows && (
-          <>
-            {mode === "board" && <ForumIndex threads={rows} open={onOpen} />}
-            {mode === "inbox" && (
-              <Inbox
-                threads={rows}
-                open={onOpen}
-                busy={!!busy}
-                mark={mark}
-                answer={decide}
-              />
-            )}
-            {mode === "documents" && !documents && !error && (
-              <p role="status">成果物を読み込み中…</p>
-            )}
-            {mode === "documents" && documents && (
-              <Documents items={documents} open={onOpen} mark={mark} />
-            )}
-            {mode === "activity" && (
-              <section className="workspace-list" aria-label="最近の報告">
-                {activity ? (
-                  <RecentPosts posts={activity} onOpen={onOpen} />
-                ) : (
-                  !error && <p role="status">報告を読み込み中…</p>
-                )}
-              </section>
-            )}
-          </>
-        )}
+        {!threads && !error && <p role="status">スレッドを読み込み中…</p>}
+        {threads && <ThreadIndex threads={threads} open={onOpen} />}
       </div>
     </main>
   );

@@ -525,6 +525,9 @@ export async function createServer(
       ),
     );
   });
+  app.get("/api/conversations/:id/deliveries", async (request) =>
+    safe(await service.threadDeliveries(identifier.parse(request.params).id)),
+  );
   app.get("/api/project-dashboard", async () =>
     safe({ projects: await service.projects() }),
   );

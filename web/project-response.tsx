@@ -1,7 +1,7 @@
 import { fetchTimelinePost } from "./api.js";
 import { Icon } from "./icons.js";
 import type { TimelinePage } from "../src/project-timeline.js";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { PendingQuestion } from "../src/choices.js";
 import { ConversationId, MarkdownText } from "./messages.js";
 
@@ -66,16 +66,30 @@ export function ProjectAnswer({
   );
 }
 
+export function PostFile({ session, file }: { session: string; file: string }) {
+  return (
+    <a
+      className="post-file"
+      href={`/api/conversations/${session}/download?path=${encodeURIComponent(file)}`}
+    >
+      <Icon name="file" />
+      パッチを保存
+    </a>
+  );
+}
+
 export function ProjectDeliverable({
   session,
   text,
   detail,
   postId,
+  label = "本文を読む",
 }: {
   session: string;
   text?: string;
   detail?: string;
   postId: number;
+  label?: ReactNode;
 }) {
   const [open, setOpen] = useState(false),
     [loaded, setLoaded] = useState<TimelinePage["posts"][number]>(),
@@ -86,7 +100,10 @@ export function ProjectDeliverable({
     setError("");
     void fetchTimelinePost(session, postId, abort.signal)
       .then((post) => {
-        if (post.kind !== "delivery" || !post.deliverable)
+        if (
+          (!post.deliverable && !post.file) ||
+          (post.kind !== "delivery" && post.kind !== "artifact")
+        )
           throw new Error("納品本文を取得できませんでした");
         if (!abort.signal.aborted) setLoaded(post);
       })
@@ -107,7 +124,7 @@ export function ProjectDeliverable({
     >
       <summary>
         <Icon name="file" />
-        本文を読む
+        {label}
         <Icon name="chevron" />
       </summary>
       {open &&
@@ -118,11 +135,24 @@ export function ProjectDeliverable({
             body={body}
             evidence={evidence}
           />
+        ) : loaded ? (
+          <div className="py-2">
+            <p>{loaded.text}</p>
+            {evidence && (
+              <details className="post-details">
+                <summary>検証記録</summary>
+                <pre>{evidence}</pre>
+              </details>
+            )}
+          </div>
         ) : (
           <p role={error ? "alert" : "status"}>
             {error || "本文を読み込み中…"}
           </p>
         ))}
+      {open && loaded?.file && (
+        <PostFile session={session} file={loaded.file} />
+      )}
     </details>
   );
 }

@@ -50,7 +50,7 @@ button {
 }
 .app-shell {
   display: grid;
-  grid-template: auto minmax(0, 1fr) / 272px minmax(0, 1fr);
+  grid-template: minmax(0, 1fr) / 272px minmax(0, 1fr);
   height: 100dvh;
   overflow: clip;
 }
@@ -1987,29 +1987,6 @@ button {
 .projects-header .btn-solid svg {
   width: 16px;
 }
-.project-link {
-  background: transparent;
-  border: 0;
-  color: var(--bs-fg-2);
-  font: inherit;
-}
-.project-link:hover {
-  color: var(--bs-primary-fg);
-}
-
-.project-link {
-  text-decoration: none;
-  padding: 0;
-  font-weight: 620;
-  text-align: start;
-  color: var(--bs-fg-body);
-}
-
-.project-link:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
 .decision-context,
 .project-team-detail,
 .delivered-proof,
@@ -2276,21 +2253,9 @@ button {
 .project-answer .post-choices button {
   min-height: 36px;
 }
-.post-file svg,
-.post-project svg {
+.post-file svg {
   width: 14px;
   height: 14px;
-}
-.post-project {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  border: 0;
-  background: transparent;
-  color: var(--bs-primary-fg);
-  font-size: 0.78rem;
-  overflow-wrap: anywhere;
-  text-align: start;
 }
 .timeline-new {
   position: absolute;
@@ -2539,21 +2504,13 @@ button {
   margin: 0;
 }
 
-/* The workspace navigation and thread list share the desktop sidebar. */
-.workspace-nav {
-  grid-area: 1 / 1;
-  display: grid;
-  gap: 2px;
-  padding: 16px 12px 12px;
-  border-right: 1px solid var(--bs-border-muted);
-  background: var(--bs-bg-1);
-}
-.portal-tab {
+.sidebar-index {
   display: flex;
   align-items: center;
-  gap: 12px;
-  min-height: 38px;
-  padding: 6px 12px;
+  gap: var(--sidebar-row-gap);
+  min-height: 44px;
+  padding: 6px var(--sidebar-row-inset);
+  margin-bottom: 12px;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -2562,14 +2519,14 @@ button {
   text-align: start;
   text-decoration: none;
 }
-.portal-tab svg {
+.sidebar-index svg {
   width: 18px;
   height: 18px;
 }
-.portal-tab:hover {
+.sidebar-index:hover {
   background: var(--bs-bg-2);
 }
-.portal-tab[aria-current],
+.sidebar-index[aria-current],
 .sidebar-settings[aria-current] {
   background: color-mix(
     in srgb,
@@ -2578,13 +2535,6 @@ button {
   );
   color: var(--bs-primary-fg-emphasis);
   font-weight: 650;
-}
-.workspace-stack {
-  grid-area: 1 / 2 / 3 / 3;
-}
-.sidebar {
-  grid-area: 2 / 1;
-  padding-top: 0;
 }
 
 .projects-header {
@@ -2598,8 +2548,7 @@ button {
   border-radius: 8px;
 }
 
-.portal-link,
-.portal-more {
+.portal-link {
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -2611,16 +2560,12 @@ button {
   color: var(--bs-primary-fg);
   text-decoration: none;
 }
-.portal-link:hover,
-.portal-more:hover {
+.portal-link:hover {
   text-decoration: underline;
 }
 .portal-link svg {
   width: 14px;
   height: 14px;
-}
-.portal-more {
-  margin: 8px 16px;
 }
 
 .list-toolbar {
@@ -2692,58 +2637,19 @@ button {
   font: inherit;
   font-size: 0.84rem;
 }
-.portal-empty {
-  color: var(--bs-fg-2);
-  font-size: 0.87rem;
-}
-.portal-empty {
-  margin: 0;
-  padding: 20px var(--list-inset);
-}
-.recent-posts {
-  padding: 0 var(--list-inset) 16px;
-}
-.recent-posts .post-project {
-  font-size: 0.93rem;
-  text-decoration: none;
-  font-weight: 650;
-  color: var(--bs-fg-body);
-  margin-bottom: 5px;
-}
-.recent-posts .post-project:hover {
-  text-decoration: underline;
-}
 @media (min-width: 768px) {
   .app-shell.sidebar-collapsed {
     grid-template-columns: 64px minmax(0, 1fr);
   }
-  .sidebar-collapsed .portal-tab-label,
-  .projects-header :is(.mobile-only, .mobile-compose) {
+  .projects-header .mobile-only {
     display: none;
   }
-  .sidebar-collapsed .workspace-nav {
-    padding-inline: 9px;
-  }
-  .sidebar-collapsed .portal-tab {
+  .sidebar-collapsed .sidebar-index {
     justify-content: center;
     padding-inline: 0;
   }
 }
 @media (min-width: 768px) and (max-height: 600px) {
-  .app-shell:not(.sidebar-collapsed) .workspace-nav {
-    display: flex;
-    justify-content: space-between;
-  }
-  .workspace-nav {
-    padding-block: 6px;
-  }
-  .portal-tab {
-    min-height: 30px;
-    padding: 5px;
-  }
-  .portal-tab-label {
-    display: none;
-  }
   .sidebar-footer {
     gap: 0;
     margin-top: 4px;
@@ -2760,28 +2666,7 @@ button {
 }
 @media (max-width: 767px) {
   .app-shell {
-    grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
-  }
-  .workspace-stack {
-    grid-area: 1 / 1;
-  }
-  .workspace-nav {
-    grid-area: 2 / 1;
-    display: flex;
-    align-items: stretch;
-    padding: 4px 3px max(4px, env(safe-area-inset-bottom));
-    border: 0;
-    border-top: 1px solid var(--bs-border-muted);
-    background: var(--bs-bg-body);
-  }
-  .portal-tab {
-    flex: 1;
-    flex-direction: column;
-    justify-content: center;
-    gap: 2px;
-    padding: 4px 0;
-    font-size: 0.7rem;
-    min-height: 44px;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   }
   .project-body {
     padding-block: 16px 24px;

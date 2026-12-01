@@ -115,19 +115,14 @@ function ThreadIndexRow({
   );
 }
 
-export function ForumIndex({
+export function ThreadIndex({
   threads,
   open,
 }: {
   threads: WorkspaceThread[];
   open: (id: string) => void;
 }) {
-  const {
-    filter,
-    query,
-    page: requestedPage,
-    change,
-  } = useListLocation("board");
+  const { filter, query, page: requestedPage, change } = useListLocation();
   const view = {
     filter: Object.hasOwn(filters, filter)
       ? (filter as Filter)
@@ -198,7 +193,7 @@ export function ForumIndex({
       ref={index}
       tabIndex={-1}
       className="workspace-list forum-index"
-      aria-label="掲示板のスレッド"
+      aria-label="スレッドの検索と一覧"
     >
       {threads.length > 0 && (
         <ListToolbar
@@ -210,7 +205,7 @@ export function ForumIndex({
           }))}
           value={view.filter}
           onSelect={(filter) => change({ ...view, filter, page: 1 })}
-          search="掲示板を検索"
+          search="スレッド一覧を検索"
           placeholder="件名・報告・担当で検索"
           query={view.query}
           onSearch={(query) => change({ ...view, query, page: 1 })}

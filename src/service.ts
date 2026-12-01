@@ -2772,6 +2772,14 @@ ${this.config.instructions}${this.redact(catalog)}`;
       p = await this.team.read(c);
     return readPosts(this.harness, c.piId, p.lastPost?.id ?? 0, before, limit);
   }
+  async threadDeliveries(id: string) {
+    const c = await this.conversation(id);
+    const p = await this.team.read(c);
+    const index = await indexThread(this.harness, c.piId, p.lastPost?.id ?? 0);
+    return index.documents
+      .filter((post) => post.written || post.file)
+      .reverse();
+  }
   async recentProjectPosts() {
     const owners = (await this.list()).filter((c) => !c.archived);
     const projects = await Promise.all(

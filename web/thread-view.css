@@ -5,6 +5,28 @@
 .chat-thread {
   container: thread / inline-size;
 }
+.thread-deliveries .project-deliverable {
+  margin: 0;
+  border-bottom: 1px solid var(--bs-border-muted);
+}
+.thread-deliveries .project-deliverable > summary {
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  min-height: 42px;
+  background: transparent;
+}
+.thread-deliveries summary > small,
+.thread-deliveries summary > time {
+  color: var(--bs-fg-2);
+  font-size: 0.78rem;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.thread-deliveries summary > span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
 .topic-intro .topic-intro-inner {
   padding-block: 8px;
 }

@@ -1,17 +1,16 @@
 import "./style.css";
 import {
-  WorkspaceNav,
   navigate,
-  workspaceReturnUrl,
+  threadIndexReturnUrl,
   followLink,
-  workspaceUrl,
-  workspaceViews,
+  threadIndexUrl,
   threadUrl,
-  workspaceView,
-  type WorkspaceView,
 } from "./workspace-nav.js";
 import { ProjectTimeline } from "./project-timeline.js";
-import { ProjectDashboard, projectStatusLabels } from "./projects.js";
+import { ProjectAnswer } from "./project-response.js";
+import { ThreadDeliveries } from "./thread-deliveries.js";
+import { ThreadIndexPage } from "./projects.js";
+import { projectStatusLabels } from "./forum.js";
 import { ParallelWork } from "./parallel-work.js";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./tabs.js";
 import { useReadingPosition } from "./reading-position.js";
@@ -167,6 +166,7 @@ function Chat({
     onLoadEarlier: onEarlier,
   });
   const projectHistory = historyVisible;
+  const question = view?.question;
   const newTopic = draftId === null;
   const input = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -231,7 +231,7 @@ function Chat({
               key={view.project.id}
               project={view.project}
               latest={view.timeline}
-              question={view.question}
+              question={question}
               active={view.conversation.status === "running"}
               visible={timelineVisible}
               disabled={sending || waitingForModel}
@@ -284,30 +284,15 @@ function Chat({
                   )
                 }
               </ThreadPrimitive.Messages>
-              {view?.question && !timelineVisible && !historyVisible && (
-                <div
-                  className="conversation-notice d-grid gap-2"
-                  role="group"
-                  aria-labelledby="pending-question"
-                >
-                  <span id="pending-question" className="text-break">
-                    {view.question.question}
-                  </span>
-                  <div className="d-flex flex-wrap gap-2">
-                    {view.question.options.map((option, index) => (
-                      <button
-                        key={index}
-                        type="button"
-                        className="btn-outline theme-primary btn-sm text-break"
-                        disabled={sending || waitingForModel}
-                        onClick={() =>
-                          void onChoice(view.question!.entryId, index)
-                        }
-                      >
-                        {option}
-                      </button>
-                    ))}
-                  </div>
+              {question && !timelineVisible && !historyVisible && (
+                <div className="conversation-notice d-grid gap-2">
+                  <span className="text-break">{question.question}</span>
+                  <ProjectAnswer
+                    key={question.entryId}
+                    question={question}
+                    busy={sending || waitingForModel}
+                    onAnswer={(value) => void onChoice(question.entryId, value)}
+                  />
                 </div>
               )}
               {view?.command?.state === "running" && (
@@ -590,11 +575,8 @@ function App() {
     new URLSearchParams(location.search).has("settings"),
   );
   const query = new URLSearchParams(location.search);
-  const [dashboard, setDashboard] = useState(
-    () => query.has("view") || query.has("projects") || !location.search,
-  );
-  const [workspacePage, setWorkspacePage] = useState<WorkspaceView>(() =>
-    workspaceView(query),
+  const [showIndex, setShowIndex] = useState(
+    () => !query.has("thread") && !query.has("project") && !query.has("new"),
   );
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [collapsed, setCollapsed] = useState(() => {
@@ -658,7 +640,7 @@ function App() {
   );
   const openedThread = useRef<string | null>(null);
   const reading =
-    !dashboard &&
+    !showIndex &&
     !settingsOpen &&
     tab === "timeline" &&
     selected === view?.conversation.id
@@ -726,32 +708,23 @@ function App() {
       ).values(),
     ]);
   }, []);
-  function openWorkspace(
-    page: WorkspaceView,
-    url: string | false = workspaceUrl(page),
-  ) {
+  function openIndex(url: string | false = threadIndexUrl) {
     if (url && settingsOpen && !confirmSettingsExit(settingsDirty)) return;
     if (url) navigate(url);
-    setWorkspacePage(page);
-    setDashboard(true);
+    setShowIndex(true);
     setSettingsOpen(false);
     setSidebar(false);
   }
-  function select(
-    id: string | null,
-    updateUrl = true,
-    from: WorkspaceView = workspacePage,
-  ) {
-    setWorkspacePage(from);
-    setDashboard(false);
+  function select(id: string | null, updateUrl = true) {
+    setShowIndex(false);
     setSearchOpen(false);
     setSettingsOpen(false);
     setMemoryDraft(null);
-    if (updateUrl) navigate(threadUrl(id, from));
+    if (updateUrl) navigate(threadUrl(id));
     setSidebar(false);
     // Reselecting the visible conversation must preserve its subscription and draft.
     if (id !== null && selectedRef.current === id) {
-      if (dashboard) setTab("default");
+      if (showIndex) setTab("default");
       return;
     }
     attachmentDrafts.current.set(selectedRef.current ?? "new", attachments);
@@ -784,13 +757,13 @@ function App() {
         setSettingsOpen(true);
         setSidebar(false);
       } else if (
-        !location.search ||
-        query.has("view") ||
-        query.has("projects")
+        query.has("thread") ||
+        query.has("project") ||
+        query.has("new")
       ) {
-        openWorkspace(workspaceView(query), false);
+        select(threadFromUrl(query), false);
       } else {
-        select(threadFromUrl(query), false, workspaceView(query));
+        openIndex(false);
       }
     };
     window.addEventListener("popstate", restore);
@@ -1071,11 +1044,7 @@ function App() {
         setDraftAuto(false);
         saveDraft("new-subject", "");
         saveDraft(null, "");
-        history.replaceState(
-          null,
-          "",
-          location.pathname + threadUrl(id, workspacePage),
-        );
+        history.replaceState(null, "", location.pathname + threadUrl(id));
         attachmentDrafts.current.delete("new");
         // Keep the composer mounted so a rejected/lost response can restore its draft.
         selectedRef.current = id;
@@ -1336,7 +1305,7 @@ function App() {
         (event.ctrlKey || event.metaKey) &&
         event.shiftKey &&
         event.key.toLowerCase() === "f" &&
-        !dashboard &&
+        !showIndex &&
         !settingsOpen &&
         selected
       ) {
@@ -1347,7 +1316,7 @@ function App() {
     };
     window.addEventListener("keydown", shortcuts);
     return () => window.removeEventListener("keydown", shortcuts);
-  }, [selected, dashboard, settingsOpen, view?.project?.hasTeamPosts]);
+  }, [selected, showIndex, settingsOpen, view?.project?.hasTeamPosts]);
   if (!ready)
     return (
       <div className="connection-page">
@@ -1371,12 +1340,6 @@ function App() {
       id="app"
       className={`app-shell ${collapsed ? "sidebar-collapsed" : ""}`}
     >
-      <WorkspaceNav
-        current={settingsOpen ? undefined : workspacePage}
-        drawerOpen={sidebar}
-        insideThread={!dashboard}
-        onOpen={openWorkspace}
-      />
       {sidebar && (
         <button
           className="sidebar-backdrop"
@@ -1389,15 +1352,27 @@ function App() {
         id="sidebar"
         className={`sidebar ${sidebar ? "sidebar-open" : ""}`}
       >
+        <a
+          className="sidebar-index"
+          href={threadIndexUrl}
+          aria-label="スレッド"
+          aria-current={
+            !settingsOpen ? (showIndex ? "page" : "location") : undefined
+          }
+          title="スレッド"
+          onClick={(event) => followLink(event, () => openIndex())}
+        >
+          <Icon name="chat" />
+          <span className="sidebar-label-text">スレッド</span>
+        </a>
         <SessionList
           sessions={conversations.map((session) =>
             session.id === view?.conversation.id ? view.conversation : session,
           )}
-          selected={dashboard ? null : selected}
+          selected={showIndex ? null : selected}
           disabled={sending || deleting}
           onSelect={(id) => {
-            if (!settingsOpen || confirmSettingsExit(settingsDirty))
-              select(id, true, "board");
+            if (!settingsOpen || confirmSettingsExit(settingsDirty)) select(id);
           }}
           onOpenSource={async (source) => {
             if (!settingsOpen || confirmSettingsExit(settingsDirty))
@@ -1468,10 +1443,8 @@ function App() {
         </div>
       </aside>
       <div className="workspace-stack" inert={sidebar}>
-        {dashboard && !settingsOpen && (
-          <ProjectDashboard
-            key={workspacePage}
-            mode={workspacePage}
+        {showIndex && !settingsOpen && (
+          <ThreadIndexPage
             sidebarOpen={sidebar}
             onOpen={select}
             onNew={() => select(null)}
@@ -1497,8 +1470,8 @@ function App() {
         >
           <main
             className="workspace"
-            aria-hidden={settingsOpen || dashboard}
-            inert={settingsOpen || dashboard}
+            aria-hidden={settingsOpen || showIndex}
+            inert={settingsOpen || showIndex}
           >
             <header className="conversation-header">
               <button
@@ -1513,16 +1486,16 @@ function App() {
               <div className="thread-heading">
                 <a
                   className="thread-return"
-                  href={workspaceReturnUrl(workspacePage)}
+                  href={threadIndexReturnUrl()}
                   onClick={(event) =>
                     followLink(event, () =>
-                      openWorkspace(workspacePage, event.currentTarget.search),
+                      openIndex(event.currentTarget.search),
                     )
                   }
-                  aria-label={workspaceViews[workspacePage].label + "に戻る"}
+                  aria-label="スレッド一覧に戻る"
                 >
                   <Icon name="left" />
-                  {workspaceViews[workspacePage].label}
+                  スレッド一覧
                 </a>
                 <h1 id="title">
                   {view?.conversation.title ?? "新しいスレッド"}
@@ -1693,6 +1666,13 @@ function App() {
                 tabIndex={0}
               >
                 <div className="files-workspace">
+                  {tab === "files" && selected && view?.timeline && (
+                    <ThreadDeliveries
+                      key={selected}
+                      session={selected}
+                      timeline={view.timeline}
+                    />
+                  )}
                   <section id="files-section" aria-label="添付・生成ファイル">
                     <div className="files-section-heading">
                       <div className="d-flex align-items-center gap-2">

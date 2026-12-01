@@ -5,7 +5,11 @@ import {
   ProjectTeamStatus,
   projectRoles,
 } from "./project-team.js";
-import { ProjectAnswer, ProjectDeliverable } from "./project-response.js";
+import {
+  PostFile,
+  ProjectAnswer,
+  ProjectDeliverable,
+} from "./project-response.js";
 import {
   Fragment,
   useEffect,
@@ -14,18 +18,13 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type {
-  PortfolioPost,
-  ProjectPost,
-  TimelinePage,
-} from "../src/project-timeline.js";
+import type { ProjectPost, TimelinePage } from "../src/project-timeline.js";
 import type { PendingQuestion } from "../src/choices.js";
 import { api, type View } from "./api.js";
 import { PostByline } from "./thread-post.js";
-import { ThreadLink } from "./workspace-list.js";
 import { Icon } from "./icons.js";
 
-export const kindLabel = {
+const kindLabel = {
   reply: "返信",
   directive: "指示",
   assignment: "分担",
@@ -57,26 +56,13 @@ const date = new Intl.DateTimeFormat("ja-JP", {
   day: "numeric",
   weekday: "short",
 });
-export function PostFile({ session, file }: { session: string; file: string }) {
-  return (
-    <a
-      className="post-file"
-      href={`/api/conversations/${session}/download?path=${encodeURIComponent(file)}`}
-    >
-      <Icon name="file" />
-      パッチを保存
-    </a>
-  );
-}
 export function Post({
   post,
   session,
-  project,
   currentAction,
 }: {
   post: ProjectPost;
   session: string;
-  project?: ReactNode;
   currentAction?: ReactNode;
 }) {
   const name = post.name || actors[post.actor];
@@ -85,11 +71,11 @@ export function Post({
       author={name}
       model={post.model}
       kind={kindLabel[post.kind]}
-      number={project ? undefined : post.id}
+      number={post.id}
       at={post.at}
     />
   );
-  if ((post.kind === "start" || post.kind === "review") && !project) {
+  if (post.kind === "start" || post.kind === "review") {
     return (
       <article
         className={"timeline-post post-notice post-" + post.kind}
@@ -111,7 +97,6 @@ export function Post({
       data-post-id={post.id}
     >
       <div className="post-main">
-        {project}
         <header>{byline}</header>
         {currentAction ?? <p>{post.text}</p>}
         {post.deliverable && !currentAction && (
@@ -141,38 +126,6 @@ export function Post({
         {post.file && <PostFile session={session} file={post.file} />}
       </div>
     </article>
-  );
-}
-export function RecentPosts({
-  posts,
-  onOpen,
-}: {
-  posts: PortfolioPost[];
-  onOpen: (id: string) => void;
-}) {
-  if (!posts.length)
-    return <p className="project-empty">報告はまだありません</p>;
-  return (
-    <div className="recent-posts">
-      {posts.map(({ session, title, post }, i) => (
-        <Fragment key={session + "-" + post.id}>
-          {(!i ||
-            date.format(post.at) !== date.format(posts[i - 1]!.post.at)) && (
-            <div className="post-date">{date.format(post.at)}</div>
-          )}
-          <Post
-            post={post}
-            session={session}
-            project={
-              <ThreadLink className="post-project" id={session} onOpen={onOpen}>
-                {title}
-                <Icon name="right" />
-              </ThreadLink>
-            }
-          />
-        </Fragment>
-      ))}
-    </div>
   );
 }
 function combine(rows: ProjectPost[], added: ProjectPost[]) {

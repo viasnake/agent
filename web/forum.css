@@ -294,6 +294,16 @@
   }
 }
 
+@container (max-width: 550px) {
+  .forum-index .list-filters button,
+  .forum-index .list-search {
+    min-height: 40px;
+  }
+  .forum-index .list-search {
+    flex: 1 0 100%;
+  }
+}
+
 @container (max-width: 430px) {
   .forum-index .list-toolbar {
     display: grid;

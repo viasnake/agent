@@ -4,16 +4,18 @@ import { resolve } from "node:path";
 import { test } from "node:test";
 import { chromium } from "playwright";
 import { createServer } from "../../src/server.js";
-import { answer, fixture } from "../support.js";
+import { answer, call, fixture } from "../support.js";
 
-test("a forum draft opens at the top, keeps its contents across tabs and receives authored replies", async () => {
+test("a thread draft opens at the top, keeps its contents across tabs and receives authored replies", async () => {
   const title = "問い合わせ窓口の受付時間";
   const first = "問い合わせ窓口の受付時間を確認してください。";
   const followup = "祝日の受付時間も追記してください。";
+  const question = "案内文をどこに掲載しますか？";
   const f = await fixture([
     answer("受付時間は平日の9時から17時までです。"),
     answer("土日祝日は休業です。案内文に追記しました。"),
-    answer("案内を確認しました。"),
+    call("request_user_input", { question, options: ["サイト", "メール"] }),
+    answer("お知らせ欄に合わせて案内を確認しました。"),
   ]);
   const origin = "http://127.0.0.1:3897";
   f.config.server.origins = [origin];
@@ -27,7 +29,7 @@ test("a forum draft opens at the top, keeps its contents across tabs and receive
       reducedMotion: "reduce",
     });
     await mkdir("test-results", { recursive: true });
-    await page.goto(origin + "/?view=board");
+    await page.goto(origin + "/?view=threads");
     const compose = page
       .getByRole("main")
       .getByRole("button", { name: "スレッドを作成", exact: true });
@@ -97,21 +99,49 @@ test("a forum draft opens at the top, keeps its contents across tabs and receive
     );
     await page.setViewportSize({ width: 1320, height: 900 });
     await page.screenshot({ path: "test-results/forum-replies.png" });
-    await page.getByRole("link", { name: "掲示板に戻る", exact: true }).click();
+    await page
+      .getByRole("link", { name: "スレッド一覧に戻る", exact: true })
+      .click();
     assert.equal(
       (await f.service.list()).filter((row) => row.title === title).length,
       1,
     );
     await page.getByRole("link", { name: title, exact: true }).click();
     await latest.waitFor();
-    await page.getByRole("link", { name: "掲示板に戻る", exact: true }).click();
+    await page
+      .getByRole("link", { name: "スレッド一覧に戻る", exact: true })
+      .click();
     await compose.click();
     assert.equal(await subject.inputValue(), "");
     const autoTitle = "案内文の表記をもう一度確認してください。";
     await body.fill(autoTitle);
     await body.press("Control+Enter");
     await page.getByRole("heading", { name: autoTitle, exact: true }).waitFor();
-    await page.getByText("案内を確認しました。", { exact: true }).waitFor();
+    const choices = page.getByRole("group", { name: question, exact: true });
+    await choices.waitFor();
+    const id = new URL(page.url()).searchParams.get("thread")!;
+    const before = await f.service.view(id);
+    assert.equal(before.project?.hasTeamPosts, false);
+    assert.ok(before.question);
+    await page.getByRole("link", { name: "スレッド一覧に戻る" }).click();
+    await page.getByRole("button", { name: "回答待ち 1" }).click();
+    await page.getByRole("link", { name: autoTitle, exact: true }).click();
+    await choices.getByRole("button", { name: "自由回答" }).click();
+    const reply = "社内ポータルのお知らせ欄です";
+    await page.getByRole("textbox", { name: "質問への回答" }).fill(reply);
+    await page.getByRole("button", { name: "回答を送信" }).click();
+    await page
+      .getByText("お知らせ欄に合わせて案内を確認しました。", { exact: true })
+      .waitFor();
+    const after = await f.service.view(id);
+    assert.equal(after.project?.revision, before.project.revision);
+    assert.equal(after.question, undefined);
+    const decisions = after.timeline!.posts.filter(
+      (post) => post.kind === "decision",
+    );
+    assert.equal(decisions.length, 1);
+    assert.equal(decisions[0]!.questionId, before.question.entryId);
+    assert.equal(decisions[0]!.text, "回答：" + reply);
   } finally {
     await browser.close();
     await server.close();
