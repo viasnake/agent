@@ -16,5 +16,6 @@ export async function saveSettings(page: Page) {
   await page
     .getByRole("status")
     .filter({ hasText: "保存しました。" })
-    .waitFor();
+    .getByRole("button", { name: "通知を閉じる" })
+    .click();
 }
