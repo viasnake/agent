@@ -137,7 +137,6 @@ test("Web settings save cloud connections and display private image inputs acros
     }
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.reload();
-    await page.locator("#conversations button").first().click();
     await page.getByAltText("添付画像", { exact: true }).waitFor();
     await page.waitForFunction(
       () =>

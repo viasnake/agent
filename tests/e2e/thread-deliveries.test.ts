@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
@@ -67,21 +67,23 @@ test("the files tab retrieves an archived thread's earlier deliveries with their
   try {
     const page = await browser.newPage({
       viewport: { width: 390, height: 844 },
+      colorScheme: "light",
+      reducedMotion: "reduce",
     });
     await page.goto(origin + "/?thread=" + id);
     await page.getByRole("tab", { name: "ファイル", exact: true }).click();
     const history = page.getByRole("region", { name: "納品履歴" });
     const record = (text: string) =>
       history.locator(".project-deliverable").filter({ hasText: text });
-    const document = record("月次報告の初版");
-    await document.locator("summary").first().click();
+    const writtenRecord = record("月次報告の初版");
+    await writtenRecord.locator("summary").first().click();
     assert.equal(await history.locator(".project-deliverable").count(), 2);
-    await document.getByRole("heading", { name: "初版" }).waitFor();
-    await document.getByText("検証記録", { exact: true }).click();
-    await document.getByText("伝票を照合", { exact: true }).waitFor();
+    await writtenRecord.getByRole("heading", { name: "初版" }).waitFor();
+    await writtenRecord.getByText("検証記録", { exact: true }).click();
+    await writtenRecord.getByText("伝票を照合", { exact: true }).waitFor();
     const [download] = await Promise.all([
       page.waitForEvent("download"),
-      document.getByRole("link", { name: "Markdown を保存" }).click(),
+      writtenRecord.getByRole("link", { name: "Markdown を保存" }).click(),
     ]);
     assert.deepEqual(
       await readFile((await download.path())!),
@@ -97,6 +99,48 @@ test("the files tab retrieves an archived thread's earlier deliveries with their
     ]);
     assert.deepEqual(await readFile((await file.path())!), patch);
     assert.equal(await record("修正完了").count(), 0);
+    await change.locator("summary").first().click();
+    const files = page.getByRole("region", { name: "添付・生成ファイル" });
+    const generated = files.getByRole("link", { name: /\.patch/ });
+    await generated.getByText("生成", { exact: true }).waitFor();
+    await mkdir("test-results", { recursive: true });
+    await page.evaluate(() => document.fonts.ready);
+    for (const [width, height] of [
+      [1320, 900],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await generated.scrollIntoViewIfNeeded();
+      const bounds = await files.boundingBox();
+      assert.ok(
+        bounds && bounds.x >= 0 && bounds.x + bounds.width <= width + 1,
+      );
+      assert.ok(
+        await files.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+      );
+      assert.ok(
+        await generated
+          .locator("span")
+          .evaluate(
+            (el) =>
+              el.scrollWidth <= el.clientWidth + 1 &&
+              el.scrollHeight <= el.clientHeight + 1,
+          ),
+      );
+      for (const cell of await generated.locator("span, small").all()) {
+        const box = await cell.boundingBox();
+        assert.ok(
+          box &&
+            box.x >= bounds.x &&
+            box.x + box.width <= bounds.x + bounds.width + 1,
+        );
+        assert.ok(box.y >= 0 && box.y + box.height <= height + 1);
+      }
+      await page.screenshot({
+        path: `test-results/thread-files-${width === 390 ? "mobile" : "desktop"}.png`,
+        animations: "disabled",
+      });
+    }
   } finally {
     await browser.close();
     await server.close();

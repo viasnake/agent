@@ -8,6 +8,7 @@ import { chromium, type Locator } from "playwright";
 import sharp from "sharp";
 import { fixture, answer, call, until } from "../support.js";
 import { createServer } from "../../src/server.js";
+import { newThread, openIndex, openThread } from "./navigation.js";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import {
   fauxAssistantMessage,
@@ -370,10 +371,11 @@ printf 'CSV verified'`,
       await page.getByRole("tab", { name: "スレッド", exact: true }).click();
       await assertReadable(
         page.locator(
-          ".session-row.selected, #state, #connection, .user-bubble, .markdown:visible, .markdown pre:visible, .markdown th, .markdown td, .run-details > summary, .output-file, .output-file small, .output-label, .composer-shortcut, .workspace button:enabled",
+          "#state, #connection, .user-bubble, .markdown:visible, .markdown pre:visible, .markdown th, .markdown td, .run-details > summary, .output-file, .output-file small, .output-label, .composer-shortcut, .workspace button:enabled",
         ),
       );
       await assertReadable(page.locator("#message"), "::placeholder");
+      await openIndex(page);
       const create = page.getByRole("button", {
         name: "スレッドを作成",
         exact: true,
@@ -388,7 +390,7 @@ printf 'CSV verified'`,
         await page.mouse.up();
       }
       // A click creates an empty view; return to the preserved conversation.
-      await page.locator("#conversations button").first().click();
+      await openThread(page, id);
       await page.getByRole("tab", { name: "ファイル", exact: true }).click();
       await page.getByRole("link", { name: /clean.csv/ }).waitFor();
       await page.getByRole("tab", { name: "スレッド", exact: true }).click();
@@ -406,7 +408,7 @@ printf 'CSV verified'`,
     await page.emulateMedia({ colorScheme: "light" });
     await page.reload();
     await page.locator("#app").waitFor({ state: "visible" });
-    await page.locator("#conversations button").first().click();
+    await openThread(page, id);
     await page.getByRole("tab", { name: "ファイル", exact: true }).click();
     await page.getByRole("link", { name: /clean.csv/ }).waitFor();
     await page.getByRole("tab", { name: "スレッド", exact: true }).click();
@@ -536,14 +538,11 @@ printf 'CSV verified'`,
       composer && composer.y + composer.height <= 844,
       "The composer stays inside the mobile viewport",
     );
-    await page
-      .getByRole("button", { name: "スレッド一覧を開く", exact: true })
-      .click();
-    await page
-      .getByRole("navigation", { name: "スレッド一覧" })
-      .waitFor({ state: "visible" });
-    await page.locator("#conversations button").first().click();
-    assert.equal(await page.locator("#sidebar").isVisible(), false);
+    await openIndex(page);
+    const threadList = page.getByRole("table", { name: "スレッド一覧" });
+    await threadList.waitFor();
+    await openThread(page, id);
+    await threadList.waitFor({ state: "detached" });
     await page.getByRole("tab", { name: "ファイル", exact: true }).click();
     await context.clearCookies();
     const renewed = page.waitForResponse(
@@ -583,8 +582,8 @@ printf 'CSV verified'`,
       );
     }
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await page.locator("#new-conversation").click();
-    await page.locator("#conversations button").first().click();
+    await newThread(page);
+    await openThread(page, id);
     await page.locator(".message").first().waitFor();
     assert.equal(
       await page.getByText("保存済みの履歴 0", { exact: true }).count(),
@@ -627,7 +626,7 @@ test("conversation navigation preserves selection, ignores stale loads and conta
   const { randomUUID } = await import("node:crypto");
   const creationReceipt = randomUUID();
   const a = await f.service.create(creationReceipt, "会話 A");
-  await f.service.create(randomUUID(), "会話 B");
+  const b = await f.service.create(randomUUID(), "会話 B");
   await f.service.send(a.id, randomUUID(), "最初の入力");
   await until(
     async () => (await f.service.conversation(a.id)).status === "idle",
@@ -651,9 +650,9 @@ test("conversation navigation preserves selection, ignores stale loads and conta
   page.on("pageerror", (error) => errors.push(error.message));
   try {
     await page.goto(origin + "/?new");
-    const selectA = page.getByRole("button", { name: "会話 A", exact: true });
-    const selectB = page.getByRole("button", { name: "会話 B", exact: true });
-    await selectA.click();
+    const selectA = page.getByRole("link", { name: "会話 A", exact: true });
+    const selectB = page.getByRole("link", { name: "会話 B", exact: true });
+    await openThread(page, a.id);
     await page.getByText("最初の応答", { exact: true }).waitFor();
     let subscriptions = 0;
     page.on("request", (request) => {
@@ -684,8 +683,13 @@ test("conversation navigation preserves selection, ignores stale loads and conta
     assert.equal(await page.locator("#message").inputValue(), "未送信の入力");
     assert.equal(await page.locator(".attachment-chip").count(), 1);
     assert.equal(subscriptions, 0, "Tabs retain the existing SSE subscription");
+    await openThread(page, a.id);
+    assert.equal(
+      subscriptions,
+      0,
+      "Returning to the same thread through the index preserves its subscription",
+    );
     await page.getByRole("button", { name: "draft.txt を取り除く" }).click();
-    await selectA.click({ clickCount: 3 });
     assert.equal(await page.locator("#message").inputValue(), "未送信の入力");
     assert.equal(await page.locator(".history-loading").count(), 0);
     assert.equal(
@@ -701,6 +705,7 @@ test("conversation navigation preserves selection, ignores stale loads and conta
     await page.locator("#send").click();
     await page.locator("#state").filter({ hasText: "進行中" }).waitFor();
     await page.locator("#live").getByText("コマンドを実行中…").waitFor();
+    await openIndex(page);
     await page
       .getByRole("button", { name: "「会話 A」の操作", exact: true })
       .click();
@@ -711,10 +716,11 @@ test("conversation navigation preserves selection, ignores stale loads and conta
       true,
     );
     await page.keyboard.press("Escape");
+    await openThread(page, a.id);
     await filesTab.click();
     await page.getByRole("button", { name: "停止", exact: true }).waitFor();
     await chatTab.click();
-    await selectB.click();
+    await openThread(page, b.id);
     await page.locator("#title").filter({ hasText: "会話 B" }).waitFor();
     assert.equal(
       await page.getByText("最初の応答", { exact: true }).count(),
@@ -732,10 +738,10 @@ test("conversation navigation preserves selection, ignores stale loads and conta
       .getByText(bText, { exact: true })
       .waitFor();
     assert.equal((await f.service.conversation(a.id)).status, "running");
-    await selectA.click();
+    await openThread(page, a.id);
     await page.getByRole("button", { name: "停止", exact: true }).waitFor();
     await page.locator("#live").getByText("コマンドを実行中…").waitFor();
-    await selectA.click({ clickCount: 3 });
+    await openThread(page, a.id);
     await page.getByRole("button", { name: "停止", exact: true }).click();
     await page.locator("#transcript #detail").waitFor();
     assert.equal(await page.locator(".workspace > #detail").count(), 0);
@@ -745,7 +751,7 @@ test("conversation navigation preserves selection, ignores stale loads and conta
     }
 
     // A delayed HTTP load must not overwrite a newer SSE snapshot, even after A-B-A.
-    await selectB.click();
+    await openThread(page, b.id);
     let captured = false;
     let release!: () => void;
     const held = new Promise<void>((resolve) => {
@@ -757,7 +763,7 @@ test("conversation navigation preserves selection, ignores stale loads and conta
       await held;
       await route.fulfill({ response });
     });
-    await selectA.click();
+    await openThread(page, a.id);
     await until(async () => captured);
     await page.getByRole("button", { name: "再開", exact: true }).waitFor();
     faux.setResponses([answer("新しい応答")]);
@@ -772,7 +778,7 @@ test("conversation navigation preserves selection, ignores stale loads and conta
     assert.equal(await page.locator("#detail").count(), 0);
 
     // Failed initial loading offers an in-thread retry instead of an endless spinner.
-    await selectB.click();
+    await openThread(page, b.id);
     await page.route(`**/api/conversations/${a.id}/events`, (route) =>
       route.abort(),
     );
@@ -783,7 +789,7 @@ test("conversation navigation preserves selection, ignores stale loads and conta
         body: JSON.stringify({ error: "unavailable" }),
       }),
     );
-    await selectA.click();
+    await openThread(page, a.id);
     await page
       .getByRole("button", { name: "再読み込み", exact: true })
       .waitFor();
@@ -822,6 +828,7 @@ test("conversation navigation preserves selection, ignores stale loads and conta
     }
     await chatTab.click();
     await page.locator("#message").fill("削除をキャンセルしたら保持");
+    await openIndex(page);
     await page
       .getByRole("button", { name: "「会話 A」の操作", exact: true })
       .click();
@@ -835,6 +842,7 @@ test("conversation navigation preserves selection, ignores stale loads and conta
     await deletion
       .getByRole("button", { name: "キャンセル", exact: true })
       .click();
+    await openThread(page, a.id);
     assert.equal(
       await page.locator("#message").inputValue(),
       "削除をキャンセルしたら保持",
@@ -857,12 +865,17 @@ test("conversation navigation preserves selection, ignores stale loads and conta
         JSON.stringify({ id, digest }),
       );
     }, creationReceipt);
+    await openIndex(page);
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme });
       await page
         .getByRole("button", { name: "「会話 A」の操作", exact: true })
         .click();
-      await assertReadable(page.locator(".session-popover button"));
+      await assertReadable(
+        page
+          .getByRole("dialog", { name: "スレッドの操作" })
+          .getByRole("button"),
+      );
       await page.keyboard.press("Escape");
     }
     // Losing a successful deletion response must allow an explicit, idempotent retry.
@@ -881,25 +894,38 @@ test("conversation navigation preserves selection, ignores stale loads and conta
     await deletion.getByRole("alert").waitFor();
     assert.equal((await f.service.list()).length, 1);
     assert.equal(
-      await page.locator("#message").inputValue(),
+      await page.evaluate(
+        (id) => localStorage.getItem("agent-draft-" + id),
+        a.id,
+      ),
       "削除をキャンセルしたら保持",
+    );
+    // A poll can observe the committed deletion before the user retries.
+    await page.waitForResponse(
+      (response) => new URL(response.url()).pathname === "/api/workspace",
     );
     await page.unrouteAll({ behavior: "wait" });
     await deletion.getByRole("button", { name: "削除", exact: true }).click();
-    await page
-      .locator("#title")
-      .filter({ hasText: "新しいスレッド" })
-      .waitFor();
+    await deletion.waitFor({ state: "detached" });
     await selectA.waitFor({ state: "detached" });
+    await selectB.waitFor();
+    await page
+      .getByRole("searchbox", { name: "スレッド一覧を検索" })
+      .and(page.locator(":focus"))
+      .waitFor();
     assert.equal((await f.service.list()).length, 1);
-    assert.equal(await page.locator("#message").inputValue(), "");
     assert.equal(
-      await page.evaluate(() => document.activeElement?.id),
-      "message",
+      await page.evaluate(
+        (id) => localStorage.getItem("agent-draft-" + id),
+        a.id,
+      ),
+      null,
     );
     await page.reload();
     await selectB.waitFor();
     assert.equal(await selectA.count(), 0);
+    await newThread(page);
+    assert.equal(await page.locator("#message").inputValue(), "");
     faux.setResponses([answer("新しいスレッドで応答")]);
     await page.locator("#message").fill("会話 A");
     await page.locator("#send").click();
@@ -916,7 +942,7 @@ test("conversation navigation preserves selection, ignores stale loads and conta
   }
 });
 
-test("sidebar scrolling stays within the session list at short desktop and mobile heights", async () => {
+test("a long thread index scrolls under the global navigation on short desktop and mobile screens", async () => {
   const f = await fixture();
   for (let index = 0; index < 32; index++)
     await f.service.create(crypto.randomUUID(), `スクロール確認 ${index}`);
@@ -936,55 +962,44 @@ test("sidebar scrolling stays within the session list at short desktop and mobil
   });
   const page = await browser.newPage({ reducedMotion: "reduce" });
   try {
-    await page.goto(origin + "/?new");
-    await page.locator(".conversation-item").first().waitFor();
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 400 });
-      if (width < 768)
-        await page
-          .getByRole("button", { name: "スレッド一覧を開く", exact: true })
-          .click();
-      const fixed = page.locator(".session-list-controls, .sidebar-footer");
-      const bounds = () =>
-        fixed.evaluateAll((nodes) =>
-          nodes.map((node) => {
-            const { x, y, width, height } = node.getBoundingClientRect();
-            return { x, y, width, height };
-          }),
-        );
-      const before = await bounds();
+      await page.goto(origin);
+      const index = page.getByRole("main", { name: "スレッド", exact: true });
+      const table = index.getByRole("table", { name: "スレッド一覧" });
+      await table.waitFor();
+      const nav = page.getByRole("navigation", {
+        name: "メインナビゲーション",
+      });
+      const before = await nav.boundingBox();
+      assert.ok(before && before.height > 0);
       assert.equal(
-        await page.evaluate(() => document.documentElement.clientWidth),
-        width,
-        "Only scrollable panels reserve scrollbar space",
-      );
-      const list = page.locator("#conversations");
-      assert.equal(
-        await list.evaluate((node) => node.scrollHeight > node.clientHeight),
+        await index.evaluate((node) => node.scrollHeight > node.clientHeight),
         true,
       );
-      await list.hover();
+      await table.getByRole("link").first().hover();
       await page.mouse.wheel(0, 5000);
-      await page.waitForFunction(
-        () => document.getElementById("conversations")!.scrollTop > 0,
-      );
-      await page.mouse.wheel(0, 5000);
-      assert.deepEqual(await bounds(), before);
+      const next = index.getByRole("button", { name: "次へ", exact: true });
+      await until(async () => {
+        const box = await next.boundingBox();
+        return !!box && box.y >= 0 && box.y + box.height <= 400;
+      });
+      assert.deepEqual(await nav.boundingBox(), before);
       assert.equal(await page.evaluate(() => scrollY), 0);
       assert.equal(
-        await list.evaluate((node) => node.scrollWidth <= node.clientWidth),
+        await index.evaluate((node) => node.scrollWidth <= node.clientWidth),
         true,
       );
-      await page.locator(".session-list-controls").hover();
-      await page.mouse.wheel(0, 5000);
-      assert.deepEqual(await bounds(), before);
-      assert.equal(
-        await page.locator("#sidebar").evaluate((node) => node.scrollTop),
-        0,
-      );
       await page.screenshot({
-        path: `test-results/sidebar-scroll-${width}.png`,
+        path: `test-results/thread-index-scroll-${width}.png`,
       });
+      await next.click();
+      await index.getByText("32 件中 26–32 件").waitFor();
+      assert.equal(await table.getByRole("link").count(), 7);
+      await table.getByRole("link").last().click();
+      await page.getByRole("heading", { name: /スクロール確認/ }).waitFor();
+      await openIndex(page);
+      await table.waitFor();
     }
   } finally {
     await browser.close();

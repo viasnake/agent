@@ -46,6 +46,7 @@ test("inbox reads and historical deliveries survive new directives, archive and 
       actor: "member",
       name: "校閲",
     });
+    assert.equal(data.threads[0]!.pinned, false);
     const first = data.threads[0]!.notice!.id;
     await write([
       { kind: "directive", actor: "user", text: "修正を追加" },
@@ -75,11 +76,12 @@ test("inbox reads and historical deliveries survive new directives, archive and 
       data.threads[0]!.notice!.id,
     );
     await assert.rejects(service.readThrough(id, 10000), { statusCode: 400 });
-    await service.updateConversation(id, { archived: true });
+    await service.updateConversation(id, { archived: true, pinned: true });
     await service.close();
     service = (await fixture([], { root: f.root })).service;
     const reopened = await service.workspaceOverview("1");
     assert.equal(reopened.threads[0]!.lastPoster?.actor, "user");
+    assert.equal(reopened.threads[0]!.pinned, true);
     assert.equal(reopened.documents.length, 3);
     assert.ok(reopened.documents.every((d) => d.archived));
     assert.equal(

@@ -3,17 +3,20 @@ import type { WorkspaceOverview, WorkspaceThread } from "../src/workspace.js";
 import { api } from "./api.js";
 import { ThreadIndex } from "./forum.js";
 import { Icon } from "./icons.js";
+import type { MemorySource } from "./memory.js";
+import type { ThreadActionProps } from "./sessions.js";
 
 export function ThreadIndexPage({
-  sidebarOpen,
+  disabled,
+  onUpdate,
+  onDelete,
+  onOpenSource,
   onOpen,
   onNew,
-  onMenu,
-}: {
-  sidebarOpen: boolean;
+}: ThreadActionProps & {
+  onOpenSource: (source: MemorySource) => Promise<void>;
   onOpen: (id: string) => void;
   onNew: () => void;
-  onMenu: () => void;
 }) {
   const [threads, setThreads] = useState<WorkspaceThread[] | null>(null);
   const [error, setError] = useState("");
@@ -57,18 +60,10 @@ export function ThreadIndexPage({
     <main className="project-dashboard" aria-labelledby="threads-heading">
       <div className="project-body">
         <header className="projects-header">
-          <button
-            className="mobile-only btn-text theme-secondary btn-sm"
-            onClick={onMenu}
-            aria-label="スレッド一覧を開く"
-            aria-expanded={sidebarOpen}
-            aria-controls="sidebar"
-          >
-            <Icon name="menu" />
-          </button>
           <h1 id="threads-heading">スレッド</h1>
           <button
             className="forum-create btn-solid theme-primary"
+            disabled={disabled}
             onClick={onNew}
           >
             <Icon name="plus" /> スレッドを作成
@@ -86,7 +81,32 @@ export function ThreadIndexPage({
           </p>
         )}
         {!threads && !error && <p role="status">スレッドを読み込み中…</p>}
-        {threads && <ThreadIndex threads={threads} open={onOpen} />}
+        {threads && (
+          <ThreadIndex
+            threads={threads}
+            searchRevision={attempt}
+            open={onOpen}
+            disabled={disabled}
+            onOpenSource={onOpenSource}
+            onUpdate={async (id, change) => {
+              await onUpdate(id, change);
+              setThreads(
+                (rows) =>
+                  rows?.map((row) =>
+                    row.id === id ? { ...row, ...change } : row,
+                  ) ?? null,
+              );
+              setAttempt((value) => value + 1);
+            }}
+            onDelete={async (id) => {
+              await onDelete(id);
+              setThreads(
+                (rows) => rows?.filter((row) => row.id !== id) ?? null,
+              );
+              setAttempt((value) => value + 1);
+            }}
+          />
+        )}
       </div>
     </main>
   );

@@ -1,3 +1,4 @@
+import { openThread } from "./navigation.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { rm, writeFile } from "node:fs/promises";
@@ -59,8 +60,6 @@ test("changes tab shows Git patches separately from downloadable files", async (
       if (path.includes("/git/")) reviewRequests++;
       if (path.endsWith("/git/patch")) patchRequests++;
     });
-    const selectSession = (id: string) =>
-      page.locator(`[data-session-id="${id}"] .conversation-item`).click();
     const files = () =>
       page.getByRole("tab", { name: "ファイル", exact: true }).click();
     const changes = () =>
@@ -69,7 +68,7 @@ test("changes tab shows Git patches separately from downloadable files", async (
     const file = page.getByRole("button", { name: "変更: app.txt" });
     const patch = page.locator(".git-review-patch");
     await page.goto(origin + "/?new");
-    await selectSession(a.id);
+    await openThread(page, a.id);
     await files();
     await downloads.getByRole("link", { name: /review.txt/ }).waitFor();
     assert.equal(reviewRequests, 0);
@@ -215,7 +214,7 @@ test("changes tab shows Git patches separately from downloadable files", async (
     await patch.getByText("+follow-up line", { exact: true }).waitFor();
     assert.equal(requestedBases.at(-1), previousHead);
     await page.setViewportSize({ width: 1280, height: 800 });
-    await selectSession(b.id);
+    await openThread(page, b.id);
     await changes();
     await page.getByText("スレッド内に Git クローンはありません").waitFor();
     assert.equal(await patch.count(), 0);

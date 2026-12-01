@@ -31,8 +31,12 @@
   text-align: end;
 }
 
-.forum-table thead th:last-child {
+.forum-table thead th:nth-child(4) {
   width: 9.5rem;
+}
+
+.forum-table thead th:last-child {
+  width: calc(32px + var(--forum-inset));
 }
 
 .forum-section th {
@@ -166,6 +170,24 @@
   margin-inline-end: 4px;
 }
 
+.forum-row .forum-actions {
+  padding-inline: 0 var(--forum-inset);
+  text-align: end;
+}
+
+.forum-more {
+  position: relative;
+  z-index: 1;
+  width: 32px;
+  height: 32px;
+}
+
+.forum-actions .forum-more svg {
+  width: 20px;
+  height: 20px;
+  stroke-width: 3;
+}
+
 .forum-count,
 .forum-latest {
   color: var(--bs-fg-2);
@@ -183,6 +205,19 @@
 
 .forum-mobile-unit {
   display: none;
+}
+
+.session-popover > p[role="alert"] {
+  max-width: min(20rem, 80vw);
+  margin: 4px 10px 8px;
+  overflow-wrap: anywhere;
+}
+
+.forum-search-empty {
+  margin: 0;
+  padding: 12px var(--forum-inset);
+  color: var(--bs-fg-2);
+  font-size: 0.85rem;
 }
 
 .forum-empty {
@@ -234,7 +269,7 @@
   .forum-row {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-areas: "subject subject subject" "status count latest";
+    grid-template-areas: "subject subject actions" "status count latest";
     align-items: center;
     gap: 8px;
     padding: 14px var(--forum-inset);
@@ -254,6 +289,18 @@
   .forum-subject {
     grid-area: subject;
     min-width: 0;
+  }
+
+  .forum-row .forum-actions {
+    grid-area: actions;
+    justify-self: end;
+    align-self: start;
+    padding: 0;
+  }
+
+  .forum-more {
+    width: 40px;
+    height: 40px;
   }
 
   .forum-icon {

@@ -1,6 +1,5 @@
 const paths = {
   usage: "M4 3v18h17M8 17v-4M13 17V9M18 17V5",
-  sidebar: "M3 4h18v16H3zM9 4v16",
   memory:
     "M4 3h6a3 3 0 0 1 3 3v15a3 3 0 0 0-3-3H4zM13 6a3 3 0 0 1 3-3h5v15h-5a3 3 0 0 0-3 3",
   calendar: "M4 5h16v16H4zM4 10h16M8 3v4M16 3v4M8 14h2M14 14h2M8 18h2",
@@ -25,7 +24,6 @@ const paths = {
   check: "m5 12 4 4L19 6",
   agent: "M12 3v3M8 3h8M5 8h14v12H5zM8 12h.01M16 12h.01M9 16h6M2 12v4M22 12v4",
   plus: "M12 5v14M5 12h14",
-  menu: "M4 6h16M4 12h16M4 18h16",
   close: "m6 6 12 12M6 18 18 6",
   send: "M12 19V5m-6 6 6-6 6 6",
   attach: "m8 12 7-7a3 3 0 0 1 4 4L9 19a5 5 0 0 1-7-7L12 2m-4 10 7-7",

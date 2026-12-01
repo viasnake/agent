@@ -376,7 +376,7 @@ export function UsageStatistics() {
     <>
       <button
         type="button"
-        className="sidebar-statistics btn-text theme-secondary btn-sm"
+        className="app-nav-item"
         aria-label="全スレッドの統計"
         title="全スレッドの統計"
         aria-haspopup="dialog"
@@ -386,7 +386,7 @@ export function UsageStatistics() {
         }}
       >
         <Icon name="usage" />
-        <span className="sidebar-label-text">使用量の統計</span>
+        使用量の統計
       </button>
       {createPortal(
         <dialog

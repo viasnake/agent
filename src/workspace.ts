@@ -18,6 +18,7 @@ export type WorkspaceDocument = FiledPost & {
 };
 type Poster = Pick<ProjectPost, "actor" | "name">;
 export type WorkspaceThread = ProjectRow & {
+  pinned: boolean;
   lastPoster?: Poster;
   notice?: WorkspaceNotice;
 };

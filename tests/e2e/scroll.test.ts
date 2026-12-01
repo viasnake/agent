@@ -1,4 +1,4 @@
-import { returnToSession } from "./navigation.js";
+import { openIndex, openThread, returnToSession } from "./navigation.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -19,7 +19,7 @@ async function assertShell(page: Page) {
       document.documentElement,
       document.body,
       ...document.querySelectorAll(
-        "#root, #app, .workspace, #timeline-panel, .chat-thread, #sidebar",
+        "#root, #app, .workspace, #timeline-panel, .chat-thread",
       ),
     ].map((node) => ({
       name: node.id || node.className || node.tagName,
@@ -39,12 +39,18 @@ async function assertShell(page: Page) {
       `${position.name} must not scroll horizontally`,
     );
   }
+  const nav = page.getByRole("navigation", { name: "メインナビゲーション" });
+  const navigation = await nav.boundingBox();
+  const heading = await page.locator(".conversation-header").boundingBox();
+  assert.ok(navigation && heading);
   assert.equal(
-    await page
-      .locator(".conversation-header")
-      .evaluate((node) => node.getBoundingClientRect().top),
+    navigation.y,
     0,
-    "The thread header stays at the top of the viewport",
+    "Global navigation stays at the top of the viewport",
+  );
+  assert.ok(
+    Math.abs(heading.y - (navigation.y + navigation.height)) <= 1,
+    "The thread header stays directly below global navigation",
   );
 }
 async function position(page: Page) {
@@ -116,13 +122,7 @@ test("search, tabs, resizing and history loading retain the reading position wit
       const errors: string[] = [];
       page.on("pageerror", (error) => errors.push(error.message));
       await page.goto(origin + "/?new");
-      if (width < 768)
-        await page
-          .getByRole("button", { name: "スレッド一覧を開く", exact: true })
-          .click();
-      await page
-        .getByRole("button", { name: "表示位置の確認", exact: true })
-        .click();
+      await openThread(page, session.id);
       await page.locator(".message").first().waitFor();
       await settle(page);
       assert.ok(
@@ -179,21 +179,15 @@ test("search, tabs, resizing and history loading retain the reading position wit
         "Tabs retain the reading position",
       );
       assert.ok(Math.abs((await position(page)).offset - reading.offset) < 2);
-      const toggle =
-        width < 768 ? "スレッド一覧を開く" : "スレッド一覧を閉じる";
-      await page.getByRole("button", { name: toggle, exact: true }).click();
-      await settle(page);
-      if (width < 768) await page.locator("#sidebar .sidebar-close").click();
-      else
-        await page
-          .getByRole("button", { name: "スレッド一覧を開く", exact: true })
-          .click();
+      await openIndex(page);
+      await page.getByRole("table", { name: "スレッド一覧" }).waitFor();
+      await openThread(page, session.id);
       await settle(page);
       await assertShell(page);
       assert.equal(
         (await position(page)).id,
         reading.id,
-        "Sidebar round trip retains the reading position",
+        "Returning to the thread from the index retains the reading position",
       );
       assert.ok(Math.abs((await position(page)).offset - reading.offset) < 2);
       await page.setViewportSize({ width, height: 680 });
@@ -214,10 +208,6 @@ test("search, tabs, resizing and history loading retain the reading position wit
         reading.id,
         "Composer resizing retains the reading position",
       );
-      if (width < 768)
-        await page
-          .getByRole("button", { name: "スレッド一覧を開く", exact: true })
-          .click();
       await page.getByRole("button", { name: "設定", exact: true }).click();
       await page.getByRole("button", { name: "記憶", exact: true }).click();
       await returnToSession(page);
@@ -274,13 +264,7 @@ test("search, tabs, resizing and history loading retain the reading position wit
       await assertShell(page);
       assert.equal(await search.count(), 0);
       await page.reload();
-      if (width < 768)
-        await page
-          .getByRole("button", { name: "スレッド一覧を開く", exact: true })
-          .click();
-      await page
-        .getByRole("button", { name: "表示位置の確認", exact: true })
-        .click();
+      await openThread(page, session.id);
       await page.locator(".message").first().waitFor();
       await page.locator("#transcript").evaluate((node) => {
         node.scrollTop = 80;

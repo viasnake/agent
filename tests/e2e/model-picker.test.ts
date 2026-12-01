@@ -1,3 +1,4 @@
+import { newThread, openThread } from "./navigation.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
@@ -35,7 +36,7 @@ test("model search focuses immediately and recent choices follow the user across
     limits: { modelRequests: 5, runSeconds: 60, commandSeconds: 10 },
   };
   await f.service.saveSettings(settings);
-  await f.service.create(
+  const existing = await f.service.create(
     randomUUID(),
     "保存済みスレッド",
     primary,
@@ -111,9 +112,7 @@ test("model search focuses immediately and recent choices follow the user across
     assert.equal(await page.locator(".model-option").count(), 4);
     await page.keyboard.press("Escape");
 
-    await page
-      .getByRole("button", { name: "保存済みスレッド", exact: true })
-      .click();
+    await openThread(page, existing.id);
     await picker.filter({ hasText: "gpt-4.1-mini" }).waitFor();
     await choose("最近選択したモデル", "gpt-4.1-mini Secondary");
     await page.reload();
@@ -128,9 +127,7 @@ test("model search focuses immediately and recent choices follow the user across
       "true",
     );
     await page.keyboard.press("Escape");
-    await page
-      .getByRole("button", { name: "スレッドを作成", exact: true })
-      .click();
+    await newThread(page);
     f.faux.setResponses([answer("選択したモデルで完了")]);
     await page.locator("#message").fill("新しいスレッドを作成");
     await page.locator("#send").click();

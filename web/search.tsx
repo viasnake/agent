@@ -234,7 +234,7 @@ export function SessionSearchResults({
       aria-label="会話本文の検索結果"
       aria-busy={loading}
     >
-      <h2 className="sidebar-label">会話本文</h2>
+      <h2 className="session-search-heading">全スレッドの本文</h2>
       {results.matches.map((match) => (
         <button
           key={`${match.sessionId}-${match.entryId}`}
@@ -256,12 +256,12 @@ export function SessionSearchResults({
         </button>
       ))}
       {loading && (
-        <p role="status" className="session-list-empty">
+        <p role="status" className="session-search-status">
           検索中…
         </p>
       )}
       {!loading && !error && !results.matches.length && (
-        <p className="session-list-empty">一致する本文はありません</p>
+        <p className="session-search-status">一致する本文はありません</p>
       )}
       {error && (
         <div role="alert" className="session-search-error">

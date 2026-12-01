@@ -56,7 +56,8 @@ cleanup or storage failure must fail closed, never report successful deletion. K
 legacy state.sqlite and work/jobs/ untouched. This is application-file deletion, not
 secure erasure of storage media or user-managed backups.
 
-Session rows own search, rename, pin, archive and delete controls. Message actions
+Keep thread discovery and management in the thread index. Each row offers rename,
+pin, archive, export and delete controls. Message actions
 use labeled SVG buttons with tooltips and visible feedback. Keep native dialog and
 popover keyboard behavior, restore focus and respect reduced motion. Draft text is
 browser-local; retain unsent File objects only in memory, never imply they survive reload.
@@ -91,7 +92,7 @@ redact text and never initialize work, fetch catalogs or dispatch inference. Dat
 history reads use message timestamps and an explicit IANA timezone; inherited fork entries
 are not counted twice. Summaries of prior days belong in the normal conversation,
 using bounded search and source reads, not a separate daily-report UI. Keep memory
-management in Settings and title/body searches inside the sidebar. In-conversation
+management in Settings and title/body searches in the thread index. In-conversation
 search stays inline; opening search must preserve the composer and subscription. No background extraction, scheduler or separate model passes.
 Memory tool use stays inside the admitted conversation's dispatch and time budgets.
 

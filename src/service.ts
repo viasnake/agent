@@ -2731,6 +2731,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
       const index = await indexThread(harness, c.piId, p.lastPost?.id ?? 0);
       result.threads.push({
         ...projectRow(c, p),
+        pinned: !!c.pinned,
         notice: index.notice,
         lastPoster: index.lastPoster,
       });

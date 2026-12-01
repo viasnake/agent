@@ -1,4 +1,9 @@
-import { returnToSession } from "./navigation.js";
+import {
+  newThread,
+  openIndex,
+  openThread,
+  returnToSession,
+} from "./navigation.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -10,18 +15,7 @@ import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { createServer } from "../../src/server.js";
 import { fixture, answer, call, until } from "../support.js";
 
-test("session actions, drafts, history search and explicit edit/regenerate/fork work through the real browser", async () => {
-  const f = await fixture([
-    answer(
-      "保存済みの応答\n\n```javascript\nconst greeting = '<script>unsafe()</script>';\n```\n",
-    ),
-  ]);
-  const a = await f.service.create(randomUUID(), "スレッド A");
-  const b = await f.service.create(randomUUID(), "スレッド B");
-  await f.service.send(a.id, randomUUID(), "最初の検索ワード");
-  await until(
-    async () => (await f.service.conversation(a.id)).status === "idle",
-  );
+async function startBrowser(f: Awaited<ReturnType<typeof fixture>>) {
   const probe = portProbe();
   await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
   const address = probe.address();
@@ -44,16 +38,43 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
   });
   const page = await context.newPage();
   const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  async function close() {
+    await context.close();
+    await browser.close();
+    await server.close();
+    await f.service.close();
+  }
+  return { page, origin, errors, close };
+}
+
+test("session actions, drafts, history search and explicit edit/regenerate/fork work through the real browser", async () => {
+  const f = await fixture([
+    answer(
+      "保存済みの応答\n\n```javascript\nconst greeting = '<script>unsafe()</script>';\n```\n",
+    ),
+  ]);
+  const a = await f.service.create(randomUUID(), "スレッド A");
+  const b = await f.service.create(randomUUID(), "スレッド B");
+  await f.service.send(a.id, randomUUID(), "最初の検索ワード");
+  await until(
+    async () => (await f.service.conversation(a.id)).status === "idle",
+  );
+  const { page, origin, errors, close } = await startBrowser(f);
   let subscriptions = 0;
   page.on("request", (request) => {
     if (request.url().endsWith("/events")) subscriptions++;
   });
-  page.on("pageerror", (error) => errors.push(error.message));
-  const row = (id: string) => page.locator(`[data-session-id="${id}"]`);
-  const more = (id: string) => row(id).locator(".session-more").click();
+  const row = (id: string) => page.locator(`tr[data-session-id="${id}"]`);
+  const actionButton = (id: string) =>
+    row(id).getByRole("button", { name: /の操作$/ });
+  const more = (id: string) => actionButton(id).click();
+  const navigation = page.getByRole("navigation", {
+    name: "メインナビゲーション",
+  });
   try {
-    await page.goto(origin + "/?new");
-    await row(a.id).locator(".conversation-item").click();
+    await page.goto(origin);
+    await openThread(page, a.id);
     await page.getByText("保存済みの応答", { exact: true }).waitFor();
     assert.equal(
       await page.locator(".conversation-header .session-menu").count(),
@@ -152,11 +173,6 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
     await page.evaluate(() => new Promise(requestAnimationFrame));
     assert.equal(await selection.count(), 0);
     await page.evaluate(() => window.getSelection()?.removeAllRanges());
-    await more(a.id);
-    const saved = page.waitForEvent("download");
-    await page.getByRole("link", { name: "会話を保存", exact: true }).click();
-    assert.match((await saved).suggestedFilename(), /\.md$/);
-
     await page.locator("#message").fill("A の下書き");
     await page.locator("#attachments").setInputFiles({
       name: "draft.txt",
@@ -216,7 +232,9 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
       ["1", "1"],
     );
 
-    const statistics = page.getByRole("button", { name: "全スレッドの統計" });
+    const statistics = navigation.getByRole("button", {
+      name: "全スレッドの統計",
+    });
     const usageRequest = page.waitForRequest(
       (request) => new URL(request.url()).pathname === "/api/statistics/usage",
     );
@@ -334,7 +352,7 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
     assert.equal(await page.locator("#message").inputValue(), "A の下書き");
     assert.equal(await page.locator(".attachment-chip").count(), 1);
     assert.equal(subscriptions, subscribed);
-    await row(b.id).locator(".conversation-item").click();
+    await openThread(page, b.id);
     await page.getByRole("tab", { name: "使用量", exact: true }).click();
     assert.equal(
       await page.locator(".usage-summary dd").first().textContent(),
@@ -346,54 +364,31 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
     );
     await page.getByRole("tab", { name: "スレッド", exact: true }).click();
     await page.locator("#message").fill("B の下書き");
-    await row(a.id).locator(".conversation-item").click();
+    await openThread(page, a.id);
     assert.equal(await page.locator("#message").inputValue(), "A の下書き");
     assert.equal(await page.locator(".attachment-chip").count(), 1);
     await page.reload();
-    await row(a.id).locator(".conversation-item").click();
     await page.getByText("保存済みの応答", { exact: true }).waitFor();
     assert.equal(await page.locator("#message").inputValue(), "A の下書き");
-    const sidebarFooter = page.locator(".sidebar-footer");
-    const collapse = sidebarFooter.getByRole("button", {
-      name: "スレッド一覧を閉じる",
-      exact: true,
-    });
-    const settingsButton = sidebarFooter.getByRole("button", {
+    const settingsButton = navigation.getByRole("button", {
       name: "設定",
       exact: true,
     });
-    const settingsBox = (await settingsButton.boundingBox())!;
-    const collapseBox = (await collapse.boundingBox())!;
-    assert.ok(collapseBox.x > settingsBox.x);
-    assert.ok(Math.abs(collapseBox.y - settingsBox.y) < 1);
-    await collapse.focus();
+    await settingsButton.focus();
     await page.keyboard.press("Enter");
-    const rail = (await page.locator("#sidebar").boundingBox())!;
-    assert.equal(rail.width, 64);
-    assert.equal(await page.locator("#conversations").isVisible(), false);
-    assert.equal(await page.locator("#new-conversation").isVisible(), true);
-    assert.equal(await settingsButton.isVisible(), true);
-    assert.equal(
-      await page
-        .locator(".sidebar-toggle")
-        .evaluate((node) => node === document.activeElement),
-      true,
-    );
-    await mkdir("test-results", { recursive: true });
-    await page.screenshot({ path: "test-results/sidebar-rail.png" });
-    await settingsButton.click();
     await page.getByRole("heading", { name: "設定", exact: true }).waitFor();
-    await page
-      .getByRole("button", { name: "スレッド一覧を開く", exact: true })
-      .click();
-    assert.equal((await page.locator("#sidebar").boundingBox())!.width, 272);
     await returnToSession(page);
     assert.equal(await page.locator("#message").inputValue(), "A の下書き");
 
-    const filter = page.getByRole("searchbox", { name: "スレッドを検索" });
+    await openIndex(page);
+    await more(a.id);
+    const saved = page.waitForEvent("download");
+    await page.getByRole("link", { name: "会話を保存", exact: true }).click();
+    assert.match((await saved).suggestedFilename(), /\.md$/);
+
+    const filter = page.getByRole("searchbox", { name: "スレッド一覧を検索" });
     await filter.fill("スレッド B");
     assert.equal(await row(a.id).count(), 0);
-    assert.equal(await page.locator("#message").inputValue(), "A の下書き");
     await more(b.id);
     await page.getByRole("button", { name: "名前を変更", exact: true }).click();
     const rename = page.getByRole("dialog", {
@@ -405,27 +400,20 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
     await rename.waitFor({ state: "hidden" });
     await filter.fill("");
     await row(b.id)
-      .getByRole("button", { name: "作業メモ", exact: true })
+      .getByRole("link", { name: "作業メモ", exact: true })
       .waitFor();
-    assert.equal(await page.locator("#title").textContent(), "スレッド A");
     await more(b.id);
     await page.getByRole("button", { name: "ピン留め", exact: true }).click();
-    await page
-      .getByRole("heading", { name: "ピン留め", exact: true })
-      .waitFor();
+    await row(b.id).and(page.locator('[data-pinned="true"]')).waitFor();
     await more(b.id);
     await page.getByRole("button", { name: "アーカイブ", exact: true }).click();
     await row(b.id).waitFor({ state: "detached" });
-    await page
-      .getByRole("button", { name: "アーカイブを表示", exact: true })
-      .click();
+    await page.getByRole("button", { name: /^アーカイブ / }).click();
     await more(b.id);
     await page
       .getByRole("button", { name: "アーカイブから戻す", exact: true })
       .click();
-    await page
-      .getByRole("button", { name: "通常のスレッドを表示", exact: true })
-      .click();
+    await page.getByRole("button", { name: /^すべて / }).click();
     await more(b.id);
     await page
       .getByRole("button", { name: "スレッドを削除", exact: true })
@@ -435,6 +423,7 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
       .getByRole("button", { name: "削除", exact: true })
       .click();
     await row(b.id).waitFor({ state: "detached" });
+    await openThread(page, a.id);
     assert.equal(await page.locator("#message").inputValue(), "A の下書き");
     assert.equal(await page.locator("#title").textContent(), "スレッド A");
 
@@ -457,7 +446,6 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
         ctx,
       );
     await page.reload();
-    await row(a.id).locator(".conversation-item").click();
     await page.locator(".message").first().waitFor();
     assert.equal(
       await page.getByText("最初の検索ワード", { exact: true }).count(),
@@ -646,94 +634,134 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
     assert.equal(fork.requests, 0);
     assert.equal(fork.workspaceCreated, false);
     await page.getByRole("button", { name: "前の分岐", exact: true }).click();
-    await page.waitForFunction(
-      (id) =>
-        document
-          .querySelector(".session-row.selected")
-          ?.getAttribute("data-session-id") === id,
-      regenerated[0]!.id,
+    await page.waitForURL(
+      (url) => url.searchParams.get("thread") === regenerated[0]!.id,
     );
     assert.equal(
       (await f.service.conversation(fork.id)).workspaceCreated,
       false,
     );
-    // Returning to a new-session draft retains its files; an accepted send clears
-    // that draft so the next new session cannot inherit old attachments.
-    await page.locator("#new-conversation").click();
+    assert.deepEqual(errors, []);
+  } finally {
+    await close();
+  }
+});
+
+test("new thread drafts keep unsent attachments and clear accepted ones", async () => {
+  const f = await fixture([answer("新規の添付を受信")]);
+  const existing = await f.service.create(randomUUID(), "既存のスレッド");
+  const { page, origin, errors, close } = await startBrowser(f);
+  try {
+    await page.goto(origin);
+    await newThread(page);
     await page.locator("#message").fill("新規スレッドの添付");
     await page.locator("#attachments").setInputFiles({
       name: "new.txt",
       mimeType: "text/plain",
       buffer: Buffer.from("new draft"),
     });
-    await row(a.id).locator(".conversation-item").click();
-    await page.locator("#new-conversation").click();
+    await openThread(page, existing.id);
+    await newThread(page);
     assert.equal(
       await page.locator("#message").inputValue(),
       "新規スレッドの添付",
     );
     assert.equal(await page.locator(".attachment-chip").count(), 1);
-    f.faux.setResponses([answer("新規の添付を受信")]);
     await page.locator("#send").click();
     await page.getByText("新規の添付を受信", { exact: true }).waitFor();
-    await page.locator("#new-conversation").click();
+    await newThread(page);
     assert.equal(await page.locator(".attachment-chip").count(), 0);
     assert.equal(await page.locator("#message").inputValue(), "");
-    async function assertSidebarAlignment() {
-      const positions = await page
-        .locator(
-          ".conversation-item, .sidebar-statistics, .sidebar-terminal, .sidebar-settings",
-        )
-        .evaluateAll((rows) =>
-          rows.map((row) => ({
-            icon: row.querySelector("svg")!.getBoundingClientRect().left,
-            label: row.querySelector("span")!.getBoundingClientRect().left,
-          })),
-        );
-      assert.ok(positions.length > 4);
-      assert.ok(
-        positions.every(
-          ({ icon, label }) =>
-            Math.abs(icon - positions[0]!.icon) < 1 &&
-            Math.abs(label - positions[0]!.label) < 1,
-        ),
-        JSON.stringify(positions),
-      );
-    }
-    await assertSidebarAlignment();
-    await page.locator(".sidebar-toggle").click();
-    assert.equal(
-      await page.locator(".sidebar-statistics .sidebar-label-text").isVisible(),
-      false,
+    assert.deepEqual(errors, []);
+  } finally {
+    await close();
+  }
+});
+
+test("thread index search and row actions work on desktop and mobile", async () => {
+  const f = await fixture([
+    answer("修正版の納品期限は6月20日です。確認用のPDFを先にお送りします。"),
+    answer("初校の納品期限は6月13日です。色校正には2営業日を見込んでいます。"),
+    answer("確認用のPDFをデザイン担当に送ります。"),
+    answer("仕上がりはA4サイズ、両面カラーです。"),
+  ]);
+  const design = await f.service.create(randomUUID(), "校正のスケジュール");
+  const print = await f.service.create(randomUUID(), "印刷所への入稿");
+  for (const [id, request] of [
+    [design.id, "修正版の提出日を確認してください。"],
+    [print.id, "初校の予定を教えてください。"],
+    [design.id, "確認用のPDFを共有してください。"],
+    [print.id, "印刷するサイズと色数を確認してください。"],
+  ] as const) {
+    await f.service.send(id, randomUUID(), request);
+    await until(
+      async () => (await f.service.conversation(id)).status === "idle",
     );
-    const centered = await page
-      .locator(".sidebar-statistics")
-      .evaluate((row) => {
-        const bounds = row.getBoundingClientRect();
-        const icon = row.querySelector("svg")!.getBoundingClientRect();
-        return (
-          Math.abs(
-            bounds.left + bounds.width / 2 - icon.left - icon.width / 2,
-          ) < 1
-        );
-      });
-    assert.ok(centered);
-    await page.locator(".sidebar-toggle").click();
+  }
+  const { page, origin, errors, close } = await startBrowser(f);
+  const actionButton = page.getByRole("button", {
+    name: "「校正のスケジュール」の操作",
+    exact: true,
+  });
+  const statistics = page.getByRole("button", {
+    name: "全スレッドの統計",
+    exact: true,
+  });
+  const dialog = page.getByRole("dialog", {
+    name: "全スレッドの統計",
+    exact: true,
+  });
+  try {
+    await page.goto(origin);
+    await actionButton.waitFor();
     await mkdir("test-results", { recursive: true });
+    const query = page.getByRole("searchbox", { name: "スレッド一覧を検索" });
+    await query.fill("納品期限");
+    const results = page.getByRole("region", { name: "会話本文の検索結果" });
+    await results
+      .getByRole("button", { name: /修正版の納品期限は6月20日/ })
+      .waitFor();
+    const match = results.getByRole("button", {
+      name: /初校の納品期限は6月13日/,
+    });
+    await match.waitFor();
+    assert.equal(await page.locator("tr[data-session-id]").count(), 0);
+    for (const [device, size] of [
+      ["desktop", { width: 1360, height: 960 }],
+      ["mobile", { width: 390, height: 844 }],
+    ] as const) {
+      await page.setViewportSize(size);
+      await page.screenshot({
+        path: `test-results/thread-body-search-${device}.png`,
+      });
+    }
+    await match.click();
+    await page.waitForURL((url) => url.searchParams.get("thread") === print.id);
+    await page
+      .getByText(
+        "初校の納品期限は6月13日です。色校正には2営業日を見込んでいます。",
+        { exact: true },
+      )
+      .waitFor();
+    await openIndex(page);
+    await query.fill("");
+    await page.setViewportSize({ width: 1360, height: 960 });
+    const actions = page.getByRole("dialog", {
+      name: "スレッドの操作",
+      exact: true,
+    });
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme });
       await page.screenshot({
-        path: `test-results/refined-ui-${colorScheme}.png`,
+        path: `test-results/thread-index-${colorScheme}.png`,
         fullPage: true,
       });
       await page.setViewportSize({ width: 390, height: 844 });
-      await page
-        .getByRole("button", { name: "スレッド一覧を開く", exact: true })
-        .click();
-      await more(a.id);
-      await assertSidebarAlignment();
-      const menuItems = await page
-        .locator(".session-popover > :is(button, a)")
+      await actionButton.focus();
+      await page.keyboard.press("Enter");
+      await actions.waitFor();
+      const menuItems = await actions
+        .locator(":scope > :is(button, a)")
         .evaluateAll((rows) =>
           rows.map((row) => {
             const text = [...row.childNodes].find(
@@ -756,7 +784,7 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
         ),
         JSON.stringify(menuItems),
       );
-      const menu = await page.locator(".session-popover").boundingBox();
+      const menu = await actions.boundingBox();
       assert.ok(
         menu &&
           menu.x >= 0 &&
@@ -765,16 +793,20 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
           menu.y + menu.height <= 844,
       );
       await page.screenshot({
-        path: `test-results/refined-sidebar-mobile-${colorScheme}.png`,
+        path: `test-results/thread-actions-mobile-${colorScheme}.png`,
         fullPage: true,
       });
       await page.keyboard.press("Escape");
+      await actions.waitFor({ state: "hidden" });
+      assert.equal(
+        await actionButton.evaluate((node) => node === document.activeElement),
+        true,
+      );
       await statistics.click();
       await dialog.getByRole("table", { name: "日別の使用量" }).waitFor();
       const bounds = await dialog.boundingBox();
       assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= 390);
       await dialog.getByRole("button", { name: "統計を閉じる" }).click();
-      await page.locator(".sidebar-close").click();
       assert.ok(
         await page.evaluate(
           () => document.documentElement.scrollWidth <= innerWidth,
@@ -784,9 +816,6 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
     }
     assert.deepEqual(errors, []);
   } finally {
-    await context.close();
-    await browser.close();
-    await server.close();
-    await f.service.close();
+    await close();
   }
 });

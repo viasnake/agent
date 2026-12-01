@@ -102,6 +102,7 @@ export function ListToolbar<T extends string>({
         <Icon name="search" />
         <input
           type="search"
+          maxLength={200}
           aria-label={search}
           placeholder={placeholder}
           value={query}

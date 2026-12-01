@@ -6,7 +6,6 @@ import {
   SettingsDisclosure,
   SettingsEmpty,
 } from "./settings-layout.js";
-import { Icon } from "./icons.js";
 import { CredentialSettings } from "./credentials.js";
 import { Skills } from "./skills.js";
 import { GitSettings } from "./git-settings.js";
@@ -110,14 +109,10 @@ function editable(s: PublicSettings): SettingsInput {
   };
 }
 export function Settings({
-  onOpenSidebar,
-  sidebarOpen,
   memoryDraft,
   onSelectSource,
   onDirtyChange,
 }: {
-  onOpenSidebar: () => void;
-  sidebarOpen: boolean;
   memoryDraft?: MemoryDraft | null;
   onSelectSource: (source: MemorySource) => Promise<void>;
   onDirtyChange: (dirty: boolean) => void;
@@ -339,15 +334,6 @@ export function Settings({
   return (
     <section className="settings-page" aria-label="設定">
       <header className="conversation-header">
-        <button
-          className="mobile-only btn-text theme-secondary btn-sm"
-          aria-label="スレッド一覧を開く"
-          aria-controls="sidebar"
-          aria-expanded={sidebarOpen}
-          onClick={onOpenSidebar}
-        >
-          <Icon name="menu" />
-        </button>
         <h1>設定</h1>
       </header>
       <div className="settings-layout">

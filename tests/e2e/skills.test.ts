@@ -1,3 +1,4 @@
+import { openThread } from "./navigation.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -48,9 +49,7 @@ test("Skills settings import folders, edit and delete with validation in light, 
   page.on("pageerror", (e) => errors.push(e.message));
   try {
     await page.goto(origin + "/?new");
-    await page
-      .locator(`[data-session-id="${session.id}"] .conversation-item`)
-      .click();
+    await openThread(page, session.id);
     await page
       .locator("#message")
       .fill("CI の確認とリリース後の動作確認をスキルにまとめてください。");

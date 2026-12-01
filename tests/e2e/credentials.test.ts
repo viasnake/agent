@@ -177,11 +177,9 @@ test("browser displays credentials and shares them with every session in light a
       /configured/,
     );
     await page.reload();
-    // Select the saved session after a full browser reload.
     await page
-      .getByRole("button", { name: /確認してください/ })
-      .first()
-      .click();
+      .getByRole("heading", { name: "確認してください", exact: true })
+      .waitFor();
     assert.equal(
       await page
         .getByRole("button", { name: "スレッドのクレデンシャル" })

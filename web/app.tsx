@@ -16,7 +16,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "./tabs.js";
 import { useReadingPosition } from "./reading-position.js";
 import { NotificationProvider, useNotify } from "./notifications.js";
 import { ModelPicker } from "./model-picker.js";
-import { SessionList } from "./sessions.js";
 import { SessionUsage, UsageStatistics } from "./usage.js";
 import { GitReview } from "./git-review.js";
 import { MessageActions, MessageActionDialog } from "./message-actions.js";
@@ -579,18 +578,10 @@ function App() {
     () => !query.has("thread") && !query.has("project") && !query.has("new"),
   );
   const [settingsDirty, setSettingsDirty] = useState(false);
-  const [collapsed, setCollapsed] = useState(() => {
-    try {
-      return localStorage.getItem("agent-sidebar-collapsed") === "true";
-    } catch {
-      return false;
-    }
-  });
   const [searchOpen, setSearchOpen] = useState(false);
   const [memoryDraft, setMemoryDraft] = useState<MemoryDraft | null>(null);
-  const memoryTarget = useRef<{ sessionId: string; entryId?: number } | null>(
-    null,
-  );
+  const sourceTarget = useRef<MemorySource | null>(null);
+  const sourceRequest = useRef(0);
   const [ready, setReady] = useState(false);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [selected, setSelected] = useState<string | null>(() => {
@@ -624,8 +615,6 @@ function App() {
   const [acting, setActing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [threadKey, setThreadKey] = useState(0);
-  const [sidebar, setSidebar] = useState(false);
-  const sidebarTrigger = useRef<HTMLElement | null>(null);
   const [connection, setConnection] = useState("接続中");
   const [error, setError] = useState("");
   const notice = useCallback(
@@ -711,22 +700,25 @@ function App() {
   function openIndex(url: string | false = threadIndexUrl) {
     if (url && settingsOpen && !confirmSettingsExit(settingsDirty)) return;
     if (url) navigate(url);
+    sourceTarget.current = null;
     setShowIndex(true);
     setSettingsOpen(false);
-    setSidebar(false);
   }
   function select(id: string | null, updateUrl = true) {
+    sourceTarget.current = null;
     setShowIndex(false);
     setSearchOpen(false);
     setSettingsOpen(false);
     setMemoryDraft(null);
     if (updateUrl) navigate(threadUrl(id));
-    setSidebar(false);
     // Reselecting the visible conversation must preserve its subscription and draft.
     if (id !== null && selectedRef.current === id) {
       if (showIndex) setTab("default");
       return;
     }
+    resetSelection(id);
+  }
+  function resetSelection(id: string | null) {
     attachmentDrafts.current.set(selectedRef.current ?? "new", attachments);
     selectionVersion.current++;
     setReload((value) => value + 1);
@@ -755,7 +747,6 @@ function App() {
       const query = new URLSearchParams(location.search);
       if (query.has("settings")) {
         setSettingsOpen(true);
-        setSidebar(false);
       } else if (
         query.has("thread") ||
         query.has("project") ||
@@ -851,10 +842,6 @@ function App() {
     }
   }
   useEffect(() => {
-    if (!ready) return;
-    void list().catch(notice);
-  }, [ready, list, notice]);
-  useEffect(() => {
     if (!ready || !selected) return;
     let active = true;
     let snapshotReceived = false;
@@ -933,48 +920,6 @@ function App() {
     void list().catch(notice);
     void refreshFiles(selected).catch(notice);
   }, [ready, selected, currentStatus, list, refreshFiles, notice]);
-  function openSidebar() {
-    sidebarTrigger.current =
-      document.activeElement instanceof HTMLElement
-        ? document.activeElement
-        : null;
-    setSidebar(true);
-  }
-  function dismissSidebar() {
-    setSidebar(false);
-    requestAnimationFrame(() =>
-      sidebarTrigger.current?.focus({ preventScroll: true }),
-    );
-  }
-  function toggleSidebarWidth() {
-    setCollapsed(!collapsed);
-    try {
-      localStorage.setItem("agent-sidebar-collapsed", String(!collapsed));
-    } catch {
-      // Keep the in-memory preference when browser storage is unavailable.
-    }
-  }
-  useEffect(() => {
-    if (!sidebar) return;
-    document.getElementById("new-conversation")?.focus({ preventScroll: true });
-    const close = (event: KeyboardEvent) => {
-      if (
-        event.key === "Escape" &&
-        !document.querySelector(":popover-open, dialog[open]")
-      )
-        dismissSidebar();
-    };
-    const desktop = matchMedia("(min-width: 768px)");
-    const resize = () => {
-      if (desktop.matches) setSidebar(false);
-    };
-    desktop.addEventListener("change", resize);
-    window.addEventListener("keydown", close);
-    return () => {
-      desktop.removeEventListener("change", resize);
-      window.removeEventListener("keydown", close);
-    };
-  }, [sidebar]);
   const [choiceFocus, setChoiceFocus] = useState<string | null>(null);
   useEffect(() => {
     if (sending || !choiceFocus) return;
@@ -1125,22 +1070,20 @@ function App() {
       setActing(false);
     }
   }
-  async function deleteSession(session: Conversation) {
-    if (sending || acting || deleting) return;
-    const id = session.id;
-    if (
-      settingsOpen &&
-      selectedRef.current === id &&
-      !confirmSettingsExit(settingsDirty)
-    )
-      return;
+  async function deleteSession(id: string) {
+    if (sending || acting || deleting)
+      throw new Error("処理の完了後にもう一度お試しください");
     setDeleting(true);
     try {
       await api(`/api/conversations/${id}`, "DELETE", {});
       // A failed first send can leave its creation request saved for retry.
       if (selectedRef.current === id) forget("create");
       saveDraft(id, "");
-      if (selectedRef.current === id) select(null);
+      if (selectedRef.current === id) {
+        resetSelection(null);
+        if (threadFromUrl(new URLSearchParams(location.search)) === id)
+          openIndex(threadIndexReturnUrl());
+      }
       attachmentDrafts.current.delete(id);
       setConversations((items) => items.filter((item) => item.id !== id));
       await list().catch(notice);
@@ -1149,29 +1092,33 @@ function App() {
       setDeleting(false);
     }
   }
-  async function renameSession(session: Conversation, title: string) {
-    await updateSession(session, { title });
-    notify("名前を変更しました");
-  }
   async function updateSession(
-    session: Conversation,
+    id: string,
     change: { title?: string; pinned?: boolean; archived?: boolean },
   ) {
-    const updated = await api<Conversation>(
-      `/api/conversations/${session.id}`,
-      "PATCH",
-      change,
-    );
-    setConversations((sessions) =>
-      sessions.map((item) =>
-        item.id === updated.id ? { ...item, ...change } : item,
-      ),
-    );
-    setView((view) =>
-      view?.conversation.id === updated.id
-        ? { ...view, conversation: { ...view.conversation, ...change } }
-        : view,
-    );
+    if (sending || acting || deleting)
+      throw new Error("処理の完了後にもう一度お試しください");
+    setActing(true);
+    try {
+      const updated = await api<Conversation>(
+        `/api/conversations/${id}`,
+        "PATCH",
+        change,
+      );
+      setConversations((sessions) =>
+        sessions.map((item) =>
+          item.id === updated.id ? { ...item, ...change } : item,
+        ),
+      );
+      setView((view) =>
+        view?.conversation.id === updated.id
+          ? { ...view, conversation: { ...view.conversation, ...change } }
+          : view,
+      );
+      if (change.title !== undefined) notify("名前を変更しました");
+    } finally {
+      setActing(false);
+    }
   }
   async function branchMessage(
     entryId: number,
@@ -1274,29 +1221,35 @@ function App() {
     });
   }
   useEffect(() => {
-    const target = memoryTarget.current;
-    if (settingsOpen || !target || view?.conversation.id !== target.sessionId)
+    const target = sourceTarget.current;
+    if (
+      !target ||
+      settingsOpen ||
+      showIndex ||
+      view?.conversation.id !== target.sessionId
+    )
       return;
-    memoryTarget.current = null;
+    sourceTarget.current = null;
     if (target.entryId) void jumpTo(target.entryId).catch(notice);
-  }, [view?.conversation.id, settingsOpen]);
+  }, [view?.conversation.id, settingsOpen, showIndex]);
   function openSettings(url = "?settings", draft: MemoryDraft | null = null) {
     if (!settingsOpen) navigate(url);
+    sourceTarget.current = null;
     setMemoryDraft(draft);
     setSettingsOpen(true);
-    setSidebar(false);
   }
   async function openSource(source: MemorySource) {
-    if (selectedRef.current === source.sessionId && !settingsOpen) {
-      select(source.sessionId);
-      setTab(view?.project?.hasTeamPosts ? "chat" : "timeline");
-      if (source.entryId) await jumpTo(source.entryId);
-      return;
-    }
-    await api<View>(`/api/conversations/${source.sessionId}`);
-    memoryTarget.current = source;
+    const request = ++sourceRequest.current;
+    const origin = location.href;
+    const current = view?.conversation.id === source.sessionId ? view : null;
+    const destination =
+      current ?? (await api<View>(`/api/conversations/${source.sessionId}`));
+    if (request !== sourceRequest.current || location.href !== origin) return;
     select(source.sessionId);
-    setTab("default");
+    setTab(destination.project?.hasTeamPosts ? "chat" : "timeline");
+    if (!source.entryId) return;
+    if (current) await jumpTo(source.entryId);
+    else sourceTarget.current = source;
   }
   useEffect(() => {
     const shortcuts = (event: KeyboardEvent) => {
@@ -1336,125 +1289,59 @@ function App() {
       </div>
     );
   return (
-    <div
-      id="app"
-      className={`app-shell ${collapsed ? "sidebar-collapsed" : ""}`}
-    >
-      {sidebar && (
-        <button
-          className="sidebar-backdrop"
-          aria-label="スレッド一覧を閉じる"
-          tabIndex={-1}
-          onClick={dismissSidebar}
-        />
-      )}
-      <aside
-        id="sidebar"
-        className={`sidebar ${sidebar ? "sidebar-open" : ""}`}
-      >
+    <div id="app" className="app-shell">
+      <nav className="app-navigation" aria-label="メインナビゲーション">
         <a
-          className="sidebar-index"
           href={threadIndexUrl}
-          aria-label="スレッド"
+          className="app-nav-item app-nav-home"
           aria-current={
             !settingsOpen ? (showIndex ? "page" : "location") : undefined
           }
-          title="スレッド"
           onClick={(event) => followLink(event, () => openIndex())}
         >
           <Icon name="chat" />
-          <span className="sidebar-label-text">スレッド</span>
+          スレッド
         </a>
-        <SessionList
-          sessions={conversations.map((session) =>
-            session.id === view?.conversation.id ? view.conversation : session,
-          )}
-          selected={showIndex ? null : selected}
-          disabled={sending || deleting}
-          onSelect={(id) => {
-            if (!settingsOpen || confirmSettingsExit(settingsDirty)) select(id);
-          }}
-          onOpenSource={async (source) => {
-            if (!settingsOpen || confirmSettingsExit(settingsDirty))
-              await openSource(source);
-          }}
-          onRename={renameSession}
-          onDelete={deleteSession}
-          onUpdate={(session, change) =>
-            updateSession(session, change).catch(notice)
-          }
-        />
-        <div className="sidebar-footer">
-          <UsageStatistics />
-          <a
-            className="sidebar-terminal btn-text theme-secondary btn-sm"
-            href="/terminal"
-            target="_blank"
-            rel="noopener"
-            aria-label="ターミナル"
-            title="ターミナル"
-          >
-            <Icon name="terminal" />
-            <span className="sidebar-label-text">ターミナル</span>
-          </a>
-          <button
-            className="sidebar-settings btn-text theme-secondary btn-sm"
-            aria-label="設定"
-            title="設定"
-            aria-current={settingsOpen ? "page" : undefined}
-            onClick={() => openSettings()}
-          >
-            <Icon name="settings" />
-            <span className="sidebar-label-text">設定</span>
-          </button>
-          <button
-            className="sidebar-toggle btn-text theme-secondary btn-sm icon-button"
-            aria-label={
-              collapsed ? "スレッド一覧を開く" : "スレッド一覧を閉じる"
-            }
-            title={collapsed ? "サイドバーを展開" : "サイドバーを折りたたむ"}
-            aria-expanded={!collapsed}
-            aria-controls="sidebar"
-            onClick={toggleSidebarWidth}
-          >
-            <Icon name={collapsed ? "right" : "left"} />
-          </button>
-          <button
-            className="sidebar-close btn-text theme-secondary btn-sm icon-button"
-            aria-label="スレッド一覧を閉じる"
-            title="一覧を閉じる"
-            aria-controls="sidebar"
-            onClick={dismissSidebar}
-          >
-            <Icon name="left" />
-          </button>
-          {connection !== "接続中" && (
-            <span
-              id="connection"
-              className="small fg-2"
-              role="status"
-              aria-label={`接続状態: ${connection}`}
-              title={connection}
-            >
-              <span className="status-dot interrupted" aria-hidden="true" />
-              <span className="sidebar-label-text">{connection}</span>
-            </span>
-          )}
-        </div>
-      </aside>
-      <div className="workspace-stack" inert={sidebar}>
+        <UsageStatistics />
+        <a
+          className="app-nav-item"
+          href="/terminal"
+          target="_blank"
+          rel="noopener"
+          title="ターミナル"
+        >
+          <Icon name="terminal" />
+          ターミナル
+        </a>
+        <button
+          className="app-nav-item"
+          type="button"
+          aria-current={settingsOpen ? "page" : undefined}
+          onClick={() => openSettings()}
+        >
+          <Icon name="settings" />
+          設定
+        </button>
+        {connection !== "接続中" && (
+          <span id="connection" role="status">
+            <span className="status-dot interrupted" aria-hidden="true" />
+            {connection}
+          </span>
+        )}
+      </nav>
+      <div className="workspace-stack">
         {showIndex && !settingsOpen && (
           <ThreadIndexPage
-            sidebarOpen={sidebar}
             onOpen={select}
             onNew={() => select(null)}
-            onMenu={openSidebar}
+            onOpenSource={openSource}
+            disabled={sending || acting || deleting}
+            onUpdate={updateSession}
+            onDelete={deleteSession}
           />
         )}
         {settingsOpen && (
           <Settings
-            sidebarOpen={sidebar}
-            onOpenSidebar={openSidebar}
             onDirtyChange={setSettingsDirty}
             memoryDraft={memoryDraft}
             onSelectSource={openSource}
@@ -1474,15 +1361,6 @@ function App() {
             inert={settingsOpen || showIndex}
           >
             <header className="conversation-header">
-              <button
-                className="mobile-only btn-text theme-secondary btn-sm"
-                aria-label="スレッド一覧を開く"
-                aria-expanded={sidebar}
-                aria-controls="sidebar"
-                onClick={openSidebar}
-              >
-                <Icon name="menu" />
-              </button>
               <div className="thread-heading">
                 <a
                   className="thread-return"

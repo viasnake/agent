@@ -1,3 +1,4 @@
+import { openIndex, openThread } from "./navigation.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -30,11 +31,10 @@ test("a restarted server gets a new browser session and restores the live subscr
         response.url() === `${origin}/api/conversations/${visible.id}/events` &&
         response.ok(),
     );
-    await page
-      .getByRole("button", { name: "表示中のスレッド", exact: true })
-      .click();
+    await openThread(page, visible.id);
     await subscription;
     await page.locator("#message").fill("保持する下書き");
+    await openIndex(page);
     await page
       .getByRole("button", {
         name: "「削除するスレッド」の操作",
@@ -79,6 +79,7 @@ test("a restarted server gets a new browser session and restores the live subscr
       (await f.service.list()).some((s) => s.id === target.id),
       false,
     );
+    await openThread(page, visible.id);
     assert.equal(await page.locator("#message").inputValue(), "保持する下書き");
   } finally {
     await browser.close();

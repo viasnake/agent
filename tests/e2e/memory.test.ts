@@ -1,4 +1,4 @@
-import { returnToSession } from "./navigation.js";
+import { openIndex, openThread, returnToSession } from "./navigation.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -38,22 +38,15 @@ test("memory settings and inline session search preserve conflicts, sources and 
   });
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  const row = (id: string) =>
-    page.locator(`[data-session-id="${id}"] .conversation-item`);
   const panel = page.locator(".memory-content");
   const close = () => returnToSession(page);
   const openMemory = async () => {
-    if ((page.viewportSize()?.width ?? 1280) < 768) {
-      await page
-        .getByRole("button", { name: "スレッド一覧を開く", exact: true })
-        .click();
-    }
     await page.getByRole("button", { name: "設定", exact: true }).click();
     await page.getByRole("button", { name: "記憶", exact: true }).click();
   };
   try {
     await page.goto(origin + "/?new");
-    await row(source.id).click();
+    await openThread(page, source.id);
     await page.getByText("認証の設定を確認しました", { exact: true }).waitFor();
     await page.locator("#message").fill("保存される下書き");
     await page
@@ -81,7 +74,7 @@ test("memory settings and inline session search preserve conflicts, sources and 
       await page.locator("#message").inputValue(),
       "保存される下書き",
     );
-    await row(other.id).click();
+    await openThread(page, other.id);
     await openMemory();
     await panel.getByRole("button", { name: "出典", exact: true }).click();
     await panel.waitFor({ state: "hidden" });
@@ -130,9 +123,9 @@ test("memory settings and inline session search preserve conflicts, sources and 
     );
     await panel.getByRole("button", { name: "保存", exact: true }).click();
     await panel.getByText("訂正した記憶", { exact: true }).waitFor();
-    await close();
+    await openIndex(page);
     const search = page.getByRole("searchbox", {
-      name: "スレッドを検索",
+      name: "スレッド一覧を検索",
       exact: true,
     });
     const results = page.getByRole("region", {
@@ -172,7 +165,7 @@ test("memory settings and inline session search preserve conflicts, sources and 
     assert.equal(await results.getByRole("alert").count(), 0);
     await results.locator(".search-result").first().click();
     await page.locator(".search-current").waitFor();
-    assert.equal(await search.inputValue(), "");
+    assert.equal(await search.count(), 0);
     await openMemory();
     await page.setViewportSize({ width: 360, height: 740 });
     assert.equal(

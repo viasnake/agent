@@ -169,7 +169,6 @@ test("Auto is configured from saved models and remains selected after an answer 
       .waitFor();
     assert.deepEqual(calls, [prompt]);
     await page.reload();
-    await page.getByRole("button", { name: prompt, exact: true }).click();
     await picker.filter({ hasText: "Auto" }).waitFor();
     await page
       .locator(".assistant-message")

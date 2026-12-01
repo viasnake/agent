@@ -1,3 +1,4 @@
+import { openThread } from "./navigation.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { chromium } from "playwright";
@@ -42,9 +43,7 @@ test("pause, resume, review a failed diff, repair one file and export the checke
   try {
     const page = await browser.newPage({ colorScheme: "dark" });
     await page.goto(origin + "/?new");
-    await page
-      .locator(`[data-session-id="${f.id}"] .conversation-item`)
-      .click();
+    await openThread(page, f.id);
     await page.locator("#message").fill("値と文書を並列更新してください");
     await page.locator("#send").click();
     const card = page.getByRole("region", { name: "並列作業" });

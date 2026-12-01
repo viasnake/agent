@@ -358,7 +358,7 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  padding-top: var(--page-gutter);
+  padding-top: 16px;
 }
 .topic-compose .composer,
 .topic-compose .composer:focus-within {

@@ -1,3 +1,4 @@
+import { openThread } from "./navigation.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { rm, writeFile } from "node:fs/promises";
@@ -54,10 +55,7 @@ test("the conversation displays live command output and submits a choice without
     browser = await chromium.launch({ args: ["--no-sandbox"] });
     const page = await browser.newPage({ colorScheme: "dark" });
     await page.goto(origin + "/?new");
-    const session = page.locator(
-      `[data-session-id="${id}"] .conversation-item`,
-    );
-    await session.click();
+    await openThread(page, id);
     const composer = page.locator("#message");
     await composer.fill("始めてください");
     await page.locator("#send").click();
@@ -85,7 +83,6 @@ test("the conversation displays live command output and submits a choice without
     );
     await composer.fill("まだ送らない下書き");
     await page.reload();
-    await session.click();
     await choose.focus();
     await page.keyboard.press("Enter");
     await page.getByText("選択を受け取りました。", { exact: true }).waitFor();

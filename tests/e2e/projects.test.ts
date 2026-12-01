@@ -158,21 +158,20 @@ test("the thread index leads from an assignment to its progress, decisions and w
         0,
       );
     }
-    const sidebar = page.locator("#sidebar");
-    await sidebar
-      .getByRole("link", { name: "スレッド", exact: true })
-      .waitFor();
-    const threadSearch = sidebar.getByRole("searchbox", {
-      name: "スレッドを検索",
-    });
-    await threadSearch.fill("次回リリース");
-    const recentThread = sidebar.getByRole("button", {
+    const nav = page.getByRole("navigation", { name: "メインナビゲーション" });
+    await nav.getByRole("link", { name: "スレッド", exact: true }).waitFor();
+    assert.equal(await page.locator("#conversations").count(), 0);
+    const search = dash.getByRole("searchbox", { name: "スレッド一覧を検索" });
+    const board = dash.getByRole("table", { name: "スレッド一覧" });
+    const pendingLink = board.getByRole("link", {
       name: pendingTitle,
       exact: true,
     });
-    await recentThread.waitFor();
-    await threadSearch.clear();
-    await recentThread.waitFor();
+    await search.fill("次回リリース");
+    await pendingLink.waitFor();
+    assert.equal(await board.locator(".forum-row").count(), 1);
+    await search.clear();
+    await board.getByRole("link", { name: "障害後の問い合わせ案内" }).waitFor();
     await dash
       .getByRole("button", { name: "スレッドを作成", exact: true })
       .click();
@@ -212,7 +211,7 @@ test("the thread index leads from an assignment to its progress, decisions and w
         const surfaces = {
           ".forum-create": "--bs-primary-bg",
           ".project-dashboard": "--bs-bg-1",
-          ".sidebar": "--bs-bg-1",
+          ".app-navigation": "--bs-bg-body",
         };
         const mismatches = Object.entries(surfaces).filter(
           ([selector, token]) => {
@@ -246,8 +245,31 @@ test("the thread index leads from an assignment to its progress, decisions and w
       path: "test-results/thread-index-mobile.png",
       animations: "disabled",
     });
-    await page.setViewportSize({ width: 1320, height: 900 });
-    const board = dash.getByRole("table", { name: "スレッド一覧" });
+    const actions = board.getByRole("button", {
+      name: `「${pendingTitle}」の操作`,
+    });
+    const menu = page.getByRole("dialog", { name: "スレッドの操作" });
+    for (const [width, height] of [
+      [390, 844],
+      [1320, 900],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await actions.click();
+      await menu.getByRole("button", { name: "名前を変更" }).waitFor();
+      const bounds = await menu.boundingBox();
+      assert.ok(bounds && bounds.x >= 0 && bounds.x + bounds.width <= width);
+      assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= height);
+      await page.screenshot({
+        path: `test-results/thread-actions-${width === 390 ? "mobile" : "desktop"}.png`,
+        animations: "disabled",
+      });
+      await page.keyboard.press("Escape");
+      await menu.waitFor({ state: "hidden" });
+      assert.equal(
+        await actions.evaluate((el) => el === document.activeElement),
+        true,
+      );
+    }
     assert.equal(await board.locator(".forum-row").count(), 4);
     const liveRow = board
       .getByRole("row")
@@ -329,7 +351,6 @@ test("the thread index leads from an assignment to its progress, decisions and w
       answer("案内の準備ができました。"),
     ]);
     await dash.getByRole("button", { name: "回答待ち 1", exact: true }).click();
-    const search = dash.getByRole("searchbox", { name: "スレッド一覧を検索" });
     await search.fill("次回リリース");
     await page.setViewportSize({ width: 390, height: 844 });
     await board.getByRole("link", { name: pendingTitle, exact: true }).click();
@@ -337,6 +358,22 @@ test("the thread index leads from an assignment to its progress, decisions and w
     await intro
       .getByRole("group", { name: "先行案内はどの利用者に届けますか？" })
       .waitFor();
+    for (const [width, height] of [
+      [1320, 900],
+      [390, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      assert.ok(await nav.isVisible());
+      assert.ok(
+        await page
+          .getByRole("link", { name: "スレッド一覧に戻る" })
+          .isVisible(),
+      );
+      await page.screenshot({
+        path: `test-results/thread-decision-${width === 390 ? "mobile" : "desktop"}.png`,
+        animations: "disabled",
+      });
+    }
     await until(async () => {
       const row = (await f.service.workspaceOverview()).threads.find(
         (t) => t.id === first.id,
@@ -660,7 +697,24 @@ test("saved model assignments route work and stay visible in the thread index an
     });
     page.setDefaultTimeout(10000);
     await page.goto(origin);
-    await page.getByRole("button", { name: "設定", exact: true }).click();
+    const settingsButton = page
+      .getByRole("navigation", { name: "メインナビゲーション" })
+      .getByRole("button", { name: "設定", exact: true });
+    await settingsButton.click();
+    await page.getByRole("heading", { name: "設定", exact: true }).waitFor();
+    assert.equal(await settingsButton.getAttribute("aria-current"), "page");
+    await mkdir("test-results", { recursive: true });
+    await page.evaluate(() => document.fonts.ready);
+    for (const [width, height] of [
+      [390, 844],
+      [1320, 900],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await page.screenshot({
+        path: `test-results/workspace-settings-${width === 390 ? "mobile" : "desktop"}.png`,
+        animations: "disabled",
+      });
+    }
     await page.getByText("モデルの分担", { exact: true }).click();
     const settings = page
       .locator("details")
@@ -677,7 +731,6 @@ test("saved model assignments route work and stay visible in the thread index an
       async () =>
         f.service.management().projectModels?.reviewer?.model === reviewer,
     );
-    await mkdir("test-results", { recursive: true });
     await settings.scrollIntoViewIfNeeded();
     await settings.screenshot({
       path: "test-results/project-model-settings.png",
@@ -919,7 +972,14 @@ test("saved model assignments route work and stay visible in the thread index an
       .click();
     await board.getByRole("link", { name: reply.title, exact: true }).waitFor();
     await board.getByText(reply.lastReport!, { exact: true }).waitFor();
-    assert.equal(await board.getByRole("button").count(), 0);
+    await board
+      .getByRole("button", { name: `「${reply.title}」の操作` })
+      .click();
+    await page
+      .getByRole("dialog", { name: "スレッドの操作" })
+      .getByRole("button", { name: "アーカイブから戻す" })
+      .waitFor();
+    await page.keyboard.press("Escape");
     for (const [bookmark, filter] of [
       ["view=home", "all"],
       ["view=board", "all"],
