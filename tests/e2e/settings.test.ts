@@ -1,3 +1,4 @@
+import { saveSettings } from "./settings-actions.js";
 import { newThread, openIndex } from "./navigation.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -9,22 +10,6 @@ import { chromium, type Page } from "playwright";
 import { fixture, call, answer, until } from "../support.js";
 import { createServer } from "../../src/server.js";
 import { mcpToolName } from "../../src/tools.js";
-async function saveSettings(page: Page) {
-  // A previous success toast is not evidence that this save has completed.
-  const dismiss = page.getByRole("button", { name: "通知を閉じる" });
-  if (await dismiss.isVisible()) await dismiss.click();
-  const response = page.waitForResponse(
-    (response) =>
-      response.request().method() === "PUT" &&
-      new URL(response.url()).pathname === "/api/settings",
-  );
-  await page.getByRole("button", { name: "設定を保存", exact: true }).click();
-  assert.equal((await response).status(), 200);
-  await page
-    .locator(".notification")
-    .filter({ hasText: "保存しました。" })
-    .waitFor();
-}
 async function assertDropdowns(page: Page) {
   const controls = await page
     .locator(".settings-page select")

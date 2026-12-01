@@ -1,3 +1,4 @@
+import { saveSettings } from "./settings-actions.js";
 import { returnToSession } from "./navigation.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -6,7 +7,7 @@ import { resolve } from "node:path";
 import { chromium } from "playwright";
 import sharp from "sharp";
 import { fauxProvider } from "@earendil-works/pi-ai";
-import { fixture, answer, until } from "../support.js";
+import { fixture, answer } from "../support.js";
 import { createServer } from "../../src/server.js";
 
 test("Web settings save cloud connections and display private image inputs across reload, light/dark and mobile", async (t) => {
@@ -56,8 +57,8 @@ test("Web settings save cloud connections and display private image inputs acros
       await page.getByLabel("認証方式", { exact: true }).inputValue(),
       "adc",
     );
-    await page.getByRole("button", { name: "設定を保存", exact: true }).click();
-    await until(async () => f.service.settings.snapshot().models.length === 1);
+    await saveSettings(page);
+    assert.equal(f.service.settings.snapshot().models.length, 1);
     await page.getByRole("button", { name: "追加", exact: true }).click();
     await page
       .getByLabel("プロバイダー", { exact: true })
@@ -68,8 +69,8 @@ test("Web settings save cloud connections and display private image inputs acros
     await page
       .getByLabel("AWS プロファイル", { exact: true })
       .fill("fixture-profile");
-    await page.getByRole("button", { name: "設定を保存", exact: true }).click();
-    await until(async () => f.service.settings.snapshot().models.length === 2);
+    await saveSettings(page);
+    assert.equal(f.service.settings.snapshot().models.length, 2);
     await returnToSession(page);
     await page
       .getByRole("button", { name: "スレッドのモデル", exact: true })

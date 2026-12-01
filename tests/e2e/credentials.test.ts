@@ -1,3 +1,4 @@
+import { saveSettings } from "./settings-actions.js";
 import { returnToSession } from "./navigation.js";
 import { execFileSync } from "node:child_process";
 import { resolve, join } from "node:path";
@@ -29,21 +30,6 @@ test("browser displays credentials and shares them with every session in light a
   });
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  async function save() {
-    const dismiss = page.getByRole("button", { name: "通知を閉じる" });
-    if (await dismiss.isVisible()) await dismiss.click();
-    const response = page.waitForResponse(
-      (r) =>
-        r.request().method() === "PUT" &&
-        new URL(r.url()).pathname === "/api/settings",
-    );
-    await page.getByRole("button", { name: "設定を保存", exact: true }).click();
-    assert.equal((await response).status(), 200);
-    await page
-      .locator(".notification")
-      .filter({ hasText: "保存しました。" })
-      .waitFor();
-  }
   try {
     await page.goto(origin + "/?new");
     await page.getByRole("button", { name: "設定", exact: true }).click();
@@ -57,7 +43,7 @@ test("browser displays credentials and shares them with every session in light a
     await page
       .getByLabel("環境変数の値 1", { exact: true })
       .fill("browser-private-pat");
-    await save();
+    await saveSettings(page);
     assert.equal(
       await page.getByLabel("環境変数の値 1", { exact: true }).inputValue(),
       "browser-private-pat",
@@ -69,7 +55,7 @@ test("browser displays credentials and shares them with every session in light a
       "text",
     );
     await page.getByLabel("名前", { exact: true }).fill("Git PAT");
-    await save();
+    await saveSettings(page);
     const credential = f.service.settings.snapshot().workCredentials[0]!;
     assert.equal(credential.kind, "env");
     if (credential.kind === "env")
@@ -111,7 +97,7 @@ test("browser displays credentials and shares them with every session in light a
         e.value.includes("BEGIN OPENSSH PRIVATE KEY"),
       ),
     );
-    await save();
+    await saveSettings(page);
     assert.match(
       await sshCard
         .getByLabel("秘密鍵（パスフレーズなし）", { exact: true })
@@ -137,7 +123,7 @@ test("browser displays credentials and shares them with every session in light a
     await page
       .getByRole("checkbox", { name: "新しい鍵を生成", exact: true })
       .check();
-    await save();
+    await saveSettings(page);
     const generated = f.service
       .management()
       .workCredentials.find((c) => c.name === "Generated SSH");

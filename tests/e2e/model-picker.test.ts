@@ -1,3 +1,4 @@
+import { saveSettings } from "./settings-actions.js";
 import { newThread, openThread } from "./navigation.js";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -191,15 +192,6 @@ test("a thread opens its model's supported reasoning levels and reuses the saved
     name: "推論の強さ",
     exact: true,
   });
-  async function save() {
-    const saved = page.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === "/api/settings" &&
-        response.request().method() === "PUT",
-    );
-    await page.getByRole("button", { name: "設定を保存", exact: true }).click();
-    assert.equal((await saved).status(), 200);
-  }
   try {
     await page.goto(origin + "/?new");
     await threadPicker.filter({ hasText: "gpt-5.1" }).click();
@@ -226,7 +218,7 @@ test("a thread opens its model's supported reasoning levels and reuses the saved
     );
     await page.keyboard.press("Escape");
     await effort.selectOption("high");
-    await save();
+    await saveSettings(page);
     assert.equal(
       f.service.management().models[0]?.efforts?.["gpt-5.1"],
       "high",
@@ -243,7 +235,7 @@ test("a thread opens its model's supported reasoning levels and reuses the saved
     await threadPicker.filter({ hasText: "gpt-5.1" }).click();
     await page.getByRole("button", { name: /推論の強さ.*高/ }).click();
     await effort.selectOption("");
-    await save();
+    await saveSettings(page);
     assert.equal(
       f.service.management().models[0]?.efforts?.["gpt-5.1"],
       undefined,
