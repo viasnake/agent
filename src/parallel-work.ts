@@ -170,7 +170,10 @@ export const gitWorkInput = z.discriminatedUnion("kind", [
       kind: z.literal("candidate"),
       repo: planInput.shape.repo,
       base: objectId,
-      edits: z.array(edit).min(1).max(maxAssignments),
+      edits: z
+        .array(edit.extend({ createOnly: z.boolean().optional() }))
+        .min(1)
+        .max(maxAssignments),
     })
     .strict(),
   z

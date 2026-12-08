@@ -130,8 +130,10 @@ export async function gitWork(
       return { kind: "sources", files };
     }
     if (request.kind === "candidate") {
-      for (const { path, content } of request.edits) {
+      for (const { path, content, createOnly } of request.edits) {
         const item = await entry(path);
+        if (item && createOnly)
+          throw new Error(`Read the entire file before editing: ${path}`);
         // Git can silently replace an ancestor file or an entire directory on index insertion.
         const parts = path.split("/");
         for (let i = 1; i < parts.length; i++) {

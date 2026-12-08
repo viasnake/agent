@@ -169,7 +169,7 @@ export async function requestId(key: string, body: unknown): Promise<string> {
 export function forget(key: string) {
   sessionStorage.removeItem(`agent-request-${key}`);
 }
-export async function upload(id: string, file: File): Promise<string> {
+async function upload(id: string, file: File, key: string): Promise<string> {
   if (file.size > 20 * 1024 * 1024) throw new Error("添付は1件20 MiBまでです");
   const bytes = new Uint8Array(await file.arrayBuffer());
   let binary = "";
@@ -180,7 +180,7 @@ export async function upload(id: string, file: File): Promise<string> {
     `/api/conversations/${id}/uploads`,
     "POST",
     {
-      requestId: await requestId(`upload-${id}-${file.name}`, {
+      requestId: await requestId(key, {
         name: file.name,
         data,
       }),
@@ -189,6 +189,27 @@ export async function upload(id: string, file: File): Promise<string> {
     },
   );
   return result.path;
+}
+// Keep the original key for the first occurrence so pending single-file sends survive updates.
+export async function sendMessage(id: string, text: string, files: File[]) {
+  const keys = new Set<string>();
+  const paths: string[] = [];
+  for (const [index, file] of files.entries()) {
+    let key = `upload-${id}-${file.name}`;
+    if (keys.has(key)) key = `duplicate-upload-${id}-${index}`;
+    keys.add(key);
+    paths.push(await upload(id, file, key));
+  }
+  const body = paths.length
+    ? { text: `${text}\n\n添付：\n${paths.join("\n")}`, attachments: paths }
+    : { text };
+  const key = `message-${id}`;
+  await api(`/api/conversations/${id}/messages`, "POST", {
+    requestId: await requestId(key, body),
+    ...body,
+  });
+  forget(key);
+  for (const key of keys) forget(key);
 }
 export const statuses: Record<string, string> = {
   idle: "応答終了",

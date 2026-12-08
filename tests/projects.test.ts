@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   fauxAssistantMessage,
@@ -11,7 +11,12 @@ import {
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { workFixture } from "./parallel-work-fixture.js";
 import { fixture, call, answer, until } from "./support.js";
-import type { Member } from "../src/projects.js";
+import {
+  browseProjectSources,
+  projectReviewSources,
+  type ProjectSource,
+} from "../src/project-sources.js";
+import { ProjectDoc, type Member } from "../src/projects.js";
 
 test("the lead delegates competing solutions, specialists investigate and repair against one pinned file and only the selected passing bytes ship", async (t) => {
   const f = await workFixture(true, "high");
@@ -589,4 +594,176 @@ test("new specialist evidence continues an unfinished project; repeated status a
     (await f.service.timeline(stalled)).posts.at(-1)?.kind,
     "interrupted",
   );
+});
+
+test("a specialist must receive every page before replacing an existing file", async (t) => {
+  const f = await workFixture(true);
+  t.after(() => f.service.close());
+  const owner = await f.service.conversation(f.id);
+  // Quote-heavy pages also exercise the serialized model context limit.
+  const prefix = '"'.repeat(12000),
+    tail = "old tail\n";
+  await writeFile(join(f.repo, "app.txt"), prefix + tail);
+  f.git("add", "app.txt");
+  f.git(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@localhost",
+    "commit",
+    "-qm",
+    "long source",
+  );
+  const edits = [
+    { path: "app.txt", content: prefix + "new tail\n" },
+    { path: "created.txt", content: "ok" },
+  ];
+  await f.service.harness.commit(async (tx) => {
+    (await tx.doc(ProjectDoc, owner.piId)).revision = 1;
+  }, ctx);
+  const [member] = await f.service.team.run(
+    owner,
+    {
+      revision: 1,
+      repository: {
+        repo: "repo",
+        base: f.git("rev-parse", "HEAD").trim(),
+        check: "grep -q 'new tail' app.txt && test -f created.txt",
+      },
+      assignments: [{ role: "editor", task: "change the tail" }],
+    },
+    new AbortController().signal,
+    10,
+    async (_instructions, prompt) => {
+      const { history } = JSON.parse(prompt);
+      const last = history.at(-1);
+      let action;
+      if (!last) action = { action: "read", paths: ["app.txt"] };
+      else if (last.action === "read") {
+        const [page] = JSON.parse(last.result);
+        if (history.length === 1) {
+          assert.equal(page.nextOffset, prefix.length);
+          assert.equal(page.content, prefix);
+        } else assert.equal(page.content, tail);
+        action = { action: "check", edits };
+      } else if (last.action === "error") {
+        assert.match(last.result, /Read the entire file/);
+        action = { action: "read", paths: ["app.txt"], offset: prefix.length };
+      } else {
+        assert.equal(history.length, 4);
+        assert.equal(JSON.parse(last.result).passed, true);
+        action = { action: "report", summary: "Tail checked" };
+      }
+      return fauxAssistantMessage(JSON.stringify(action));
+    },
+  );
+  assert.equal(member?.status, "reported");
+  assert.equal(member?.check?.passed, true);
+});
+
+test("a delivery can cite the tail of an older project record outside the recent history window", async (t) => {
+  const f = await fixture();
+  t.after(() => f.service.close());
+  const { id } = await f.service.create(
+    randomUUID(),
+    "release",
+    undefined,
+    undefined,
+    true,
+  );
+  const { piId } = await f.service.conversation(id);
+  const quote = "Rollback check failed for Beta.";
+  const entryId = await f.service.harness.commit(async (tx) => {
+    const entry = await tx.appendEntry(piId, {
+      kind: "test.record",
+      model: [
+        {
+          role: "toolResult",
+          toolName: "read",
+          toolCallId: "check",
+          content: [{ type: "text", text: "x".repeat(3000) + quote }],
+          isError: false,
+          timestamp: Date.now(),
+        },
+      ],
+    });
+    for (let n = 0; n < 52; n++)
+      await tx.appendEntry(piId, { kind: "test.padding" });
+    return entry.id;
+  }, ctx);
+  const pi = (await f.service.harness.conversation(piId, ctx))!;
+  const redact = (s: string) => f.service.redact(s);
+  const recent = await projectReviewSources(pi, [], redact);
+  assert.equal(
+    recent.some((r) => r.entryId === entryId),
+    false,
+  );
+  let page = await browseProjectSources(pi, {}, redact);
+  while (!page.records.length && page.before)
+    page = await browseProjectSources(pi, { before: page.before }, redact);
+  assert.equal(page.records[0]?.entryId, entryId);
+  const other = await f.service.create(randomUUID(), "other");
+  const foreign = (await f.service.harness.conversation(
+    (await f.service.conversation(other.id)).piId,
+    ctx,
+  ))!;
+  await assert.rejects(
+    projectReviewSources(foreign, [{ entryId, quote }], redact),
+    { statusCode: 400 },
+  );
+  await assert.rejects(
+    projectReviewSources(pi, [{ entryId, quote: "passed instead" }], redact),
+    { statusCode: 400 },
+  );
+  f.faux.setResponses([
+    call("project_sources", { entryId, offset: 2200 }),
+    async (context) => {
+      const result = context.messages.findLast((m) => m.role === "toolResult");
+      assert.ok(
+        result?.role === "toolResult" &&
+          !result.isError &&
+          result.content[0]?.type === "text",
+      );
+      assert.ok(
+        JSON.parse(result.content[0].text).records[0].output.includes(quote),
+      );
+      return fauxAssistantMessage(
+        fauxToolCall("project_report", {
+          revision: 1,
+          stage: "delivered",
+          summary: "Beta is blocked",
+          deliverable: "Hold Beta.",
+          evidence: "Rollback log",
+          sources: [{ entryId, quote }],
+        }),
+        { stopReason: "toolUse" },
+      );
+    },
+    async (context) => {
+      const { source } = JSON.parse(String(context.messages.at(-1)!.content));
+      assert.ok(
+        source.records.some(
+          (r: ProjectSource) =>
+            r.entryId === entryId && r.output.includes(quote),
+        ),
+      );
+      return fauxAssistantMessage(
+        JSON.stringify({
+          verdict: "accept",
+          reason: "Found the original test result.",
+          quotes: [quote],
+        }),
+      );
+    },
+    answer("Done"),
+  ]);
+  await f.service.send(id, randomUUID(), "Publish a release decision.");
+  await until(
+    async () => (await f.service.conversation(id)).status !== "running",
+  );
+  const project = (await f.service.view(id)).project!;
+  assert.equal(project.status, "delivered");
+  assert.deepEqual(project.assessment?.sources, [
+    { label: `read #${entryId}`, quote },
+  ]);
 });

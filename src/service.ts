@@ -3,6 +3,11 @@ import {
   readPosts,
   type PortfolioPost,
 } from "./project-timeline.js";
+import {
+  projectReviewSources,
+  browseProjectSources,
+  type sourceQuery,
+} from "./project-sources.js";
 import { ProjectTeam } from "./project-team.js";
 import { projectTools } from "./project-tools.js";
 import {
@@ -78,7 +83,7 @@ import { SettingsStore, modelCredential } from "./settings.js";
 import type { AutoModelConfig, McpConfig, ModelConfig } from "./settings.js";
 import { RemoteMcp } from "./mcp.js";
 import type { McpStatus, RemoteOptions } from "./mcp.js";
-import { ConversationsDoc, promoteRecentModel } from "./state.js";
+import { ConversationsDoc, promoteRecentModel, ReceiptDoc } from "./state.js";
 import type { Conversation, ModelSelection } from "./state.js";
 import { AppError, byteHash, hash, safeRelative } from "./security.js";
 import { WorkerCleanupError, WorkerClient } from "./execution/client.js";
@@ -1299,6 +1304,13 @@ export class AgentService {
     if (!pi) throw new AppError(503, "保存されたセッションがありません");
     return pi;
   }
+  // Admission is serialized. The new receipt and its operation commit together.
+  private async receipt(requestId: string) {
+    return (
+      (await this.harness.snapshot(ReceiptDoc, requestId, ctx)) ??
+      (await this.harness.snapshot(ConversationsDoc, ctx))?.receipts[requestId]
+    );
+  }
   async create(
     requestId: string,
     title: string,
@@ -1316,26 +1328,28 @@ export class AgentService {
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
       });
+      const previous = await this.receipt(requestId);
+      if (previous) {
+        if (previous.hash !== digest)
+          throw new AppError(409, "requestId の内容が一致しません");
+        if (
+          (await this.harness.snapshot(
+            ConversationsDoc,
+            ctx,
+          ))!.conversations.find((c) => c.id === previous.id)?.deletedAt
+        )
+          throw new AppError(410, "セッションは削除されています");
+        return { id: previous.id };
+      }
       const result = await this.harness.commit(async (tx) => {
-        const state = await tx.doc(ConversationsDoc),
-          previous = state.receipts[requestId];
-        if (previous) {
-          if (previous.hash !== digest)
-            throw new AppError(409, "requestId の内容が一致しません");
-          if (state.conversations.find((c) => c.id === previous.id)?.deletedAt)
-            throw new AppError(410, "セッションは削除されています");
-          return { id: previous.id };
-        }
+        const state = await tx.doc(ConversationsDoc);
         const settings = this.settings.snapshot();
         const connectionId =
           modelId ?? settings.defaultModel ?? settings.models[0]?.id;
         const selectedModel = connectionId
           ? this.configuredModel(connectionId, model, effort)
           : this.selectedModel(undefined, model, effort);
-        if (
-          state.conversations.filter((c) => !c.deletedAt).length >= 1000 ||
-          Object.keys(state.receipts).length >= 10000
-        )
+        if (state.conversations.filter((c) => !c.deletedAt).length >= 1000)
           throw new AppError(413, "保存上限に達しました");
         const pi = await tx.createConversation({
             ownership: { kind: "ownerless" },
@@ -1360,7 +1374,7 @@ export class AgentService {
           requests: 0,
           deadlineAt: null,
         });
-        state.receipts[requestId] = { hash: digest, id };
+        await tx.doc(ReceiptDoc, requestId, { hash: digest, id });
         return { id };
       }, ctx);
       this.notify();
@@ -1406,8 +1420,7 @@ export class AgentService {
       if (parent.status === "running" || parent.status === "stopping")
         throw new AppError(409, "応答を停止してから分岐してください");
       const digest = hash({ id, entryId, mode });
-      const previous = (await this.harness.snapshot(ConversationsDoc, ctx))!
-        .receipts[requestId];
+      const previous = await this.receipt(requestId);
       if (previous) {
         if (previous.hash !== digest)
           throw new AppError(409, "requestId の内容が一致しません");
@@ -1477,9 +1490,7 @@ export class AgentService {
       const result = await this.harness.commit(async (tx) => {
         const state = await tx.doc(ConversationsDoc);
         if (
-          state.conversations.filter((item) => !item.deletedAt).length >=
-            1000 ||
-          Object.keys(state.receipts).length >= 10000
+          state.conversations.filter((item) => !item.deletedAt).length >= 1000
         )
           throw new AppError(413, "保存上限に達しました");
         const fork =
@@ -1518,7 +1529,7 @@ export class AgentService {
           requests: 0,
           deadlineAt: null,
         });
-        state.receipts[requestId] = { id: branchId, hash: digest };
+        await tx.doc(ReceiptDoc, requestId, { id: branchId, hash: digest });
         return { id: branchId };
       }, ctx);
       this.notify();
@@ -1883,8 +1894,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
         ...(options.choice ? { choice: options.choice } : {}),
         ...(attachments.length ? { attachments } : {}),
       });
-      const previous = (await this.harness.snapshot(ConversationsDoc, ctx))!
-        .receipts[requestId];
+      const previous = await this.receipt(requestId);
       if (previous) {
         if (previous.hash !== digest)
           throw new AppError(409, "requestId の内容が一致しません");
@@ -2187,8 +2197,6 @@ ${this.config.instructions}${this.redact(catalog)}`;
         await this.harness.commit(async (tx) => {
           const state = await tx.doc(ConversationsDoc),
             record = state.conversations.find((item) => item.id === id)!;
-          if (Object.keys(state.receipts).length >= 10000)
-            throw new AppError(413, "入力の保存上限に達しました");
           await pi.submit(
             tx,
             options.continuing
@@ -2261,7 +2269,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
             record.requests = 0;
             record.deadlineAt = active!.deadlineAt;
           }
-          state.receipts[requestId] = { hash: digest, id };
+          await tx.doc(ReceiptDoc, requestId, { hash: digest, id });
         }, ctx);
       } catch (error) {
         if (starting) {
@@ -2681,6 +2689,15 @@ ${this.config.instructions}${this.redact(catalog)}`;
       ),
     );
   }
+  async projectSources(
+    piId: ConversationId,
+    query: z.infer<typeof sourceQuery>,
+  ) {
+    const owner = await this.projectOwner(piId);
+    return browseProjectSources(await this.pi(owner), query, (s) =>
+      this.redact(s),
+    );
+  }
   async reportProject(
     piId: ConversationId,
     input: z.infer<typeof projectReportInput>,
@@ -2692,39 +2709,11 @@ ${this.config.instructions}${this.redact(catalog)}`;
       async (owner, active, bounded) => {
         if (input.stage === "working") return this.team.progress(owner, input);
         const pi = await this.pi(owner);
-        const page = await pi.entries(
-          { order: "descending" },
-          50,
-          undefined,
-          ctx,
+        const records = await projectReviewSources(
+          pi,
+          input.sources ?? [],
+          (s) => this.redact(s),
         );
-        const records = page.items
-          .flatMap((e) =>
-            (e.model ?? []).flatMap((m) =>
-              m.role === "user" && e.kind !== "agent.project-followup"
-                ? [
-                    {
-                      tool: "user input",
-                      output: this.redact(messageText(m)).slice(0, 2200),
-                    },
-                  ]
-                : m.role === "toolResult" &&
-                    !m.isError &&
-                    ![
-                      "project_report",
-                      "project_team",
-                      "project_status",
-                    ].includes(m.toolName)
-                  ? [
-                      {
-                        tool: m.toolName,
-                        output: this.redact(messageText(m)).slice(0, 2200),
-                      },
-                    ]
-                  : [],
-            ),
-          )
-          .slice(0, 10);
         return this.team.assess(
           owner,
           input,

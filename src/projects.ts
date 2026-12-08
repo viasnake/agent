@@ -1,6 +1,7 @@
 import { defineDoc } from "@earendil-works/pi-durable";
 import type { Usage } from "@earendil-works/pi-ai";
 import { z } from "zod";
+import { sourceCitation } from "./project-sources.js";
 import { edit, planInput, objectId } from "./parallel-work.js";
 import type { PendingQuestion } from "./choices.js";
 import type { Conversation } from "./state.js";
@@ -40,6 +41,7 @@ export const projectReportInput = z
     nextStep: z.string().trim().min(1).max(500).optional(),
     deliverable: z.string().trim().min(1).max(12000).optional(),
     evidence: z.string().trim().min(1).max(2000).optional(),
+    sources: z.array(sourceCitation).max(6).optional(),
   })
   .strict();
 export const adoptInput = z
@@ -62,6 +64,7 @@ export const memberAction = z.discriminatedUnion("action", [
     .object({
       action: z.literal("read"),
       paths: z.array(edit.shape.path).min(1).max(4),
+      offset: z.number().int().nonnegative().optional(),
     })
     .strict(),
   z

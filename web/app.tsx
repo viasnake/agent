@@ -44,7 +44,7 @@ import {
   forget,
   requestId,
   statuses,
-  upload,
+  sendMessage,
 } from "./api.js";
 import type { Conversation, Entry, Files, View, ModelOptions } from "./api.js";
 import {
@@ -967,24 +967,9 @@ function App() {
         selectedRef.current = id;
         setSelected(id);
       }
-      const paths: string[] = [];
-      for (const file of attached) paths.push(await upload(id, file));
-      const content = paths.length
-        ? `${text}\n\n添付：\n${paths.join("\n")}`
-        : text;
-      const key = `message-${id}`;
-      await api(`/api/conversations/${id}/messages`, "POST", {
-        requestId: await requestId(key, {
-          text: content,
-          ...(paths.length ? { attachments: paths } : {}),
-        }),
-        text: content,
-        ...(paths.length ? { attachments: paths } : {}),
-      });
-      forget(key);
+      await sendMessage(id, text, attached);
       forget("create");
       saveDraft(id, "");
-      for (const file of attached) forget(`upload-${id}-${file.name}`);
       setAttachments([]);
       await api<View>(`/api/conversations/${id}`).then(merge).catch(notice);
       await list().catch(notice);

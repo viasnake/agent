@@ -1,6 +1,6 @@
 import type { SkillVersions } from "./skills.js";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { defineDoc } from "@earendil-works/pi-durable";
+import { defineDoc, defineDocFamily } from "@earendil-works/pi-durable";
 import type { ConversationId } from "@earendil-works/pi-durable";
 
 export type Conversation = {
@@ -33,9 +33,19 @@ export type Conversation = {
 export type State = {
   schemaVersion: 1;
   conversations: Conversation[];
-  receipts: Record<string, { hash: string; id: string }>;
+  // Read-only compatibility with requests admitted before per-request documents.
+  receipts: Record<string, Receipt>;
   recentModels?: ModelSelection[];
 };
+type Receipt = { hash: string; id: string };
+export const ReceiptDoc = defineDocFamily<Receipt, Receipt>({
+  kind: "agent.request-receipt",
+  version: 1,
+  scope: "session",
+  family: true,
+  initial: (receipt) => receipt,
+  checkpointWhen: () => true,
+});
 export type ModelSelection = {
   modelId: string;
   model: string;

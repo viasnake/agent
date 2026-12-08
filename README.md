@@ -152,6 +152,8 @@ sudo systemctl stop agent.service
 bash install/install.sh --update
 ```
 
+受付記録をリクエストごとに保存する版（更新互換性番号 3）への初回更新も、この停止手順を使います。旧版に戻す場合に備え、停止後に `control/conversations-v1.sqlite` を SQLite のバックアップ機能で保存してください。旧版は新形式の受付記録を読み取れないため、戻すときは更新前のバックアップを復元します。
+
 Pi Durable 1.6.0 から 1.5.x に戻す場合は、更新前の会話データベースを復元してください。
 
 ## テスト
