@@ -1134,6 +1134,9 @@ button {
 #input-status:empty {
   display: none;
 }
+.model-dialog:not([open]) {
+  display: none;
+}
 @media (max-width: 767px) {
   .model-dialog {
     --bs-dialog-margin: 0.75rem;

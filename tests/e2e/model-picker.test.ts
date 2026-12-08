@@ -100,14 +100,6 @@ test("model search focuses immediately and recent choices follow the user across
       true,
     );
 
-    assert.equal(
-      await page.evaluate(
-        () => document.documentElement.scrollHeight <= innerHeight,
-      ),
-      true,
-      "the closed picker must not extend the page",
-    );
-
     await choose("Primary", "gpt-4.1-mini");
     await choose("Secondary", "gpt-4.1");
     await choose("Secondary", "gpt-4.1-mini");
@@ -133,7 +125,17 @@ test("model search focuses immediately and recent choices follow the user across
         .count(),
       5,
     );
-    await page.keyboard.press("Escape");
+    // Measure in the same turn as native close, before React unmounts the portal.
+    assert.equal(
+      await page
+        .locator("dialog[open]")
+        .evaluate((dialog: HTMLDialogElement) => {
+          dialog.close();
+          return document.documentElement.scrollHeight <= innerHeight;
+        }),
+      true,
+      "the closed picker must not extend the page",
+    );
 
     await page
       .getByRole("button", { name: "保存済みセッション", exact: true })
