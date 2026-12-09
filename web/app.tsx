@@ -1,6 +1,8 @@
+import { ProjectDeliveries } from "./project-deliveries.js";
 import { ProjectTimeline } from "./project-timeline.js";
 import {
   ProjectDashboard,
+  dashboardMode,
   ProjectTeamStatus,
   projectStatusLabels,
 } from "./projects.js";
@@ -21,7 +23,14 @@ import type { MemoryDraft, MemorySource } from "./memory.js";
 import type { ReactNode } from "react";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { Settings, confirmSettingsExit } from "./settings.js";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createRoot } from "react-dom/client";
 import {
   AssistantRuntimeProvider,
@@ -60,6 +69,7 @@ type ThreadProps = {
   timelineVisible: boolean;
   onHistory: () => void;
   onBoard: () => void;
+  boardLabel: string;
   draftId: string | null;
   view: View | null;
   entries: Entry[];
@@ -106,6 +116,7 @@ function Chat({
   timelineVisible,
   onHistory,
   onBoard,
+  boardLabel,
   draftId,
   view,
   entries,
@@ -202,6 +213,7 @@ function Chat({
               key={view.project.id}
               project={view.project}
               onBoard={onBoard}
+              boardLabel={boardLabel}
               latest={view.timeline}
               question={view.question}
               active={view.conversation.status === "running"}
@@ -489,6 +501,13 @@ function AttachmentIcon({ file }: { file: File }) {
   );
 }
 
+function projectFromUrl(params: URLSearchParams) {
+  const id = params.get("project");
+  return id && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
+    ? id
+    : null;
+}
+
 function App() {
   const notify = useNotify();
   const [modelOptions, setModelOptions] = useState<ModelOptions>({
@@ -521,9 +540,45 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(
     new URLSearchParams(location.search).has("settings"),
   );
-  const [dashboard, setDashboard] = useState(
-    new URLSearchParams(location.search).has("projects"),
+  const [dashboardSearch, setDashboardSearch] = useState<string | null>(() =>
+    new URLSearchParams(location.search).has("projects")
+      ? location.search
+      : null,
   );
+  const dashboard = dashboardSearch !== null;
+  const [focusProject, setFocusProject] = useState<string | null>(null);
+  const historyIndex = useRef<number>(history.state?.agentIndex ?? 0);
+  const revertingNavigation = useRef(false);
+  const returnMode = dashboardMode(
+    history.state?.fromDashboard ?? "?projects=board",
+  );
+  const boardLabel = { home: "概要", list: "掲示板", activity: "活動履歴" }[
+    returnMode
+  ];
+  function writeLocation(
+    search: string,
+    replace: boolean,
+    state: { sessionId?: string | null; fromDashboard?: string | null } = {},
+  ) {
+    if (!replace) historyIndex.current++;
+    history[replace ? "replaceState" : "pushState"](
+      { ...state, agentIndex: historyIndex.current },
+      "",
+      location.pathname + search,
+    );
+  }
+  function navigateDashboard(
+    search: string,
+    replace = false,
+    focus: string | null = null,
+  ) {
+    setFocusProject(focus);
+    if (search !== location.search) writeLocation(search, replace);
+    setDashboardSearch(search);
+    setSettingsOpen(false);
+    setSearchOpen(false);
+    setSidebar(false);
+  }
   const [newProject, setNewProject] = useState(
     new URLSearchParams(location.search).has("new-project"),
   );
@@ -536,12 +591,9 @@ function App() {
   );
   const [ready, setReady] = useState(false);
   const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [selected, setSelected] = useState<string | null>(() => {
-    const id = new URLSearchParams(location.search).get("project");
-    return id && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
-      ? id
-      : null;
-  });
+  const [selected, setSelected] = useState<string | null>(() =>
+    projectFromUrl(new URLSearchParams(location.search)),
+  );
   const openHomeOnArrival = useRef(!location.search && !readDraft(null));
   const selectedRef = useRef(selected);
   const selectionVersion = useRef(0);
@@ -605,8 +657,8 @@ function App() {
         !readDraft(null) &&
         result.conversations.some((c) => c.managedProject && !c.archived)
       ) {
-        setDashboard(true);
-        history.replaceState(null, "", location.pathname + "?projects");
+        writeLocation("?projects", true);
+        setDashboardSearch("?projects");
       }
       openHomeOnArrival.current = false;
     }
@@ -643,23 +695,33 @@ function App() {
       ).values(),
     ]);
   }, []);
-  function select(id: string | null, project = false) {
-    setDashboard(false);
+  function select(
+    id: string | null,
+    project = false,
+    navigation: "visit" | "restore" | "replace" = "visit",
+  ) {
+    setDashboardSearch(null);
     setNewProject(!id && project);
     setSearchOpen(false);
     setSettingsOpen(false);
     setMemoryDraft(null);
-    history.replaceState(
-      null,
-      "",
-      location.pathname +
-        (id &&
-        (project || conversations.some((c) => c.id === id && c.managedProject))
+    if (navigation !== "restore") {
+      const managed =
+        project || conversations.some((c) => c.id === id && c.managedProject);
+      const search =
+        id && managed
           ? "?project=" + encodeURIComponent(id)
           : project
             ? "?new-project"
-            : ""),
-    );
+            : "";
+      const same = location.search === search;
+      if (!same || !search) {
+        writeLocation(search, navigation === "replace" || same, {
+          fromDashboard: dashboardSearch,
+          sessionId: id,
+        });
+      }
+    }
     setSidebar(false);
     // Reselecting the visible conversation must preserve its subscription and draft.
     if (id !== null && selectedRef.current === id) return;
@@ -687,6 +749,48 @@ function App() {
     setLoadError("");
     setThreadKey((key) => key + 1);
   }
+  const restoreLocation = useEffectEvent((event: PopStateEvent) => {
+    const nextIndex = event.state?.agentIndex ?? 0;
+    if (revertingNavigation.current) {
+      revertingNavigation.current = false;
+      return;
+    }
+    if (
+      sending ||
+      deleting ||
+      (settingsOpen && !confirmSettingsExit(settingsDirty))
+    ) {
+      const distance = historyIndex.current - nextIndex;
+      if (distance) {
+        revertingNavigation.current = true;
+        history.go(distance);
+        return;
+      }
+    }
+    historyIndex.current = nextIndex;
+    openHomeOnArrival.current = false;
+    const params = new URLSearchParams(location.search);
+    if (params.has("projects")) {
+      navigateDashboard(
+        location.search,
+        false,
+        dashboard ? null : selectedRef.current,
+      );
+      return;
+    }
+    const project = projectFromUrl(params);
+    select(
+      project ?? event.state?.sessionId ?? null,
+      !!project || params.has("new-project"),
+      "restore",
+    );
+    if (project) setTab("timeline");
+    setSettingsOpen(params.has("settings"));
+  });
+  useEffect(() => {
+    window.addEventListener("popstate", restoreLocation);
+    return () => window.removeEventListener("popstate", restoreLocation);
+  }, []);
   const connect = useCallback(async () => {
     setError("");
     try {
@@ -958,10 +1062,11 @@ function App() {
         id = created.id;
         setDraftAuto(false);
         saveDraft(newProject ? "new-project" : null, "");
-        if (newProject) {
-          setNewProject(false);
-          history.replaceState(null, "", location.pathname + "?project=" + id);
-        }
+        if (newProject) setNewProject(false);
+        writeLocation(newProject ? "?project=" + id : "", true, {
+          fromDashboard: history.state?.fromDashboard,
+          sessionId: id,
+        });
         attachmentDrafts.current.delete(newProject ? "new-project" : "new");
         // Keep the composer mounted so a rejected/lost response can restore its draft.
         selectedRef.current = id;
@@ -1042,7 +1147,7 @@ function App() {
       // A failed first send can leave its creation request saved for retry.
       if (selectedRef.current === id) forget("create");
       saveDraft(id, "");
-      if (selectedRef.current === id) select(null);
+      if (selectedRef.current === id) select(null, false, "replace");
       attachmentDrafts.current.delete(id);
       setConversations((items) => items.filter((item) => item.id !== id));
       await list().catch(notice);
@@ -1188,18 +1293,16 @@ function App() {
     setSidebar(false);
   }
   async function openSource(source: MemorySource) {
-    setDashboard(false);
     if (selectedRef.current === source.sessionId && !settingsOpen) {
+      select(source.sessionId);
       if (source.entryId) await jumpTo(source.entryId);
       setTab("chat");
       setSidebar(false);
     } else {
       await api<View>(`/api/conversations/${source.sessionId}`);
       memoryTarget.current = source;
-      setSettingsOpen(false);
+      select(source.sessionId);
       setTab("chat");
-      setSidebar(false);
-      if (selectedRef.current !== source.sessionId) select(source.sessionId);
     }
   }
   useEffect(() => {
@@ -1277,11 +1380,7 @@ function App() {
           disabled={sending || deleting}
           onClick={() => {
             if (settingsOpen && !confirmSettingsExit(settingsDirty)) return;
-            setSettingsOpen(false);
-            if (!dashboard || settingsOpen)
-              history.replaceState(null, "", location.pathname + "?projects");
-            setDashboard(true);
-            setSidebar(false);
+            navigateDashboard(dashboardSearch ?? "?projects");
           }}
         >
           <Icon name="sidebar" />
@@ -1371,6 +1470,9 @@ function App() {
       <div className="workspace-stack">
         {dashboard && !settingsOpen && (
           <ProjectDashboard
+            search={dashboardSearch}
+            focusProject={focusProject}
+            onNavigate={navigateDashboard}
             onOpen={(id) => {
               select(id, true);
               setTab("timeline");
@@ -1564,6 +1666,17 @@ function App() {
                 tabIndex={0}
               >
                 <div className="files-workspace">
+                  {tab === "files" &&
+                    !dashboard &&
+                    !settingsOpen &&
+                    selected &&
+                    view?.project?.id === selected && (
+                      <ProjectDeliveries
+                        key={selected}
+                        session={selected}
+                        deliveryPost={view.project.deliveryPost}
+                      />
+                    )}
                   <section id="files-section" aria-label="添付・生成ファイル">
                     <div className="files-section-heading">
                       <div className="d-flex align-items-center gap-2">
@@ -1679,13 +1792,10 @@ function App() {
                       draftId={selected ?? (newProject ? "new-project" : null)}
                       projectDraft={newProject}
                       timelineVisible={timelineVisible}
+                      boardLabel={boardLabel}
                       onBoard={() => {
-                        history.replaceState(
-                          null,
-                          "",
-                          location.pathname + "?projects=board",
-                        );
-                        setDashboard(true);
+                        if (history.state?.fromDashboard) history.back();
+                        else navigateDashboard("?projects=board");
                       }}
                       onHistory={() => setTab("chat")}
                       key={threadKey}

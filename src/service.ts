@@ -1,5 +1,6 @@
 import {
   appendPost,
+  readDeliveries,
   readPosts,
   type PortfolioPost,
 } from "./project-timeline.js";
@@ -2609,6 +2610,11 @@ ${this.config.instructions}${this.redact(catalog)}`;
     const c = await this.conversation(id),
       p = await this.team.read(c);
     return readPosts(this.harness, c.piId, p.lastPost?.id ?? 0, before, limit);
+  }
+  async deliveries(id: string, before?: number) {
+    const c = await this.conversation(id),
+      p = await this.team.read(c);
+    return readDeliveries(this.harness, c.piId, p.lastPost?.id ?? 0, before);
   }
   async recentProjectPosts() {
     const owners = (await this.list()).filter(

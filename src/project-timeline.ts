@@ -40,6 +40,10 @@ export type ProjectPost = PostContent & {
   revision: number;
 };
 export type TimelinePage = { posts: ProjectPost[]; before: number | null };
+export type DeliveryPage = {
+  deliveries: Pick<ProjectPost, "id" | "at" | "revision" | "text">[];
+  before: number | null;
+};
 export type PortfolioPost = {
   session: string;
   title: string;
@@ -96,4 +100,29 @@ export async function readPosts(
     ),
     before: start > 1 ? start : null,
   };
+}
+
+// A project can have many more activity posts than written deliveries. Cap both
+// the storage pages scanned and the summaries returned per history request.
+export async function readDeliveries(
+  harness: Harness,
+  piId: ConversationId,
+  count: number,
+  before = count + 1,
+): Promise<DeliveryPage> {
+  const deliveries: DeliveryPage["deliveries"] = [];
+  let end = Math.min(count, before - 1);
+  for (let pages = 0; end > 0 && pages < 4; pages++) {
+    const page = await harness.snapshot(TimelineDoc, piId, pageKey(end), ctx);
+    if (!page) throw new Error("Missing project timeline page");
+    for (let i = page.posts.length - 1; i >= 0; i--) {
+      const { id, at, revision, text, kind, deliverable } = page.posts[i]!;
+      if (id > end || kind !== "delivery" || !deliverable) continue;
+      deliveries.push({ id, at, revision, text });
+      if (deliveries.length === 8)
+        return { deliveries, before: id > 1 ? id : null };
+    }
+    end -= ((end - 1) % timelinePageSize) + 1;
+  }
+  return { deliveries, before: end > 0 ? end + 1 : null };
 }

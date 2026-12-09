@@ -118,13 +118,32 @@ const updatedTime = new Intl.DateTimeFormat("ja-JP", {
   minute: "2-digit",
 });
 
+function projectExcerpt(p: ProjectRow) {
+  if (p.status === "decision" && p.question) return p.question.question;
+  if (p.status === "interrupted" && p.detail) return p.detail;
+  if (p.assessment?.verdict === "revise") return p.assessment.reason;
+  if (p.status === "working" && p.nextStep) return p.nextStep;
+  return p.summary || (p.instruction !== p.title ? p.instruction : "");
+}
+
+function normalizeSearch(text: string) {
+  return text.normalize("NFKC").toLowerCase();
+}
+
 function TopicBoard({
   rows,
+  focusProject,
   onOpen,
 }: {
   rows: ProjectRow[];
+  focusProject: string | null;
   onOpen: (id: string) => void;
 }) {
+  const returnLink = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    if (focusProject && document.activeElement === document.body)
+      returnLink.current?.focus();
+  }, [focusProject]);
   const topics = [...rows].sort(
     (a, b) =>
       (b.lastPostedAt ?? 0) - (a.lastPostedAt ?? 0) ||
@@ -143,16 +162,12 @@ function TopicBoard({
       </thead>
       <tbody>
         {topics.map((p) => {
-          const excerpt =
-            p.status === "decision"
-              ? p.question?.question
-              : p.status === "interrupted"
-                ? p.detail
-                : p.summary;
+          const excerpt = projectExcerpt(p);
           return (
             <tr key={p.id}>
               <th scope="row">
                 <a
+                  ref={p.id === focusProject ? returnLink : undefined}
                   href={"?project=" + encodeURIComponent(p.id)}
                   onClick={(event) => {
                     if (
@@ -262,44 +277,69 @@ function ProjectCard({
   );
 }
 
+type DashboardMode = "home" | "list" | "activity";
+const boardFilters = [
+  ["all", "すべて"],
+  ["decision", "回答待ち"],
+  ["active", "対応中"],
+  ["delivered", "完了"],
+  ["archived", "アーカイブ"],
+] as const;
+type BoardFilter = (typeof boardFilters)[number][0];
+
+export function dashboardMode(search: string): DashboardMode {
+  const key = new URLSearchParams(search).get("projects");
+  return key === "board" ? "list" : key === "activity" ? "activity" : "home";
+}
+
 export function ProjectDashboard({
+  search,
+  focusProject,
+  onNavigate,
   onOpen,
   onNew,
   onMenu,
 }: {
+  search: string;
+  focusProject: string | null;
+  onNavigate: (search: string, replace?: boolean) => void;
   onOpen: (id: string) => void;
   onNew: () => void;
   onMenu: () => void;
 }) {
-  type Mode = "home" | "list" | "activity";
-  const [mode, setMode] = useState<Mode>(() => {
-      const key = new URLSearchParams(location.search).get("projects");
-      return key === "board"
-        ? "list"
-        : key === "activity"
-          ? "activity"
-          : "home";
-    }),
-    [activity, setActivity] = useState<PortfolioPost[] | null>(null);
+  const mode = dashboardMode(search);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const params = new URLSearchParams(search);
+  const key = params.get("filter");
+  const filter = boardFilters.find(([value]) => value === key)?.[0] ?? "all";
+  const query = params.get("q") ?? "";
+  const [activity, setActivity] = useState<PortfolioPost[] | null>(null);
   const [rows, setRows] = useState<ProjectRow[] | null>(null),
     [error, setError] = useState(""),
     [answerError, setAnswerError] = useState(""),
     [busy, setBusy] = useState<string | null>(null);
-  const [filter, setFilter] = useState<
-    "all" | "decision" | "active" | "delivered" | "archived"
-  >("all");
-  function openMode(value: Mode) {
-    setMode(value);
-    history.replaceState(
-      null,
-      "",
-      location.pathname +
-        (value === "list"
-          ? "?projects=board"
-          : value === "activity"
-            ? "?projects=activity"
-            : "?projects"),
-    );
+  function openMode(
+    value: DashboardMode,
+    nextFilter = filter,
+    nextQuery = query,
+    replace = false,
+  ) {
+    const base =
+      value === "list"
+        ? "?projects=board"
+        : value === "activity"
+          ? "?projects=activity"
+          : "?projects";
+    const conditions = new URLSearchParams();
+    if (nextFilter !== "all") conditions.set("filter", nextFilter);
+    if (nextQuery) conditions.set("q", nextQuery);
+    onNavigate(base + (conditions.size ? "&" + conditions : ""), replace);
+  }
+  function setFilter(value: BoardFilter) {
+    openMode(mode, value, query, true);
+  }
+  function updateQuery(value: string) {
+    openMode(mode, filter, value, true);
   }
   const showActivity = mode === "activity";
   const alive = useRef(false),
@@ -307,26 +347,29 @@ export function ProjectDashboard({
   const refresh = useCallback(async () => {
     const version = ++generation.current;
     try {
-      const result = await api<{ projects: ProjectRow[] }>(
-        "/api/project-dashboard",
-      );
-      const feed = showActivity
-        ? await api<{ posts: PortfolioPost[] }>(
-            "/api/project-dashboard/activity",
-          )
-        : undefined;
-      if (alive.current && version === generation.current) {
-        if (feed) setActivity(feed.posts);
-        setRows(result.projects);
-        setError("");
+      const current = () => alive.current && version === generation.current;
+      if (showActivity) {
+        const { posts } = await api<{ posts: PortfolioPost[] }>(
+          "/api/project-dashboard/activity",
+        );
+        if (current()) setActivity(posts);
+      } else {
+        const { projects } = await api<{ projects: ProjectRow[] }>(
+          "/api/project-dashboard",
+        );
+        if (current()) setRows(projects);
       }
+      if (current()) setError("");
     } catch (e) {
       if (alive.current && version === generation.current)
         setError(e instanceof Error ? e.message : "進捗を取得できませんでした");
     }
   }, [showActivity]);
+  const currentRefresh = useRef(refresh);
   useEffect(() => {
+    currentRefresh.current = refresh;
     alive.current = true;
+    setError("");
     let timer: ReturnType<typeof setTimeout>,
       disposed = false;
     const poll = async () => {
@@ -365,12 +408,22 @@ export function ProjectDashboard({
     } catch (e) {
       setAnswerError(e instanceof Error ? e.message : "回答を送れませんでした");
     } finally {
-      await refresh();
+      if (alive.current) await currentRefresh.current();
       setBusy(null);
     }
   }
-  const all = rows ?? [],
-    current = all.filter((p) => !p.archived),
+  const terms =
+    mode === "list"
+      ? normalizeSearch(query).trim().split(/\s+/).filter(Boolean)
+      : [];
+  const all = (rows ?? []).filter((p) => {
+    if (!terms.length) return true;
+    const text = normalizeSearch(
+      [p.title, p.instruction, p.summary, projectExcerpt(p)].join("\n"),
+    );
+    return terms.every((term) => text.includes(term));
+  });
+  const current = all.filter((p) => !p.archived),
     decisions = current.filter((p) => p.status === "decision"),
     groups = {
       all: current,
@@ -423,188 +476,224 @@ export function ProjectDashboard({
             </button>
           </p>
         )}
-        {answerError && <p role="alert">{answerError}</p>}
-        {!rows && !error && <p role="status">進捗を読み込み中…</p>}
-        {rows && (
+        {mode === "home" && answerError && <p role="alert">{answerError}</p>}
+        <nav className="work-nav" aria-label="プロジェクトの表示">
+          {(
+            [
+              ["home", "概要"],
+              ["list", "掲示板"],
+              ["activity", "活動履歴"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              aria-pressed={mode === value}
+              onClick={() => openMode(value)}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+        {!rows && !showActivity && !error && (
+          <p role="status">進捗を読み込み中…</p>
+        )}
+        {mode === "home" && rows && (
           <>
-            <nav className="work-nav" aria-label="プロジェクトの表示">
-              {(
-                [
-                  ["home", "概要"],
-                  ["list", "掲示板"],
-                  ["activity", "活動履歴"],
-                ] as const
-              ).map(([value, label]) => (
-                <button
-                  key={value}
-                  aria-pressed={mode === value}
-                  onClick={() => openMode(value)}
-                >
-                  {label}
-                </button>
-              ))}
-            </nav>
-            {mode === "home" && (
-              <>
-                {decisions.length > 0 && (
-                  <section
-                    className="work-decisions"
-                    aria-labelledby="decisions-heading"
-                  >
-                    <h2 id="decisions-heading">
-                      <Icon name="chat" />
-                      回答待ち <span>{decisions.length}</span>
-                    </h2>
-                    {decisions.map((p) => (
-                      <article className="decision-request" key={p.id}>
-                        <button
-                          className="project-link"
-                          onClick={() => onOpen(p.id)}
-                        >
-                          {p.title}
-                          <Icon name="right" />
-                        </button>
-                        <h3>{p.question!.question}</h3>
-                        <ProjectAnswer
-                          key={p.question!.entryId}
-                          question={p.question!}
-                          busy={!!busy}
-                          onAnswer={(value) => void decide(p, value)}
-                        />
-                        {p.summary ||
-                        (p.assessment &&
-                          "sources" in p.assessment &&
-                          p.assessment.sources?.length) ? (
-                          <details className="decision-context">
-                            <summary>背景</summary>
-                            {p.summary && <p>{p.summary}</p>}
-                            {p.assessment &&
-                              "sources" in p.assessment &&
-                              p.assessment.sources?.map(({ label, quote }) => (
-                                <blockquote className="work-source" key={quote}>
-                                  <strong>{label}</strong>
-                                  {quote}
-                                </blockquote>
-                              ))}
-                          </details>
-                        ) : null}
-                      </article>
-                    ))}
-                  </section>
-                )}
-                {current.length === 0 ? (
-                  <section className="work-blank">
-                    <Icon name="chat" />
-                    <h2>案件はまだありません</h2>
-                  </section>
-                ) : (
-                  <div className="work-columns">
-                    <section
-                      aria-labelledby="work-running-heading"
-                      className="work-column"
-                    >
-                      <h2 id="work-running-heading">
-                        <Icon name="fork" />
-                        進行中 <span>{working.length}</span>
-                      </h2>
-                      {working.length ? (
-                        working.map(card)
-                      ) : (
-                        <p className="work-empty">進行中の案件はありません</p>
-                      )}
-                      {stopped.length > 0 && (
-                        <section className="work-stopped">
-                          <h2>
-                            要確認 <span>{stopped.length}</span>
-                          </h2>
-                          {stopped.map(card)}
-                        </section>
-                      )}
-                      {drafts.length > 0 && (
-                        <section className="work-stopped">
-                          <h2>
-                            依頼前 <span>{drafts.length}</span>
-                          </h2>
-                          {drafts.map(card)}
-                        </section>
-                      )}
-                    </section>
-                    <section
-                      aria-labelledby="work-results-heading"
-                      className="work-column"
-                    >
-                      <h2 id="work-results-heading">
-                        <Icon name="file" />
-                        成果物 <span>{groups.delivered.length}</span>
-                      </h2>
-                      {groups.delivered.length ? (
-                        groups.delivered.slice(0, 4).map(card)
-                      ) : (
-                        <p className="work-empty">まだ成果物はありません</p>
-                      )}
-                      {groups.delivered.length > 4 && (
-                        <button
-                          className="btn-text theme-primary"
-                          onClick={() => {
-                            setFilter("delivered");
-                            openMode("list");
-                          }}
-                        >
-                          すべての成果物
-                        </button>
-                      )}
-                    </section>
-                  </div>
-                )}
-              </>
-            )}
-            {mode === "activity" && (
-              <section aria-label="最近の報告">
-                {activity ? (
-                  <RecentPosts posts={activity} onOpen={onOpen} />
-                ) : (
-                  !error && <p role="status">報告を読み込み中…</p>
-                )}
-              </section>
-            )}
-            {mode === "list" && (
-              <section aria-label="案件掲示板">
-                <div
-                  className="portfolio-filter"
-                  role="group"
-                  aria-label="表示する案件"
-                >
-                  {(
-                    [
-                      "all",
-                      "decision",
-                      "active",
-                      "delivered",
-                      "archived",
-                    ] as const
-                  ).map((value, i) => (
+            {decisions.length > 0 && (
+              <section
+                className="work-decisions"
+                aria-labelledby="decisions-heading"
+              >
+                <h2 id="decisions-heading">
+                  <Icon name="chat" />
+                  回答待ち <span>{decisions.length}</span>
+                </h2>
+                {decisions.map((p) => (
+                  <article className="decision-request" key={p.id}>
                     <button
-                      key={value}
-                      aria-pressed={filter === value}
-                      onClick={() => setFilter(value)}
+                      className="project-link"
+                      onClick={() => onOpen(p.id)}
                     >
-                      {
-                        ["すべて", "回答待ち", "対応中", "完了", "アーカイブ"][
-                          i
-                        ]
-                      }{" "}
-                      <span>{groups[value].length}</span>
+                      {p.title}
+                      <Icon name="right" />
                     </button>
-                  ))}
-                </div>
-                {visible.length ? (
-                  <TopicBoard rows={visible} onOpen={onOpen} />
-                ) : (
-                  <p className="work-empty">該当する案件はありません。</p>
-                )}
+                    <h3>{p.question!.question}</h3>
+                    <ProjectAnswer
+                      key={p.question!.entryId}
+                      question={p.question!}
+                      busy={!!busy}
+                      onAnswer={(value) => void decide(p, value)}
+                    />
+                    {p.summary ||
+                    (p.assessment &&
+                      "sources" in p.assessment &&
+                      p.assessment.sources?.length) ? (
+                      <details className="decision-context">
+                        <summary>背景</summary>
+                        {p.summary && <p>{p.summary}</p>}
+                        {p.assessment &&
+                          "sources" in p.assessment &&
+                          p.assessment.sources?.map(({ label, quote }) => (
+                            <blockquote className="work-source" key={quote}>
+                              <strong>{label}</strong>
+                              {quote}
+                            </blockquote>
+                          ))}
+                      </details>
+                    ) : null}
+                  </article>
+                ))}
               </section>
+            )}
+            {current.length === 0 ? (
+              <section className="work-blank">
+                <Icon name="chat" />
+                <h2>案件はまだありません</h2>
+              </section>
+            ) : (
+              <div className="work-columns">
+                <section
+                  aria-labelledby="work-running-heading"
+                  className="work-column"
+                >
+                  <h2 id="work-running-heading">
+                    <Icon name="fork" />
+                    進行中 <span>{working.length}</span>
+                  </h2>
+                  {working.length ? (
+                    working.map(card)
+                  ) : (
+                    <p className="work-empty">進行中の案件はありません</p>
+                  )}
+                  {stopped.length > 0 && (
+                    <section className="work-stopped">
+                      <h2>
+                        要確認 <span>{stopped.length}</span>
+                      </h2>
+                      {stopped.map(card)}
+                    </section>
+                  )}
+                  {drafts.length > 0 && (
+                    <section className="work-stopped">
+                      <h2>
+                        依頼前 <span>{drafts.length}</span>
+                      </h2>
+                      {drafts.map(card)}
+                    </section>
+                  )}
+                </section>
+                <section
+                  aria-labelledby="work-results-heading"
+                  className="work-column"
+                >
+                  <h2 id="work-results-heading">
+                    <Icon name="file" />
+                    成果物 <span>{groups.delivered.length}</span>
+                  </h2>
+                  {groups.delivered.length ? (
+                    groups.delivered.slice(0, 4).map(card)
+                  ) : (
+                    <p className="work-empty">まだ成果物はありません</p>
+                  )}
+                  {groups.delivered.length > 4 && (
+                    <button
+                      className="btn-text theme-primary"
+                      onClick={() => openMode("list", "delivered", "")}
+                    >
+                      すべての成果物
+                    </button>
+                  )}
+                </section>
+              </div>
             )}
           </>
+        )}
+        {mode === "activity" && (
+          <section aria-label="最近の報告">
+            {activity ? (
+              <RecentPosts posts={activity} onOpen={onOpen} />
+            ) : (
+              !error && <p role="status">報告を読み込み中…</p>
+            )}
+          </section>
+        )}
+        {mode === "list" && rows && (
+          <section aria-label="案件掲示板">
+            <div className="board-toolbar">
+              <div
+                className="board-search"
+                role="search"
+                aria-label="案件の検索"
+              >
+                <Icon name="search" />
+                <input
+                  type="search"
+                  className="form-control"
+                  aria-label="案件を検索"
+                  ref={searchInput}
+                  title="案件名・依頼の冒頭・進捗から検索"
+                  placeholder="案件を検索"
+                  value={query}
+                  onChange={(event) => updateQuery(event.target.value)}
+                />
+              </div>
+              <select
+                className="form-control board-filter-select"
+                aria-label="表示する案件"
+                value={filter}
+                onChange={(event) =>
+                  setFilter(event.target.value as BoardFilter)
+                }
+              >
+                {boardFilters.map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label} ({groups[value].length})
+                  </option>
+                ))}
+              </select>
+              <div
+                className="portfolio-filter"
+                role="group"
+                aria-label="表示する案件"
+              >
+                {boardFilters.map(([value, label]) => (
+                  <button
+                    key={value}
+                    aria-pressed={filter === value}
+                    onClick={() => setFilter(value)}
+                  >
+                    {label} <span>{groups[value].length}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            {visible.length ? (
+              <TopicBoard
+                rows={visible}
+                focusProject={focusProject}
+                onOpen={onOpen}
+              />
+            ) : (
+              <div className="work-empty" role="status">
+                {terms.length ? (
+                  <>
+                    検索条件に一致する案件はありません。{" "}
+                    <button
+                      className="btn-text theme-primary btn-sm"
+                      onClick={() => {
+                        updateQuery("");
+                        searchInput.current?.focus();
+                      }}
+                    >
+                      検索をクリア
+                    </button>
+                  </>
+                ) : (
+                  "該当する案件はありません。"
+                )}
+              </div>
+            )}
+          </section>
         )}
       </div>
     </main>

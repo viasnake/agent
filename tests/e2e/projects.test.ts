@@ -196,20 +196,76 @@ test("one directive starts a project; the portfolio shows independent teams and 
     await dash.getByRole("button", { name: /^回答待ち 1$/ }).click();
     assert.equal(await board.locator("tbody tr").count(), 1);
     await dash.getByRole("button", { name: /^すべて 3$/ }).click();
+    const search = dash.getByRole("searchbox", { name: "案件を検索" });
+    await search.fill("再現テスト");
+    await board
+      .getByText("一覧が更新されるタイミングを再現テストで確かめます。")
+      .waitFor();
+    assert.equal(await board.locator("tbody tr").count(), 1);
+    await dash.getByRole("button", { name: /^完了 0$/ }).click();
+    await dash.getByRole("button", { name: "検索をクリア" }).click();
+    await board.getByRole("link", { name: "障害後の問い合わせ案内" }).waitFor();
+    assert.equal(await board.locator("tbody tr").count(), 1);
+    await dash.getByRole("button", { name: /^すべて 3$/ }).click();
     for (const width of [390, 1320]) {
       await page.setViewportSize({ width, height: 900 });
+      if (width === 390) {
+        const states = dash.getByRole("combobox", { name: "表示する案件" });
+        await states.selectOption("decision");
+        assert.equal(await board.locator("tbody tr").count(), 1);
+        await states.selectOption("all");
+      }
       assert.ok(
         await dash.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
       );
     }
-    await board.getByRole("link", { name: "障害後の問い合わせ案内" }).click();
+    await dash.getByRole("button", { name: /^完了 1$/ }).click();
+    await search.fill("問い合わせ");
+    const boardUrl = new URL(page.url());
+    assert.equal(boardUrl.searchParams.get("filter"), "delivered");
+    assert.equal(boardUrl.searchParams.get("q"), "問い合わせ");
+    const deliveredLink = board.getByRole("link", {
+      name: "障害後の問い合わせ案内",
+    });
+    await deliveredLink.click();
     const intro = page.getByLabel("スレッドの概要");
     await intro.getByText("本文を読む", { exact: true }).click();
     await intro.getByRole("heading", { name: "お問い合わせの際に" }).waitFor();
+    await page.goBack();
+    await deliveredLink.waitFor();
+    assert.equal(page.url(), boardUrl.href);
+    await until(() =>
+      deliveredLink.evaluate((link) => link === document.activeElement),
+    );
+    assert.equal(await search.inputValue(), "問い合わせ");
+    assert.equal(
+      await dash
+        .getByRole("button", { name: /^完了 1$/ })
+        .getAttribute("aria-pressed"),
+      "true",
+    );
+    await page.goForward();
+    await intro.waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("project"), complete.id);
+    await page.reload();
     await intro.getByRole("button", { name: "掲示板" }).click();
-    await board.waitFor();
+    await deliveredLink.waitFor();
+    assert.equal(page.url(), boardUrl.href);
+    await page.reload();
+    await deliveredLink.waitFor();
+    assert.equal(await search.inputValue(), "問い合わせ");
+    await search.fill("");
+    await dash.getByRole("button", { name: /^すべて 3$/ }).click();
     await dash.getByRole("button", { name: "活動履歴" }).click();
+    let portfolioRequests = 0;
+    await page.route("**/api/project-dashboard", async (route) => {
+      portfolioRequests++;
+      await route.abort();
+    });
+    await page.reload();
     await dash.locator(".recent-posts .post-question").waitFor();
+    assert.equal(portfolioRequests, 0);
+    await page.unroute("**/api/project-dashboard");
     await dash.locator(".recent-posts .post-start").first().waitFor();
     await dash.getByRole("button", { name: "概要", exact: true }).click();
     for (const width of [1320, 390]) {

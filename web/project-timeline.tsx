@@ -203,6 +203,7 @@ function combine(rows: ProjectPost[], added: ProjectPost[]) {
 export function ProjectTimeline({
   project,
   onBoard,
+  boardLabel,
   latest,
   question,
   disabled,
@@ -213,6 +214,7 @@ export function ProjectTimeline({
 }: {
   project: NonNullable<View["project"]>;
   onBoard: () => void;
+  boardLabel: string;
   latest: TimelinePage;
   question?: PendingQuestion;
   disabled: boolean;
@@ -295,7 +297,7 @@ export function ProjectTimeline({
               onClick={onBoard}
             >
               <Icon name="left" />
-              掲示板
+              {boardLabel}
             </button>
             <span>{project.postCount} 投稿</span>
           </div>

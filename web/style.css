@@ -1672,6 +1672,20 @@ button {
   gap: 12px;
   margin-bottom: 14px;
 }
+.project-delivery-history {
+  margin-bottom: 2rem;
+}
+.project-delivery-history .project-deliverable > summary {
+  width: 100%;
+}
+.delivery-summary {
+  flex: 1;
+  min-width: 0;
+}
+.delivery-summary small {
+  color: var(--bs-fg-2);
+  font-weight: normal;
+}
 .files-section-heading svg,
 .git-review-repo > svg,
 .git-review-pane-heading > svg,
@@ -2593,6 +2607,35 @@ button {
 }
 
 /* Thread index and opening post */
+.board-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.board-toolbar .portfolio-filter {
+  margin: 0;
+}
+.board-filter-select {
+  display: none;
+}
+.board-search {
+  flex: 1 1 14rem;
+  position: relative;
+}
+.board-search > svg {
+  position: absolute;
+  inset-inline-start: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1rem;
+  height: 1rem;
+  color: var(--bs-fg-2);
+  pointer-events: none;
+}
+.board-search input {
+  padding-inline-start: 2.25rem;
+}
 .topic-board {
   width: 100%;
   table-layout: fixed;
@@ -2766,6 +2809,18 @@ button {
 }
 
 @container (max-width: 550px) {
+  .board-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  .board-toolbar .portfolio-filter {
+    display: none;
+  }
+  .board-filter-select {
+    display: block;
+    width: auto;
+  }
   .topic-board thead {
     position: absolute;
     width: 1px;

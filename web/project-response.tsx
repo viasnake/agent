@@ -1,7 +1,8 @@
 import { api } from "./api.js";
 import { Icon } from "./icons.js";
+import { useNotify } from "./notifications.js";
 import type { TimelinePage } from "../src/project-timeline.js";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { PendingQuestion } from "../src/choices.js";
 import { ConversationId, MarkdownText } from "./messages.js";
 
@@ -71,13 +72,17 @@ export function ProjectDeliverable({
   text,
   detail,
   postId,
+  summary = "本文を読む",
 }: {
   session: string;
   text?: string;
   detail?: string;
   postId?: number;
+  summary?: ReactNode;
 }) {
+  const notify = useNotify();
   const [open, setOpen] = useState(false),
+    [attempt, setAttempt] = useState(0),
     [loaded, setLoaded] = useState<TimelinePage["posts"][number]>(),
     [error, setError] = useState("");
   useEffect(() => {
@@ -107,7 +112,7 @@ export function ProjectDeliverable({
           );
       });
     return () => abort.abort();
-  }, [open, text, loaded, session, postId]);
+  }, [open, text, loaded, session, postId, attempt]);
   const body = text ?? loaded?.deliverable,
     evidence = detail ?? loaded?.detail;
   return (
@@ -117,12 +122,26 @@ export function ProjectDeliverable({
     >
       <summary>
         <Icon name="file" />
-        本文を読む
+        {summary}
         <Icon name="chevron" />
       </summary>
       {open &&
         (body ? (
           <div className="delivered-sheet">
+            <button
+              type="button"
+              className="btn-text theme-secondary btn-sm"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(body);
+                  notify("納品本文をコピーしました");
+                } catch {
+                  notify("コピーできませんでした", true);
+                }
+              }}
+            >
+              <Icon name="copy" /> Markdownをコピー
+            </button>
             <ConversationId.Provider value={session}>
               <MarkdownText text={body} finalAnswer />
             </ConversationId.Provider>
@@ -136,6 +155,15 @@ export function ProjectDeliverable({
         ) : (
           <p role={error ? "alert" : "status"}>
             {error || "本文を読み込み中…"}
+            {error && (
+              <button
+                type="button"
+                className="btn-text theme-primary btn-sm"
+                onClick={() => setAttempt((n) => n + 1)}
+              >
+                再試行
+              </button>
+            )}
           </p>
         ))}
     </details>

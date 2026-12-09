@@ -503,6 +503,14 @@ export async function createServer(
   app.get("/api/project-dashboard/activity", async () =>
     safe({ posts: await service.recentProjectPosts() }),
   );
+  app.get("/api/conversations/:id/deliveries", async (request) => {
+    const { before } = z
+      .object({ before: z.coerce.number().int().positive().optional() })
+      .parse(request.query);
+    return safe(
+      await service.deliveries(identifier.parse(request.params).id, before),
+    );
+  });
   app.get("/api/conversations/:id/timeline", async (request) => {
     const { before, limit } = z
       .object({
