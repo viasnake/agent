@@ -89,7 +89,7 @@ test("one directive starts a project; the portfolio shows independent teams and 
     return fauxAssistantMessage(
       JSON.stringify({
         action: "report",
-        summary: "確認結果を責任者に提出しました。",
+        summary: "確認結果を進行役に提出しました。",
       }),
     );
   };
@@ -130,7 +130,7 @@ test("one directive starts a project; the portfolio shows independent teams and 
     });
     await page.goto(origin);
     await page.getByRole("button", { name: "概要" }).waitFor();
-    await page.getByRole("button", { name: "新しい依頼" }).click();
+    await page.getByRole("button", { name: "新しいプロジェクト" }).click();
     await page.getByRole("heading", { name: "何を依頼しますか？" }).waitFor();
     await page
       .locator("#message")
@@ -163,7 +163,7 @@ test("one directive starts a project; the portfolio shows independent teams and 
     await dash.getByText("背景", { exact: true }).click();
     await background.waitFor();
     await dash.getByText("背景", { exact: true }).click();
-    await dash.getByText("本文を読む", { exact: true }).click();
+    await dash.getByText("納品文書を読む", { exact: true }).click();
     await dash.getByRole("heading", { name: "お問い合わせの際に" }).waitFor();
     const proof = dash.locator(".delivered-proof");
     assert.equal(await proof.locator("p").isVisible(), false);
@@ -173,46 +173,65 @@ test("one directive starts a project; the portfolio shows independent teams and 
       await dash.locator(".delivered-proof").innerText(),
       /依頼 · 請求番号と発行日を添えて/,
     );
-    await dash.getByRole("button", { name: "掲示板" }).click();
+    await dash.getByRole("button", { name: "一覧", exact: true }).click();
     await page.reload();
-    const board = dash.getByRole("table", { name: "スレッド一覧" });
-    await board.getByRole("link", { name: "障害後の問い合わせ案内" }).waitFor();
-    assert.equal(new URL(page.url()).searchParams.get("projects"), "board");
-    assert.equal(await board.locator("tbody tr").count(), 3);
-    const times = await board
+    const projectList = dash.getByRole("table", { name: "プロジェクト一覧" });
+    await projectList
+      .getByRole("link", { name: "障害後の問い合わせ案内" })
+      .waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("projects"), "list");
+    assert.equal(await projectList.locator("tbody tr").count(), 3);
+    const times = await projectList
       .locator("time")
       .evaluateAll((elements) =>
         elements.map((el) => el.getAttribute("datetime")),
       );
     assert.deepEqual(times, [...times].sort().reverse());
-    const pendingRow = board
-      .getByRole("row")
-      .filter({ hasText: "次回リリースの告知を準備" });
-    const pendingView = await f.service.view(first.id);
-    assert.equal(
-      await pendingRow.locator(".topic-count").innerText(),
-      String(pendingView.timeline!.posts.at(-1)!.id),
+    assert.deepEqual(
+      await projectList.getByRole("columnheader").allTextContents(),
+      ["プロジェクト名", "状態", "最終更新"],
     );
+    const legacyList = new URL(page.url());
+    legacyList.search = new URLSearchParams({
+      projects: "board",
+      filter: "decision",
+      q: "告知",
+    }).toString();
+    await page.goto(legacyList.href);
+    await projectList
+      .getByRole("link", { name: "次回リリースの告知を準備" })
+      .waitFor();
+    assert.equal(await projectList.locator("tbody tr").count(), 1);
+    assert.equal(
+      await dash
+        .getByRole("searchbox", { name: "プロジェクトを検索" })
+        .inputValue(),
+      "告知",
+    );
+    await dash.getByRole("searchbox", { name: "プロジェクトを検索" }).fill("");
+    assert.equal(new URL(page.url()).searchParams.get("projects"), "list");
     await dash.getByRole("button", { name: /^回答待ち 1$/ }).click();
-    assert.equal(await board.locator("tbody tr").count(), 1);
-    await dash.getByRole("button", { name: /^すべて 3$/ }).click();
-    const search = dash.getByRole("searchbox", { name: "案件を検索" });
+    assert.equal(await projectList.locator("tbody tr").count(), 1);
+    await dash.getByRole("button", { name: /^アーカイブ以外 3$/ }).click();
+    const search = dash.getByRole("searchbox", { name: "プロジェクトを検索" });
     await search.fill("再現テスト");
-    await board
+    await projectList
       .getByText("一覧が更新されるタイミングを再現テストで確かめます。")
       .waitFor();
-    assert.equal(await board.locator("tbody tr").count(), 1);
+    assert.equal(await projectList.locator("tbody tr").count(), 1);
     await dash.getByRole("button", { name: /^完了 0$/ }).click();
     await dash.getByRole("button", { name: "検索をクリア" }).click();
-    await board.getByRole("link", { name: "障害後の問い合わせ案内" }).waitFor();
-    assert.equal(await board.locator("tbody tr").count(), 1);
-    await dash.getByRole("button", { name: /^すべて 3$/ }).click();
+    await projectList
+      .getByRole("link", { name: "障害後の問い合わせ案内" })
+      .waitFor();
+    assert.equal(await projectList.locator("tbody tr").count(), 1);
+    await dash.getByRole("button", { name: /^アーカイブ以外 3$/ }).click();
     for (const width of [390, 1320]) {
       await page.setViewportSize({ width, height: 900 });
       if (width === 390) {
-        const states = dash.getByRole("combobox", { name: "表示する案件" });
+        const states = dash.getByRole("combobox", { name: "表示対象" });
         await states.selectOption("decision");
-        assert.equal(await board.locator("tbody tr").count(), 1);
+        assert.equal(await projectList.locator("tbody tr").count(), 1);
         await states.selectOption("all");
       }
       assert.ok(
@@ -221,19 +240,19 @@ test("one directive starts a project; the portfolio shows independent teams and 
     }
     await dash.getByRole("button", { name: /^完了 1$/ }).click();
     await search.fill("問い合わせ");
-    const boardUrl = new URL(page.url());
-    assert.equal(boardUrl.searchParams.get("filter"), "delivered");
-    assert.equal(boardUrl.searchParams.get("q"), "問い合わせ");
-    const deliveredLink = board.getByRole("link", {
+    const listUrl = new URL(page.url());
+    assert.equal(listUrl.searchParams.get("filter"), "delivered");
+    assert.equal(listUrl.searchParams.get("q"), "問い合わせ");
+    const deliveredLink = projectList.getByRole("link", {
       name: "障害後の問い合わせ案内",
     });
     await deliveredLink.click();
-    const intro = page.getByLabel("スレッドの概要");
-    await intro.getByText("本文を読む", { exact: true }).click();
+    const intro = page.getByLabel("プロジェクトの概要");
+    await intro.getByText("納品文書を読む", { exact: true }).click();
     await intro.getByRole("heading", { name: "お問い合わせの際に" }).waitFor();
     await page.goBack();
     await deliveredLink.waitFor();
-    assert.equal(page.url(), boardUrl.href);
+    assert.equal(page.url(), listUrl.href);
     await until(() =>
       deliveredLink.evaluate((link) => link === document.activeElement),
     );
@@ -248,14 +267,14 @@ test("one directive starts a project; the portfolio shows independent teams and 
     await intro.waitFor();
     assert.equal(new URL(page.url()).searchParams.get("project"), complete.id);
     await page.reload();
-    await intro.getByRole("button", { name: "掲示板" }).click();
+    await intro.getByRole("button", { name: "プロジェクト一覧" }).click();
     await deliveredLink.waitFor();
-    assert.equal(page.url(), boardUrl.href);
+    assert.equal(page.url(), listUrl.href);
     await page.reload();
     await deliveredLink.waitFor();
     assert.equal(await search.inputValue(), "問い合わせ");
     await search.fill("");
-    await dash.getByRole("button", { name: /^すべて 3$/ }).click();
+    await dash.getByRole("button", { name: /^アーカイブ以外 3$/ }).click();
     await dash.getByRole("button", { name: "活動履歴" }).click();
     let portfolioRequests = 0;
     await page.route("**/api/project-dashboard", async (route) => {
@@ -299,7 +318,7 @@ test("one directive starts a project; the portfolio shows independent teams and 
     await until(async () =>
       (await f.service.projects()).every((p) => p.status === "delivered"),
     );
-    await dash.getByRole("button", { name: "掲示板" }).click();
+    await dash.getByRole("button", { name: "一覧", exact: true }).click();
     await page.getByRole("button", { name: /完了 3/ }).click();
     await dash
       .getByRole("link", { name: "次回リリースの告知を準備", exact: true })
@@ -308,7 +327,7 @@ test("one directive starts a project; the portfolio shows independent teams and 
       .locator("#title")
       .getByText("次回リリースの告知を準備", { exact: true })
       .waitFor();
-    const stream = page.getByLabel("案件のタイムライン");
+    const stream = page.getByLabel("進捗の履歴");
     await stream
       .getByText("既存ユーザー向けの案内が完成しました。", { exact: true })
       .waitFor();
@@ -325,7 +344,7 @@ test("one directive starts a project; the portfolio shows independent teams and 
       0,
     );
     await page.getByRole("tab", { name: "会話", exact: true }).click();
-    await page.getByText("担当 2 人", { exact: false }).last().click();
+    await page.getByText("作業分担 2 件", { exact: false }).last().click();
     await page
       .getByText("告知本文の初稿をまとめました。", { exact: true })
       .last()
@@ -338,7 +357,7 @@ test("one directive starts a project; the portfolio shows independent teams and 
   }
 });
 
-test("project timeline retains the reader's place, accepts a decision inline and replays the same posts", async () => {
+test("project timeline retains the reader's place, accepts a decision inline and restores progress on reload", async () => {
   const f = await fixture();
   const { id } = await f.service.create(
     randomUUID(),
@@ -418,28 +437,47 @@ test("project timeline retains the reader's place, accepts a decision inline and
     });
     await page.goto(origin);
     await page.locator(`[data-session-id="${id}"] .conversation-item`).click();
-    const stream = page.getByLabel("案件のタイムライン");
-    const request = page.locator(".topic-request");
-    await request.locator("summary").click();
-    await request
+    const stream = page.getByLabel("進捗の履歴");
+    const overview = page.getByLabel("プロジェクトの概要");
+    const firstRequest = overview.getByText("最初の依頼", { exact: true });
+    await firstRequest.click();
+    await overview
       .locator("p")
       .filter({ hasText: "請求書が二重に発行される原因を調べ" })
       .waitFor();
     assert.equal(await stream.locator(".post-directive").count(), 0);
-    await request.locator("summary").click();
+    await firstRequest.click();
     const start = stream.locator(".start-notice").first();
     await start.locator("summary").click();
     await start.locator("p").waitFor();
     await start.locator("summary").click();
     assert.equal(
       await page
-        .getByRole("tab", { name: "スレッド" })
+        .getByRole("tab", { name: "進捗" })
         .getAttribute("aria-selected"),
       "true",
     );
     await stream.evaluate((el) => (el.scrollTop = 0));
-    await stream.getByRole("button", { name: "以前の投稿" }).click();
-    await stream.locator(".post-directive").waitFor({ state: "attached" });
+    const earlier = stream.getByRole("button", {
+      name: "以前の履歴を読み込む",
+    });
+    await page.route("**/timeline?before=*", (route) => route.abort(), {
+      times: 1,
+    });
+    await earlier.click();
+    await stream
+      .getByRole("alert")
+      .filter({
+        hasText: "以前の履歴を読み込めませんでした。もう一度お試しください。",
+      })
+      .waitFor();
+    await earlier.click();
+    const directive = stream.locator(".post-directive");
+    await directive
+      .getByText("依頼", { exact: true })
+      .waitFor({ state: "attached" });
+    assert.equal(await directive.locator("strong").innerText(), "あなた");
+    assert.equal(await stream.getByRole("alert").count(), 0);
     const before = await stream.evaluate((el) => el.scrollTop);
     assert.ok(before > 0);
     await page.locator("#message").fill("請求番号の範囲も確認してください");
@@ -473,7 +511,7 @@ test("project timeline retains the reader's place, accepts a decision inline and
       );
     }
     await page.getByRole("tab", { name: "会話", exact: true }).click();
-    await page.getByRole("tab", { name: "スレッド" }).click();
+    await page.getByRole("tab", { name: "進捗" }).click();
     assert.equal(
       await page.locator("#message").inputValue(),
       "請求番号の範囲も確認してください",

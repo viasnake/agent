@@ -44,7 +44,7 @@ export function ProjectTeamStatus({
       <summary>
         <span>
           {p.members.length
-            ? `担当 ${p.members.length} 人`
+            ? `作業分担 ${p.members.length} 件`
             : hasReview
               ? "検証記録"
               : "進捗"}
@@ -62,7 +62,7 @@ export function ProjectTeamStatus({
           {p.assessment.verdict === "checking"
             ? "確認中"
             : p.assessment.verdict === "revise"
-              ? "責任者へ差し戻し"
+              ? "進行役へ差し戻し"
               : "確認済み"}
           {p.assessment.reason && " · " + p.assessment.reason}
         </p>
@@ -130,7 +130,7 @@ function normalizeSearch(text: string) {
   return text.normalize("NFKC").toLowerCase();
 }
 
-function TopicBoard({
+function ProjectList({
   rows,
   focusProject,
   onOpen,
@@ -144,24 +144,17 @@ function TopicBoard({
     if (focusProject && document.activeElement === document.body)
       returnLink.current?.focus();
   }, [focusProject]);
-  const topics = [...rows].sort(
-    (a, b) =>
-      (b.lastPostedAt ?? 0) - (a.lastPostedAt ?? 0) ||
-      b.updatedAt - a.updatedAt ||
-      a.id.localeCompare(b.id),
-  );
   return (
-    <table className="topic-board" aria-label="スレッド一覧">
+    <table className="project-list" aria-label="プロジェクト一覧">
       <thead>
         <tr>
-          <th scope="col">スレッド</th>
+          <th scope="col">プロジェクト名</th>
           <th scope="col">状態</th>
-          <th scope="col">投稿数</th>
-          <th scope="col">最終投稿</th>
+          <th scope="col">最終更新</th>
         </tr>
       </thead>
       <tbody>
-        {topics.map((p) => {
+        {rows.map((p) => {
           const excerpt = projectExcerpt(p);
           return (
             <tr key={p.id}>
@@ -188,15 +181,10 @@ function TopicBoard({
               <td>
                 <StateLabel status={p.status} />
               </td>
-              <td className="topic-count">{p.postCount}</td>
               <td>
-                {p.lastPostedAt ? (
-                  <time dateTime={new Date(p.lastPostedAt).toISOString()}>
-                    {updatedTime.format(p.lastPostedAt)}
-                  </time>
-                ) : (
-                  "—"
-                )}
+                <time dateTime={new Date(p.updatedAt).toISOString()}>
+                  {updatedTime.format(p.updatedAt)}
+                </time>
               </td>
             </tr>
           );
@@ -278,18 +266,22 @@ function ProjectCard({
 }
 
 type DashboardMode = "home" | "list" | "activity";
-const boardFilters = [
-  ["all", "すべて"],
+const projectFilters = [
+  ["all", "アーカイブ以外"],
   ["decision", "回答待ち"],
-  ["active", "対応中"],
+  ["active", "未完了"],
   ["delivered", "完了"],
   ["archived", "アーカイブ"],
 ] as const;
-type BoardFilter = (typeof boardFilters)[number][0];
+type ProjectFilter = (typeof projectFilters)[number][0];
 
 export function dashboardMode(search: string): DashboardMode {
   const key = new URLSearchParams(search).get("projects");
-  return key === "board" ? "list" : key === "activity" ? "activity" : "home";
+  return key === "list" || key === "board"
+    ? "list"
+    : key === "activity"
+      ? "activity"
+      : "home";
 }
 
 export function ProjectDashboard({
@@ -311,7 +303,7 @@ export function ProjectDashboard({
   const searchInput = useRef<HTMLInputElement>(null);
   const params = new URLSearchParams(search);
   const key = params.get("filter");
-  const filter = boardFilters.find(([value]) => value === key)?.[0] ?? "all";
+  const filter = projectFilters.find(([value]) => value === key)?.[0] ?? "all";
   const query = params.get("q") ?? "";
   const [activity, setActivity] = useState<PortfolioPost[] | null>(null);
   const [rows, setRows] = useState<ProjectRow[] | null>(null),
@@ -326,7 +318,7 @@ export function ProjectDashboard({
   ) {
     const base =
       value === "list"
-        ? "?projects=board"
+        ? "?projects=list"
         : value === "activity"
           ? "?projects=activity"
           : "?projects";
@@ -335,7 +327,7 @@ export function ProjectDashboard({
     if (nextQuery) conditions.set("q", nextQuery);
     onNavigate(base + (conditions.size ? "&" + conditions : ""), replace);
   }
-  function setFilter(value: BoardFilter) {
+  function setFilter(value: ProjectFilter) {
     openMode(mode, value, query, true);
   }
   function updateQuery(value: string) {
@@ -461,8 +453,14 @@ export function ProjectDashboard({
             <Icon name="menu" />
           </button>
           <h1 id="projects-heading">プロジェクト</h1>
-          <button className="btn-solid theme-primary" onClick={onNew}>
-            <Icon name="plus" /> 新しい依頼
+          <button
+            className="btn-solid theme-primary"
+            onClick={onNew}
+            aria-label="新しいプロジェクトを作成"
+          >
+            <Icon name="plus" />
+            <span className="project-create-label">新しいプロジェクト</span>
+            <span className="project-create-short">作成</span>
           </button>
         </header>
         {error && (
@@ -481,7 +479,7 @@ export function ProjectDashboard({
           {(
             [
               ["home", "概要"],
-              ["list", "掲示板"],
+              ["list", "一覧"],
               ["activity", "活動履歴"],
             ] as const
           ).map(([value, label]) => (
@@ -548,7 +546,7 @@ export function ProjectDashboard({
             {current.length === 0 ? (
               <section className="work-blank">
                 <Icon name="chat" />
-                <h2>案件はまだありません</h2>
+                <h2>プロジェクトはまだありません</h2>
               </section>
             ) : (
               <div className="work-columns">
@@ -563,7 +561,9 @@ export function ProjectDashboard({
                   {working.length ? (
                     working.map(card)
                   ) : (
-                    <p className="work-empty">進行中の案件はありません</p>
+                    <p className="work-empty">
+                      進行中のプロジェクトはありません
+                    </p>
                   )}
                   {stopped.length > 0 && (
                     <section className="work-stopped">
@@ -588,19 +588,19 @@ export function ProjectDashboard({
                 >
                   <h2 id="work-results-heading">
                     <Icon name="file" />
-                    成果物 <span>{groups.delivered.length}</span>
+                    完了報告 <span>{groups.delivered.length}</span>
                   </h2>
                   {groups.delivered.length ? (
                     groups.delivered.slice(0, 4).map(card)
                   ) : (
-                    <p className="work-empty">まだ成果物はありません</p>
+                    <p className="work-empty">完了報告はまだありません</p>
                   )}
                   {groups.delivered.length > 4 && (
                     <button
                       className="btn-text theme-primary"
                       onClick={() => openMode("list", "delivered", "")}
                     >
-                      すべての成果物
+                      完了報告をすべて見る
                     </button>
                   )}
                 </section>
@@ -609,43 +609,43 @@ export function ProjectDashboard({
           </>
         )}
         {mode === "activity" && (
-          <section aria-label="最近の報告">
+          <section aria-label="最近の活動">
             {activity ? (
               <RecentPosts posts={activity} onOpen={onOpen} />
             ) : (
-              !error && <p role="status">報告を読み込み中…</p>
+              !error && <p role="status">活動履歴を読み込み中…</p>
             )}
           </section>
         )}
         {mode === "list" && rows && (
-          <section aria-label="案件掲示板">
-            <div className="board-toolbar">
+          <section aria-label="プロジェクトの検索と一覧">
+            <div className="project-list-toolbar">
               <div
-                className="board-search"
+                className="project-list-search"
                 role="search"
-                aria-label="案件の検索"
+                aria-label="プロジェクトの検索"
               >
                 <Icon name="search" />
                 <input
                   type="search"
                   className="form-control"
-                  aria-label="案件を検索"
+                  aria-label="プロジェクトを検索"
                   ref={searchInput}
-                  title="案件名・依頼の冒頭・進捗から検索"
-                  placeholder="案件を検索"
+                  title="プロジェクト名・依頼の冒頭・進捗から検索"
+                  placeholder="検索"
                   value={query}
                   onChange={(event) => updateQuery(event.target.value)}
                 />
               </div>
               <select
-                className="form-control board-filter-select"
-                aria-label="表示する案件"
+                className="form-control project-filter-select"
+                aria-label="表示対象"
                 value={filter}
                 onChange={(event) =>
-                  setFilter(event.target.value as BoardFilter)
+                  setFilter(event.target.value as ProjectFilter)
                 }
               >
-                {boardFilters.map(([value, label]) => (
+                {projectFilters.map(([value, label]) => (
                   <option key={value} value={value}>
                     {label} ({groups[value].length})
                   </option>
@@ -654,9 +654,9 @@ export function ProjectDashboard({
               <div
                 className="portfolio-filter"
                 role="group"
-                aria-label="表示する案件"
+                aria-label="表示対象"
               >
-                {boardFilters.map(([value, label]) => (
+                {projectFilters.map(([value, label]) => (
                   <button
                     key={value}
                     aria-pressed={filter === value}
@@ -668,7 +668,7 @@ export function ProjectDashboard({
               </div>
             </div>
             {visible.length ? (
-              <TopicBoard
+              <ProjectList
                 rows={visible}
                 focusProject={focusProject}
                 onOpen={onOpen}
@@ -677,7 +677,7 @@ export function ProjectDashboard({
               <div className="work-empty" role="status">
                 {terms.length ? (
                   <>
-                    検索条件に一致する案件はありません。{" "}
+                    検索条件に一致するプロジェクトはありません。{" "}
                     <button
                       className="btn-text theme-primary btn-sm"
                       onClick={() => {
@@ -689,7 +689,7 @@ export function ProjectDashboard({
                     </button>
                   </>
                 ) : (
-                  "該当する案件はありません。"
+                  "該当するプロジェクトはありません。"
                 )}
               </div>
             )}

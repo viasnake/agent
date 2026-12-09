@@ -37,18 +37,20 @@ export function ProjectDeliveries({
       .then((page) => {
         if (!abort.signal.aborted) setResult({ before, page });
       })
-      .catch((e) => {
-        if (!abort.signal.aborted)
+      .catch((cause) => {
+        if (!abort.signal.aborted) {
           setError(
-            e instanceof Error ? e.message : "納品履歴を取得できませんでした",
+            "納品文書の一覧を読み込めませんでした。" +
+              (cause instanceof Error ? " " + cause.message : ""),
           );
+        }
       });
     return () => abort.abort();
   }, [session, latestDelivery, before, attempt]);
   return (
-    <section className="project-delivery-history" aria-label="納品履歴">
+    <section className="project-delivery-history" aria-label="納品文書">
       <div className="files-section-heading">
-        <h2 className="h5 m-0">納品履歴</h2>
+        <h2 className="h5 m-0">納品文書</h2>
       </div>
       {error && (
         <div role="alert">
@@ -62,12 +64,12 @@ export function ProjectDeliveries({
           </button>
         </div>
       )}
-      {!page && !error && <p role="status">納品履歴を読み込み中…</p>}
+      {!page && !error && <p role="status">納品文書の一覧を読み込み中…</p>}
       {page && !page.deliveries.length && (
         <p className="files-empty">
           {page.before || before
-            ? "この期間に納品された本文はありません。"
-            : "本文が納品されると、ここに表示されます。"}
+            ? "この期間の納品文書はありません。"
+            : "納品文書はまだありません。"}
         </p>
       )}
       {page?.deliveries.map((post) => (
@@ -79,7 +81,7 @@ export function ProjectDeliveries({
             <span className="delivery-summary text-break">
               <span className="d-block">{post.text}</span>
               <small className="d-block">
-                指示 {post.revision} ·{" "}
+                依頼の第{post.revision}版 ·{" "}
                 <time dateTime={new Date(post.at).toISOString()}>
                   {deliveredAt.format(post.at)}
                 </time>
@@ -89,14 +91,14 @@ export function ProjectDeliveries({
         />
       ))}
       {(before || page?.before) && (
-        <nav aria-label="納品履歴のページ" className="d-flex flex-wrap gap-2">
+        <nav aria-label="納品文書のページ" className="d-flex flex-wrap gap-2">
           <button
             type="button"
             className="btn-outline theme-secondary btn-sm"
             disabled={!before}
             onClick={() => setCursors((prev) => prev.slice(0, -1))}
           >
-            新しい履歴
+            新しい期間へ
           </button>
           <button
             type="button"
@@ -106,7 +108,7 @@ export function ProjectDeliveries({
               if (page?.before) setCursors([...cursors, page.before]);
             }}
           >
-            古い履歴
+            古い期間へ
           </button>
         </nav>
       )}

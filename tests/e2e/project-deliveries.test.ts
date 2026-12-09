@@ -74,12 +74,12 @@ test("a project keeps the original Markdown and its evidence available after a f
     });
     await page.goto(origin + "/?project=" + id);
     await page.getByRole("tab", { name: "ファイル", exact: true }).click();
-    const history = page.getByRole("region", { name: "納品履歴" });
+    const history = page.getByRole("region", { name: "納品文書" });
     const disclosure = history
       .locator("summary")
       .filter({ hasText: "問い合わせ案内" });
     await disclosure.waitFor();
-    assert.match(await disclosure.innerText(), /指示 1/);
+    assert.match(await disclosure.innerText(), /依頼の第1版/);
     const detailUrl = "**/timeline?before=*&limit=1";
     let reads = 0;
     await page.route(detailUrl, async (route) => {
@@ -94,10 +94,19 @@ test("a project keeps the original Markdown and its evidence available after a f
     });
     await disclosure.focus();
     await page.keyboard.press("Enter");
+    await history
+      .getByRole("alert")
+      .filter({ hasText: "納品文書の本文を読み込めませんでした。" })
+      .waitFor();
     await history.getByRole("button", { name: "再試行" }).click();
     await history.getByRole("heading", { name: "問い合わせ窓口" }).waitFor();
     assert.equal(reads, 2);
-    await history.getByRole("button", { name: "Markdownをコピー" }).click();
+    await history
+      .getByRole("button", { name: "本文を Markdown でコピー" })
+      .click();
+    await page
+      .getByText("本文を Markdown でコピーしました", { exact: true })
+      .waitFor();
     assert.equal(
       await page.evaluate(() => navigator.clipboard.readText()),
       body,

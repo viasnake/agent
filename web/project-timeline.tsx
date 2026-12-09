@@ -17,7 +17,7 @@ import { api, type View } from "./api.js";
 import { Icon } from "./icons.js";
 
 const kindLabel = {
-  directive: "指示",
+  directive: "依頼",
   assignment: "分担",
   start: "着手",
   progress: "進捗",
@@ -29,15 +29,15 @@ const kindLabel = {
   revision: "差し戻し",
   question: "質問",
   decision: "回答",
-  delivery: "納品",
+  delivery: "完了報告",
   interrupted: "中断",
   resume: "再開",
 };
 const actors = {
   user: "あなた",
-  lead: "責任者",
-  member: "担当",
-  reviewer: "照合担当",
+  lead: "進行役",
+  member: "作業担当",
+  reviewer: "レビュー担当",
   system: "システム",
 };
 const time = new Intl.DateTimeFormat("ja-JP", {
@@ -62,11 +62,10 @@ function Post({
   children?: ReactNode;
 }) {
   const name = post.name || actors[post.actor];
-  const number = !project && (
-    <span className="post-number" aria-label={`投稿 ${post.id}`}>
-      #{post.id}
-    </span>
-  );
+  const label =
+    post.kind === "directive" && post.revision > 1
+      ? "追加の指示"
+      : kindLabel[post.kind];
   const timestamp = (
     <time
       dateTime={new Date(post.at).toISOString()}
@@ -82,7 +81,6 @@ function Post({
           <summary>
             <span>{name}が着手</span>
             {timestamp}
-            {number}
             <Icon name="chevron" />
           </summary>
           <p>{post.text}</p>
@@ -97,32 +95,11 @@ function Post({
       }
       data-post-id={post.id}
     >
-      <div className="post-author">
-        <span className={"post-avatar actor-" + post.actor} aria-hidden="true">
-          {post.actor === "member" ? (
-            Array.from(name)[0]
-          ) : (
-            <Icon
-              name={
-                post.actor === "user"
-                  ? "chat"
-                  : post.actor === "reviewer"
-                    ? "check"
-                    : post.actor === "system"
-                      ? "settings"
-                      : "agent"
-              }
-            />
-          )}
-        </span>
-        {!project && <strong>{name}</strong>}
-      </div>
       <div className="post-main">
         <header>
-          {project && <strong>{name}</strong>}
-          <span className="post-kind">{kindLabel[post.kind]}</span>
+          <span className="post-kind">{label}</span>
+          <strong>{name}</strong>
           {timestamp}
-          {number}
           {project}
         </header>
         <p>{post.text}</p>
@@ -171,7 +148,7 @@ export function RecentPosts({
   onOpen: (id: string) => void;
 }) {
   if (!posts.length)
-    return <p className="project-empty">報告はまだありません</p>;
+    return <p className="project-empty">活動履歴はまだありません</p>;
   return (
     <div className="recent-posts">
       {posts.map(({ session, title, post }, i) => (
@@ -202,24 +179,24 @@ function combine(rows: ProjectPost[], added: ProjectPost[]) {
 }
 export function ProjectTimeline({
   project,
-  onBoard,
-  boardLabel,
+  onReturnToDashboard,
+  dashboardLabel,
   latest,
   question,
   disabled,
   onChoice,
-  onHistory,
+  onOpenChat,
   visible,
   active,
 }: {
   project: NonNullable<View["project"]>;
-  onBoard: () => void;
-  boardLabel: string;
+  onReturnToDashboard: () => void;
+  dashboardLabel: string;
   latest: TimelinePage;
   question?: PendingQuestion;
   disabled: boolean;
   onChoice: (id: number, index: number | string) => Promise<void>;
-  onHistory: () => void;
+  onOpenChat: () => void;
   visible: boolean;
   active: boolean;
 }) {
@@ -271,10 +248,8 @@ export function ProjectTimeline({
         anchor.current = { id: before, y: post.getBoundingClientRect().top };
       }
       setRows((previous) => combine(previous, page.posts));
-    } catch (e) {
-      setError(
-        e instanceof Error ? e.message : "以前の投稿を取得できませんでした",
-      );
+    } catch {
+      setError("以前の履歴を読み込めませんでした。もう一度お試しください。");
     } finally {
       setBusy(false);
     }
@@ -289,22 +264,21 @@ export function ProjectTimeline({
   );
   return (
     <div className="timeline-pane" hidden={!visible}>
-      <section className="topic-intro" aria-label="スレッドの概要">
-        <div className="topic-intro-inner">
-          <div className="topic-path">
+      <section className="project-intro" aria-label="プロジェクトの概要">
+        <div className="project-intro-inner">
+          <div className="project-path">
             <button
               className="btn-text theme-secondary btn-sm"
-              onClick={onBoard}
+              onClick={onReturnToDashboard}
             >
               <Icon name="left" />
-              {boardLabel}
+              {dashboardLabel}
             </button>
-            <span>{project.postCount} 投稿</span>
           </div>
           {request && (
-            <details className="topic-request">
+            <details className="project-request">
               <summary>
-                <b>{revised ? "現在の依頼" : "最初の依頼"}</b>
+                <b>{revised ? "追加の指示" : "最初の依頼"}</b>
                 <span>{request}</span>
                 <Icon name="chevron" />
               </summary>
@@ -318,7 +292,7 @@ export function ProjectTimeline({
             </details>
           )}
           {project.status === "delivered" && (
-            <div className="topic-result">
+            <div className="project-result">
               <strong>結論</strong>
               {project.summary && <p>{project.summary}</p>}
               {project.deliveryPost && (
@@ -335,7 +309,7 @@ export function ProjectTimeline({
       <div
         className="timeline-viewport"
         ref={viewport}
-        aria-label="案件のタイムライン"
+        aria-label="進捗の履歴"
         tabIndex={0}
         onScroll={(e) => {
           const el = e.currentTarget;
@@ -350,8 +324,8 @@ export function ProjectTimeline({
         <div className="timeline-stream">
           {!rows.length && (
             <div className="timeline-empty">
-              <p>投稿はまだありません</p>
-              <button className="btn-text theme-secondary" onClick={onHistory}>
+              <p>進捗はまだ記録されていません</p>
+              <button className="btn-text theme-secondary" onClick={onOpenChat}>
                 会話を開く
               </button>
             </div>
@@ -365,7 +339,7 @@ export function ProjectTimeline({
                   disabled={busy}
                   onClick={() => void earlier(post.id)}
                 >
-                  {busy ? "読み込み中…" : "以前の投稿"}
+                  {busy ? "読み込み中…" : "以前の履歴を読み込む"}
                 </button>
               )}
               {(!i ||

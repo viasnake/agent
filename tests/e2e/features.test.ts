@@ -424,7 +424,7 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
       .getByRole("button", { name: "アーカイブから戻す", exact: true })
       .click();
     await page
-      .getByRole("button", { name: "通常のセッションを表示", exact: true })
+      .getByRole("button", { name: "アーカイブ以外を表示", exact: true })
       .click();
     await more(b.id);
     await page

@@ -185,7 +185,7 @@ export class ProjectTeam {
       verdict ??= {
         verdict: "revise",
         reason:
-          "照合担当から有効な判定を取得できませんでした。対象と根拠を絞って再提出してください。",
+          "レビュー担当から有効な判定を取得できませんでした。対象と根拠を絞って再提出してください。",
       };
     } catch (error) {
       await this.update(
@@ -200,7 +200,7 @@ export class ProjectTeam {
         {
           kind: "revision",
           actor: "reviewer",
-          text: "報告内容を照合できず、責任者に差し戻しました。",
+          text: "報告内容を照合できず、進行役に差し戻しました。",
         },
       ).catch((e) => {
         if (!(e instanceof AppError)) throw e;
@@ -236,7 +236,7 @@ export class ProjectTeam {
         verdict = {
           verdict: "revise",
           reason:
-            "照合担当の根拠を元の依頼・実行記録で確認できませんでした。対象と結論を一次資料に照らし、本文と根拠を再提出してください。",
+            "レビュー担当の根拠を元の依頼・実行記録で確認できませんでした。対象と結論を一次資料に照らし、本文と根拠を再提出してください。",
         };
     }
     const reason = this.options.redact(verdict.reason);

@@ -120,7 +120,7 @@ export function SessionList({
         </label>
         <button
           className="btn-text theme-secondary btn-sm icon-button"
-          aria-label={archived ? "通常のセッションを表示" : "アーカイブを表示"}
+          aria-label={archived ? "アーカイブ以外を表示" : "アーカイブを表示"}
           title={archived ? "セッションに戻る" : "アーカイブ"}
           aria-pressed={archived}
           disabled={!!query.trim()}

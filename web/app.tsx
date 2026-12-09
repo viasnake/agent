@@ -67,9 +67,9 @@ import { Icon } from "./icons.js";
 type ThreadProps = {
   projectDraft: boolean;
   timelineVisible: boolean;
-  onHistory: () => void;
-  onBoard: () => void;
-  boardLabel: string;
+  onOpenChat: () => void;
+  onReturnToDashboard: () => void;
+  dashboardLabel: string;
   draftId: string | null;
   view: View | null;
   entries: Entry[];
@@ -114,9 +114,9 @@ function SendButton({
 function Chat({
   projectDraft,
   timelineVisible,
-  onHistory,
-  onBoard,
-  boardLabel,
+  onOpenChat,
+  onReturnToDashboard,
+  dashboardLabel,
   draftId,
   view,
   entries,
@@ -212,15 +212,15 @@ function Chat({
             <ProjectTimeline
               key={view.project.id}
               project={view.project}
-              onBoard={onBoard}
-              boardLabel={boardLabel}
+              onReturnToDashboard={onReturnToDashboard}
+              dashboardLabel={dashboardLabel}
               latest={view.timeline}
               question={view.question}
               active={view.conversation.status === "running"}
               visible={timelineVisible}
               disabled={sending || waitingForModel}
               onChoice={onChoice}
-              onHistory={onHistory}
+              onOpenChat={onOpenChat}
             />
           )}
           <ThreadPrimitive.Viewport
@@ -550,11 +550,13 @@ function App() {
   const historyIndex = useRef<number>(history.state?.agentIndex ?? 0);
   const revertingNavigation = useRef(false);
   const returnMode = dashboardMode(
-    history.state?.fromDashboard ?? "?projects=board",
+    history.state?.fromDashboard ?? "?projects=list",
   );
-  const boardLabel = { home: "概要", list: "掲示板", activity: "活動履歴" }[
-    returnMode
-  ];
+  const dashboardLabel = {
+    home: "概要",
+    list: "プロジェクト一覧",
+    activity: "活動履歴",
+  }[returnMode];
   function writeLocation(
     search: string,
     replace: boolean,
@@ -1575,7 +1577,7 @@ function App() {
                   aria-controls="timeline-panel"
                 >
                   <Icon name="timeline" />
-                  スレッド
+                  進捗
                 </TabsTrigger>
               )}
               <TabsTrigger
@@ -1792,12 +1794,12 @@ function App() {
                       draftId={selected ?? (newProject ? "new-project" : null)}
                       projectDraft={newProject}
                       timelineVisible={timelineVisible}
-                      boardLabel={boardLabel}
-                      onBoard={() => {
+                      dashboardLabel={dashboardLabel}
+                      onReturnToDashboard={() => {
                         if (history.state?.fromDashboard) history.back();
-                        else navigateDashboard("?projects=board");
+                        else navigateDashboard("?projects=list");
                       }}
-                      onHistory={() => setTab("chat")}
+                      onOpenChat={() => setTab("chat")}
                       key={threadKey}
                       view={view}
                       entries={entries}

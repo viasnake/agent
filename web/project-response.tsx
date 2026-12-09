@@ -72,7 +72,7 @@ export function ProjectDeliverable({
   text,
   detail,
   postId,
-  summary = "本文を読む",
+  summary = "納品文書を読む",
 }: {
   session: string;
   text?: string;
@@ -97,19 +97,18 @@ export function ProjectDeliverable({
     )
       .then((page) => {
         const post = page.posts[0];
-        if (
-          post?.id !== postId ||
-          post.kind !== "delivery" ||
-          !post.deliverable
-        )
-          throw new Error("納品本文を取得できませんでした");
-        if (!abort.signal.aborted) setLoaded(post);
+        if (abort.signal.aborted) return;
+        if (post?.id === postId && post.kind === "delivery" && post.deliverable)
+          setLoaded(post);
+        else setError("納品文書の本文を確認できませんでした。");
       })
-      .catch((e) => {
-        if (!abort.signal.aborted)
+      .catch((cause) => {
+        if (!abort.signal.aborted) {
           setError(
-            e instanceof Error ? e.message : "納品本文を取得できませんでした",
+            "納品文書の本文を読み込めませんでした。" +
+              (cause instanceof Error ? " " + cause.message : ""),
           );
+        }
       });
     return () => abort.abort();
   }, [open, text, loaded, session, postId, attempt]);
@@ -134,13 +133,13 @@ export function ProjectDeliverable({
               onClick={async () => {
                 try {
                   await navigator.clipboard.writeText(body);
-                  notify("納品本文をコピーしました");
+                  notify("本文を Markdown でコピーしました");
                 } catch {
-                  notify("コピーできませんでした", true);
+                  notify("本文をコピーできませんでした", true);
                 }
               }}
             >
-              <Icon name="copy" /> Markdownをコピー
+              <Icon name="copy" /> 本文を Markdown でコピー
             </button>
             <ConversationId.Provider value={session}>
               <MarkdownText text={body} finalAnswer />
