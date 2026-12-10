@@ -1,69 +1,173 @@
-import { api } from "./api.js";
+import { api, ApiError } from "./api.js";
 import { Icon } from "./icons.js";
 import { useNotify } from "./notifications.js";
 import type { TimelinePage } from "../src/project-timeline.js";
-import { useEffect, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import type { PendingQuestion } from "../src/choices.js";
 import { ConversationId, MarkdownText } from "./messages.js";
 
+type AnswerDraft = {
+  entryId: number;
+  selected: number | "custom" | null;
+  answer: string;
+  submitting: boolean;
+  error: string;
+};
+
+// The overview and detail page share one in-memory answer per conversation.
+const drafts = new Map<string, AnswerDraft>();
+const listeners = new Set<() => void>();
+function subscribeDrafts(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+function notifyDrafts() {
+  for (const listener of listeners) listener();
+}
+export function clearAnswerDraft(session: string, entryId?: number) {
+  if (entryId !== undefined && drafts.get(session)?.entryId !== entryId) return;
+  if (drafts.delete(session)) notifyDrafts();
+}
 export function ProjectAnswer({
+  session,
   question,
   busy,
   onAnswer,
 }: {
+  session: string;
   question: PendingQuestion;
   busy: boolean;
-  onAnswer: (value: number | string) => void;
+  onAnswer: (value: number | string) => Promise<void>;
 }) {
-  const [typing, setTyping] = useState(false);
-  const [answer, setAnswer] = useState("");
+  const group = useId();
+  const submitButton = useRef<HTMLButtonElement>(null);
+  const stored = useSyncExternalStore(subscribeDrafts, () =>
+    drafts.get(session),
+  );
+  const draft: AnswerDraft =
+    stored?.entryId === question.entryId
+      ? stored
+      : {
+          entryId: question.entryId,
+          selected: null,
+          answer: "",
+          submitting: false,
+          error: "",
+        };
+  const { selected, answer, submitting, error } = draft;
+  function updateDraft(patch: Partial<Omit<AnswerDraft, "entryId">>) {
+    const next = { ...draft, error: "", ...patch };
+    drafts.set(session, next);
+    notifyDrafts();
+    return next;
+  }
+  const value = selected === "custom" ? answer.trim() : selected;
+  const customLabel = question.options.includes("自由回答")
+    ? "自分で回答を入力"
+    : "自由回答";
+  useEffect(() => {
+    if (
+      error &&
+      !busy &&
+      !submitting &&
+      document.activeElement === document.body
+    )
+      submitButton.current?.focus({ preventScroll: true });
+  }, [error, busy, submitting]);
   return (
-    <div className="project-answer">
-      <div className="post-choices" role="group" aria-label={question.question}>
-        {question.options.map((option, index) => (
-          <button
-            className="btn-outline theme-primary btn-sm"
-            disabled={busy}
-            key={option}
-            onClick={() => onAnswer(index)}
-          >
-            {option}
-          </button>
-        ))}
-        <button
-          className="btn-text theme-secondary btn-sm"
-          aria-expanded={typing}
-          onClick={() => setTyping(!typing)}
-        >
-          自由回答
-        </button>
-      </div>
-      {typing && (
-        <form
-          className="project-reply-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (answer.trim() && !busy) onAnswer(answer.trim());
-          }}
-        >
+    <form
+      className="project-answer"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (value === null || value === "" || busy || submitting) return;
+        const pending = updateDraft({ submitting: true });
+        try {
+          await onAnswer(value);
+          clearAnswerDraft(session, question.entryId);
+        } catch (cause) {
+          if (drafts.get(session) === pending) {
+            updateDraft({
+              submitting: false,
+              error:
+                cause instanceof ApiError
+                  ? cause.message
+                  : "回答を送信できませんでした。接続を確認してもう一度送信してください。",
+            });
+          }
+        }
+      }}
+    >
+      <fieldset
+        disabled={busy || submitting}
+        aria-label={question.question}
+        aria-describedby={question.context ? group + "-context" : undefined}
+      >
+        {question.context && (
+          <p className="answer-context" id={group + "-context"}>
+            {question.context}
+          </p>
+        )}
+        <div className="answer-options">
+          {[...question.options, customLabel].map((label, index) => {
+            const option = index < question.options.length ? index : "custom";
+            const detail =
+              option !== "custom" && question.optionDetails?.[index];
+            const id = group + "-" + index;
+            return (
+              <label key={index} className="answer-option">
+                <input
+                  type="radio"
+                  className="radio"
+                  name={group}
+                  checked={selected === option}
+                  aria-labelledby={id}
+                  aria-describedby={detail ? id + "-detail" : undefined}
+                  onChange={() => updateDraft({ selected: option })}
+                />
+                <span>
+                  <span id={id}>{label}</span>
+                  {detail && <small id={id + "-detail"}>{detail}</small>}
+                </span>
+              </label>
+            );
+          })}
+        </div>
+        {selected === "custom" && (
           <textarea
-            autoFocus
+            className="form-control"
             rows={2}
             maxLength={2000}
             aria-label="質問への回答"
             placeholder="回答を入力"
             value={answer}
-            onChange={(e) => setAnswer(e.target.value)}
+            onChange={(event) => updateDraft({ answer: event.target.value })}
           />
-          <button
-            className="btn-solid theme-primary btn-sm"
-            disabled={busy || !answer.trim()}
-          >
-            回答を送信
-          </button>
-        </form>
+        )}
+      </fieldset>
+      {error && (
+        <p className="answer-error" role="alert">
+          {error}
+        </p>
       )}
-    </div>
+      <button
+        type="submit"
+        ref={submitButton}
+        className="btn-solid theme-primary btn-sm"
+        aria-busy={submitting}
+        disabled={busy || submitting || value === null || value === ""}
+      >
+        {submitting ? "送信中…" : "回答を送信"}
+      </button>
+    </form>
   );
 }
 

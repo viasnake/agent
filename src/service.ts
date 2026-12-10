@@ -29,7 +29,12 @@ import {
 } from "./parallel-work.js";
 import type { z } from "zod";
 import { autoModelId, matchAutoRule } from "./model-routing.js";
-import { pendingQuestion, questionTool, type Choice } from "./choices.js";
+import {
+  pendingQuestion,
+  questionDetails,
+  questionTool,
+  type Choice,
+} from "./choices.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { stat } from "node:fs/promises";
@@ -2407,7 +2412,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
                 actor: "lead",
                 text: p.question.question,
                 questionId: question.entryId,
-                detail: p.question.options.join(" / "),
+                detail: questionDetails(p.question),
               });
             } else delete p.question;
             for (const m of p.members)

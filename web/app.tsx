@@ -1,10 +1,11 @@
 import { ProjectDeliveries } from "./project-deliveries.js";
 import { ProjectTimeline } from "./project-timeline.js";
+import { ProjectAnswer, clearAnswerDraft } from "./project-response.js";
+import { ProjectTeamStatus } from "./project-team.js";
 import {
   ProjectDashboard,
   dashboardMode,
   dashboardTitles,
-  ProjectTeamStatus,
   projectStatusLabels,
 } from "./projects.js";
 import { ParallelWork } from "./parallel-work.js";
@@ -69,6 +70,7 @@ type ThreadProps = {
   projectDraft: boolean;
   timelineVisible: boolean;
   onOpenChat: () => void;
+  onOpenTimeline: () => void;
   draftId: string | null;
   view: View | null;
   entries: Entry[];
@@ -114,6 +116,7 @@ function Chat({
   projectDraft,
   timelineVisible,
   onOpenChat,
+  onOpenTimeline,
   draftId,
   view,
   entries,
@@ -164,6 +167,24 @@ function Chat({
   });
   const input = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const questionHeading = useRef<HTMLHeadingElement>(null);
+  const pendingDirective = view?.project ? view.question?.entryId : undefined;
+  const [directiveEditor, setDirectiveEditor] = useState<{
+    question: number;
+    open: boolean;
+  }>();
+  const composerOpen =
+    pendingDirective === undefined ||
+    (directiveEditor?.question === pendingDirective
+      ? directiveEditor.open
+      : Boolean(
+          attachments.length ||
+            runtime.thread.composer.getState().text ||
+            readDraft(draftId) ||
+            document.activeElement?.id === "message",
+        ));
+
   useEffect(() => {
     runtime.thread.composer.setText(readDraft(draftId));
     return runtime.thread.composer.subscribe(() => {
@@ -213,6 +234,9 @@ function Chat({
               question={view.question}
               active={view.conversation.status === "running"}
               visible={timelineVisible}
+              historyOpen={historyOpen}
+              onHistoryChange={setHistoryOpen}
+              questionHeading={questionHeading}
               disabled={sending || waitingForModel}
               onChoice={onChoice}
               onOpenChat={onOpenChat}
@@ -268,31 +292,37 @@ function Chat({
                   )
                 }
               </ThreadPrimitive.Messages>
-              {view?.question && (
-                <div
-                  className="conversation-notice d-grid gap-2"
-                  role="group"
-                  aria-labelledby="pending-question"
-                >
-                  <span id="pending-question" className="text-break">
-                    {view.question.question}
-                  </span>
-                  <div className="d-flex flex-wrap gap-2">
-                    {view.question.options.map((option, index) => (
-                      <button
-                        key={index}
-                        type="button"
-                        className="btn-outline theme-primary btn-sm text-break"
-                        disabled={sending || waitingForModel}
-                        onClick={() =>
-                          void onChoice(view.question!.entryId, index)
-                        }
-                      >
-                        {option}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+              {view?.project &&
+                view.timeline &&
+                view.question &&
+                view.project.status === "decision" && (
+                  <button
+                    type="button"
+                    className="btn-outline theme-primary btn-sm"
+                    onClick={() => {
+                      setHistoryOpen(false);
+                      onOpenTimeline();
+                      requestAnimationFrame(() =>
+                        questionHeading.current?.focus(),
+                      );
+                    }}
+                  >
+                    進捗で質問に回答
+                  </button>
+                )}
+              {view?.question && !view.project && (
+                <section className="conversation-question">
+                  <h2>{view.question.question}</h2>
+                  <ProjectAnswer
+                    key={view.question.entryId}
+                    session={view.conversation.id}
+                    question={view.question}
+                    busy={sending || waitingForModel}
+                    onAnswer={(value) =>
+                      onChoice(view.question!.entryId, value)
+                    }
+                  />
+                </section>
               )}
               {view?.command?.state === "running" && (
                 <details
@@ -350,7 +380,39 @@ function Chat({
                 <Icon name="down" />
               </ThreadPrimitive.ScrollToBottom>
             )}
+            {pendingDirective !== undefined && (
+              <button
+                type="button"
+                className="btn-text theme-secondary btn-sm directive-toggle"
+                aria-controls="message-form"
+                aria-expanded={composerOpen}
+                onClick={() => {
+                  setDirectiveEditor({
+                    question: pendingDirective,
+                    open: !composerOpen,
+                  });
+                  if (!composerOpen)
+                    requestAnimationFrame(() =>
+                      document.getElementById("message")?.focus(),
+                    );
+                }}
+              >
+                <Icon name={composerOpen ? "chevron" : "edit"} />
+                {composerOpen ? "追加の指示を閉じる" : "追加の指示を書く"}
+              </button>
+            )}
             <ComposerPrimitive.Root
+              hidden={!composerOpen}
+              onFocusCapture={() => {
+                if (
+                  pendingDirective !== undefined &&
+                  directiveEditor?.question !== pendingDirective
+                )
+                  setDirectiveEditor({
+                    question: pendingDirective,
+                    open: true,
+                  });
+              }}
               id="message-form"
               className="composer"
               onSubmit={(event) => {
@@ -364,7 +426,8 @@ function Chat({
               <ComposerPrimitive.Input
                 id="message"
                 placeholder={
-                  timelineVisible
+                  timelineVisible ||
+                  (view?.project && pendingDirective !== undefined)
                     ? "追加の指示を入力…"
                     : projectDraft
                       ? "依頼内容を入力…"
@@ -398,7 +461,7 @@ function Chat({
                     );
                   }
                 }}
-                autoFocus
+                autoFocus={draftId === null || projectDraft}
               />
               {attachments.length > 0 && (
                 <div className="attachment-chips">
@@ -462,7 +525,9 @@ function Chat({
                 />
               </div>
             </ComposerPrimitive.Root>
-            <div className="composer-shortcut">Ctrl / ⌘ + Enter</div>
+            <div className="composer-shortcut" hidden={!composerOpen}>
+              Ctrl / ⌘ + Enter
+            </div>
           </div>
         </ThreadPrimitive.Root>
       </ConversationId.Provider>
@@ -1063,8 +1128,12 @@ function App() {
   const [choiceFocus, setChoiceFocus] = useState<string | null>(null);
   useEffect(() => {
     if (sending || !choiceFocus) return;
-    if (selectedRef.current === choiceFocus)
-      document.getElementById("message")?.focus({ preventScroll: true });
+    if (selectedRef.current === choiceFocus) {
+      const target = window.matchMedia("(pointer: coarse)").matches
+        ? "title"
+        : "message";
+      document.getElementById(target)?.focus({ preventScroll: true });
+    }
     setChoiceFocus(null);
   }, [choiceFocus, sending]);
   async function sendChoice(entryId: number, option: number | string) {
@@ -1087,7 +1156,9 @@ function App() {
       await api<View>(`/api/conversations/${id}`).then(merge).catch(notice);
       await list().catch(notice);
     } catch (error) {
-      notice(error);
+      if (error instanceof ApiError && error.status === 409)
+        await api<View>(`/api/conversations/${id}`).then(merge).catch(notice);
+      throw error;
     } finally {
       setSending(false);
     }
@@ -1218,6 +1289,7 @@ function App() {
       // A failed first send can leave its creation request saved for retry.
       if (selectedRef.current === id) forget("create");
       saveDraft(id, "");
+      clearAnswerDraft(id);
       if (lastChat.current === id) lastChat.current = null;
       if (selectedRef.current === id) {
         select(null, !!session.managedProject, "restore");
@@ -1794,7 +1866,9 @@ function App() {
                     {dashboardLabel}
                   </a>
                 )}
-                <h1 id="title">{detailTitle}</h1>
+                <h1 id="title" tabIndex={-1}>
+                  {detailTitle}
+                </h1>
               </div>
               {view?.conversation.parentId && (
                 <button
@@ -2090,6 +2164,7 @@ function App() {
                       projectDraft={newProject}
                       timelineVisible={timelineVisible}
                       onOpenChat={() => setTab("chat")}
+                      onOpenTimeline={() => setTab("timeline")}
                       key={threadKey}
                       view={view}
                       entries={entries}

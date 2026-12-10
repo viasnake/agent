@@ -17,101 +17,12 @@ export const projectStatusLabels = {
   interrupted: "中断",
   draft: "依頼前",
 };
-const memberLabels = {
-  queued: "待機中",
-  running: "作業中",
-  reported: "報告済み",
-  failed: "実行失敗",
-  interrupted: "中断",
-};
 function StateLabel({ status }: { status: ProjectRow["status"] }) {
   return (
     <span className={"project-state state-" + status}>
       <i />
       {projectStatusLabels[status]}
     </span>
-  );
-}
-export function ProjectTeamStatus({
-  project: p,
-  showSummary = true,
-}: {
-  project: ProjectRow;
-  showSummary?: boolean;
-}) {
-  const hasReview = !!(p.evidence || p.assessment);
-  if (!p.members.length && !hasReview && !(showSummary && p.summary))
-    return null;
-  return (
-    <details className="project-team-detail">
-      <summary>
-        <span>
-          {p.members.length
-            ? `作業分担 ${p.members.length} 件`
-            : hasReview
-              ? "検証記録"
-              : "進捗"}
-        </span>
-        {p.members.length > 0 && (
-          <span className="team-names">
-            {p.members.map((member) => member.role).join("・")}
-          </span>
-        )}
-        <Icon name="chevron" />
-      </summary>
-      {p.assessment && (
-        <p>
-          <strong>レビュー </strong>
-          {p.assessment.verdict === "checking"
-            ? "確認中"
-            : p.assessment.verdict === "revise"
-              ? "進行役へ差し戻し"
-              : "確認済み"}
-          {p.assessment.reason && " · " + p.assessment.reason}
-        </p>
-      )}
-      {p.assessment &&
-        "sources" in p.assessment &&
-        p.assessment.sources?.map(({ label, quote }) => (
-          <blockquote className="work-source" key={quote}>
-            <strong>{label}</strong>
-            {quote}
-          </blockquote>
-        ))}
-      {showSummary && p.summary && <p>{p.summary}</p>}
-      {p.evidence && (
-        <p>
-          <strong>根拠 </strong>
-          {p.evidence}
-        </p>
-      )}
-      <ul>
-        {p.members.map((m) => (
-          <li key={m.id}>
-            <b>{m.role}</b> · {memberLabels[m.status]}
-            <div>{m.task}</div>
-            {m.status === "running" && <div>{m.activity}</div>}
-            {m.report && <p>{m.report}</p>}
-            {m.check && (
-              <details>
-                <summary>テスト{m.check.passed ? "成功" : "失敗"}</summary>
-                <pre>
-                  {m.check.command && "$ " + m.check.command + "\n"}
-                  {m.check.output || "出力なし"}
-                </pre>
-              </details>
-            )}
-            {m.file && (
-              <a
-                href={`/api/conversations/${p.id}/download?path=${encodeURIComponent(m.file)}`}
-              >
-                パッチを保存
-              </a>
-            )}
-          </li>
-        ))}
-      </ul>
-    </details>
   );
 }
 const updatedTime = new Intl.DateTimeFormat("ja-JP", {
@@ -121,12 +32,21 @@ const updatedTime = new Intl.DateTimeFormat("ja-JP", {
   minute: "2-digit",
 });
 
-function projectExcerpt(p: ProjectRow) {
-  if (p.status === "decision" && p.question) return p.question.question;
+function projectUpdate(p: ProjectRow) {
   if (p.status === "interrupted" && p.detail) return p.detail;
   if (p.assessment?.verdict === "revise") return p.assessment.reason;
+  const activeTask =
+    p.status === "working" &&
+    p.members.find((member) => member.status === "running")?.task;
+  return (
+    p.summary || activeTask || (p.instruction !== p.title ? p.instruction : "")
+  );
+}
+
+function projectExcerpt(p: ProjectRow) {
+  if (p.status === "decision" && p.question) return p.question.question;
   if (p.status === "working" && p.nextStep) return p.nextStep;
-  return p.summary || (p.instruction !== p.title ? p.instruction : "");
+  return projectUpdate(p);
 }
 
 function normalizeSearch(text: string) {
@@ -179,7 +99,7 @@ function ProjectList({
                     <Icon name="pin" />
                   </span>
                 )}
-                {excerpt && <p>{excerpt}</p>}
+                {excerpt && excerpt !== p.title && <p>{excerpt}</p>}
               </th>
               <td>
                 <StateLabel status={p.status} />
@@ -206,15 +126,12 @@ function ProjectCard({
   project: ProjectRow;
   onOpen: (id: string) => void;
 }) {
-  const sent = p.status === "delivered";
-  const note =
-    p.status === "interrupted"
-      ? p.detail
-      : p.assessment?.verdict === "revise"
-        ? p.assessment.reason
-        : p.summary || (p.instruction !== p.title ? p.instruction : "");
+  const preview = projectUpdate(p);
+  const next =
+    p.status === "working" && p.nextStep !== preview ? p.nextStep : undefined;
   const updated = new Date(p.updatedAt);
-  const patches = sent ? p.members.filter((m) => m.file) : [];
+  const patches =
+    p.status === "delivered" ? p.members.filter((m) => m.file) : [];
   return (
     <article className="work-card">
       <div className="card-heading">
@@ -236,11 +153,13 @@ function ProjectCard({
         </time>
       </div>
       {showStatus && <StateLabel status={p.status} />}
-      {note && <p className="portfolio-summary">{note}</p>}
-      {p.status === "working" && p.nextStep && (
+      {preview && preview !== p.title && (
+        <p className="portfolio-summary">{preview}</p>
+      )}
+      {next && (
         <p className="work-next">
           <strong>次の作業</strong>
-          {p.nextStep}
+          {next}
         </p>
       )}
       {p.deliveryPost && (
@@ -257,13 +176,96 @@ function ProjectCard({
           href={`/api/conversations/${p.id}/download?path=${encodeURIComponent(m.file!)}`}
         >
           <Icon name="file" />
-          {patches.length > 1 ? m.role + "のパッチを保存" : "パッチを保存"}
+          {patches.length > 1 ? m.task + "のパッチを保存" : "パッチを保存"}
         </a>
       ))}
-      {(p.members.length > 0 ||
-        (!p.deliveryPost && (p.evidence || p.assessment))) && (
-        <ProjectTeamStatus project={p} showSummary={note !== p.summary} />
-      )}
+    </article>
+  );
+}
+
+function DecisionRequest({
+  project,
+  question,
+  multiple,
+  first,
+  onOpen,
+  onAnswered,
+  onRefresh,
+}: {
+  project: ProjectRow;
+  question: NonNullable<ProjectRow["question"]>;
+  multiple: boolean;
+  first: boolean;
+  onOpen: (id: string) => void;
+  onAnswered: (project: ProjectRow, origin: HTMLElement | null) => void;
+  onRefresh: () => Promise<void>;
+}) {
+  const article = useRef<HTMLElement>(null);
+  const [expanded, setExpanded] = useState(first);
+  const sources =
+    project.assessment && "sources" in project.assessment
+      ? project.assessment.sources
+      : undefined;
+  const summary =
+    project.summary !== question.question &&
+    project.summary !== question.context
+      ? project.summary
+      : "";
+  async function answer(value: number | string) {
+    const origin = article.current;
+    const entryId = question.entryId;
+    const choice =
+      typeof value === "string"
+        ? { entryId, answer: value }
+        : { entryId, option: value };
+    const key = `choice-${project.id}-${entryId}`;
+    try {
+      await api(`/api/conversations/${project.id}/choices`, "POST", {
+        requestId: await requestId(key, choice),
+        choice,
+      });
+      forget(key);
+      onAnswered(project, origin);
+    } finally {
+      await onRefresh();
+    }
+  }
+  return (
+    <article className="decision-request" ref={article}>
+      <ProjectLink className="project-link" id={project.id} onOpen={onOpen}>
+        {project.title} <Icon name="right" />
+      </ProjectLink>
+      {!multiple && <h3>{question.question}</h3>}
+      <details
+        className="decision-panel"
+        open={!multiple || expanded}
+        onToggle={(event) => setExpanded(event.currentTarget.open)}
+      >
+        <summary hidden={!multiple}>
+          <h3>
+            {question.question}
+            <Icon name="chevron" />
+          </h3>
+        </summary>
+        <ProjectAnswer
+          session={project.id}
+          question={question}
+          busy={false}
+          onAnswer={answer}
+        />
+        {(summary || !!sources?.length) && (
+          <details className="decision-context">
+            <summary>これまでの進捗</summary>
+            {summary && <p>{summary}</p>}
+            {sources?.map(({ label, quote }) => (
+              <blockquote className="work-source" key={quote}>
+                <strong>{label}</strong>
+                {quote}
+              </blockquote>
+            ))}
+          </details>
+        )}
+      </details>
     </article>
   );
 }
@@ -320,9 +322,19 @@ export function ProjectDashboard({
   const [searchHistory, setSearchHistory] = useState(false);
   const [activity, setActivity] = useState<PortfolioPost[] | null>(null);
   const [rows, setRows] = useState<ProjectRow[] | null>(null),
-    [error, setError] = useState(""),
-    [answerError, setAnswerError] = useState(""),
-    [busy, setBusy] = useState<string | null>(null);
+    [error, setError] = useState("");
+  const [answerReceipt, setAnswerReceipt] = useState<{
+    title: string;
+    focus: boolean;
+  } | null>(null);
+  const receiptMessage = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (answerReceipt?.focus && document.activeElement === document.body)
+      receiptMessage.current?.focus();
+  }, [answerReceipt]);
+  useEffect(() => {
+    if (mode !== "home") setAnswerReceipt(null);
+  }, [mode]);
   function filterList(nextFilter: ProjectFilter, nextQuery: string) {
     const params = new URLSearchParams({ projects: "list" });
     if (nextFilter !== "all") params.set("filter", nextFilter);
@@ -377,29 +389,6 @@ export function ProjectDashboard({
       document.removeEventListener("visibilitychange", visible);
     };
   }, [refresh]);
-  async function decide(p: ProjectRow, option: number | string) {
-    if (!p.question || busy) return;
-    const entryId = p.question.entryId,
-      choice =
-        typeof option === "string"
-          ? { entryId, answer: option }
-          : { entryId, option },
-      key = `choice-${p.id}-${choice.entryId}`;
-    setBusy(p.id);
-    setAnswerError("");
-    try {
-      await api(`/api/conversations/${p.id}/choices`, "POST", {
-        requestId: await requestId(key, choice),
-        choice,
-      });
-      forget(key);
-    } catch (e) {
-      setAnswerError(e instanceof Error ? e.message : "回答を送れませんでした");
-    } finally {
-      if (alive.current) await currentRefresh.current();
-      setBusy(null);
-    }
-  }
   const terms =
     mode === "list"
       ? normalizeSearch(query).trim().split(/\s+/).filter(Boolean)
@@ -426,6 +415,26 @@ export function ProjectDashboard({
       (p) => p.status === "interrupted" || p.status === "waiting",
     ),
     drafts = current.filter((p) => p.status === "draft");
+  function recordAnswer(project: ProjectRow, origin: HTMLElement | null) {
+    if (!alive.current) return;
+    const focus =
+      !!origin &&
+      (document.activeElement === document.body ||
+        origin.contains(document.activeElement));
+    setAnswerReceipt({ title: project.title, focus });
+    setRows(
+      (previous) =>
+        previous?.map((row) => {
+          if (
+            row.id !== project.id ||
+            row.status !== "decision" ||
+            row.question?.entryId !== project.question?.entryId
+          )
+            return row;
+          return { ...row, question: undefined, status: "working" };
+        }) ?? null,
+    );
+  }
   function card(p: ProjectRow) {
     return (
       <ProjectCard
@@ -452,7 +461,12 @@ export function ProjectDashboard({
           </button>
           <h1 id="projects-heading">{dashboardTitles[mode]}</h1>
           <button
-            className="btn-solid theme-primary"
+            className={
+              "project-create " +
+              (mode === "home" && current.length
+                ? "btn-outline theme-secondary"
+                : "btn-solid theme-primary")
+            }
             onClick={onNew}
             aria-label="新しいプロジェクトを作成"
           >
@@ -472,7 +486,16 @@ export function ProjectDashboard({
             </button>
           </p>
         )}
-        {mode === "home" && answerError && <p role="alert">{answerError}</p>}
+        {mode === "home" && answerReceipt && (
+          <p
+            role="status"
+            className="portfolio-receipt"
+            tabIndex={-1}
+            ref={receiptMessage}
+          >
+            <Icon name="check" />「{answerReceipt.title}」の回答を送信しました。
+          </p>
+        )}
         {!rows && !showActivity && !error && (
           <p role="status">進捗を読み込み中…</p>
         )}
@@ -487,108 +510,100 @@ export function ProjectDashboard({
                   <Icon name="chat" />
                   回答待ち <span>{decisions.length}</span>
                 </h2>
-                {decisions.map((p) => (
-                  <article className="decision-request" key={p.id}>
-                    <ProjectLink
-                      className="project-link"
-                      id={p.id}
-                      onOpen={onOpen}
-                    >
-                      {p.title}
-                      <Icon name="right" />
-                    </ProjectLink>
-                    <h3>{p.question!.question}</h3>
-                    <ProjectAnswer
-                      key={p.question!.entryId}
-                      question={p.question!}
-                      busy={!!busy}
-                      onAnswer={(value) => void decide(p, value)}
-                    />
-                    {p.summary ||
-                    (p.assessment &&
-                      "sources" in p.assessment &&
-                      p.assessment.sources?.length) ? (
-                      <details className="decision-context">
-                        <summary>背景</summary>
-                        {p.summary && <p>{p.summary}</p>}
-                        {p.assessment &&
-                          "sources" in p.assessment &&
-                          p.assessment.sources?.map(({ label, quote }) => (
-                            <blockquote className="work-source" key={quote}>
-                              <strong>{label}</strong>
-                              {quote}
-                            </blockquote>
-                          ))}
-                      </details>
-                    ) : null}
-                  </article>
-                ))}
+                {decisions.map(
+                  (p, index) =>
+                    p.question && (
+                      <DecisionRequest
+                        key={p.id + "-" + p.question.entryId}
+                        project={p}
+                        question={p.question}
+                        multiple={decisions.length > 1}
+                        first={index === 0}
+                        onOpen={onOpen}
+                        onAnswered={recordAnswer}
+                        onRefresh={async () => {
+                          if (alive.current) await currentRefresh.current();
+                        }}
+                      />
+                    ),
+                )}
               </section>
             )}
-            {current.length === 0 ? (
-              <section className="work-blank">
-                <Icon name="chat" />
-                <h2>プロジェクトはまだありません</h2>
+            {stopped.length > 0 && (
+              <section
+                className="work-column work-blocked"
+                aria-labelledby="work-blocked-heading"
+              >
+                <h2 id="work-blocked-heading">
+                  再開の確認 <span>{stopped.length}</span>
+                </h2>
+                {stopped.map(card)}
               </section>
-            ) : (
+            )}
+            {current.length === 0 && (
+              <section className="work-blank">
+                <Icon name="folder" />
+                <h2>
+                  {rows.length
+                    ? "すべてのプロジェクトがアーカイブされています"
+                    : "プロジェクトはまだありません"}
+                </h2>
+                {rows.length > 0 && (
+                  <button
+                    className="btn-text theme-primary"
+                    onClick={() => onNavigate("?projects=list&filter=archived")}
+                  >
+                    アーカイブを開く
+                  </button>
+                )}
+              </section>
+            )}
+            {(working.length > 0 || groups.delivered.length > 0) && (
               <div className="work-columns">
-                <section
-                  aria-labelledby="work-running-heading"
-                  className="work-column"
-                >
-                  <h2 id="work-running-heading">
-                    <Icon name="fork" />
-                    進行中 <span>{working.length}</span>
-                  </h2>
-                  {working.length ? (
-                    working.map(card)
-                  ) : (
-                    <p className="work-empty">
-                      進行中のプロジェクトはありません
-                    </p>
-                  )}
-                  {stopped.length > 0 && (
-                    <section className="work-stopped">
-                      <h2>
-                        要確認 <span>{stopped.length}</span>
-                      </h2>
-                      {stopped.map(card)}
-                    </section>
-                  )}
-                  {drafts.length > 0 && (
-                    <section className="work-stopped">
-                      <h2>
-                        依頼前 <span>{drafts.length}</span>
-                      </h2>
-                      {drafts.map(card)}
-                    </section>
-                  )}
-                </section>
-                <section
-                  aria-labelledby="work-results-heading"
-                  className="work-column"
-                >
-                  <h2 id="work-results-heading">
-                    <Icon name="file" />
-                    完了報告 <span>{groups.delivered.length}</span>
-                  </h2>
-                  {groups.delivered.length ? (
-                    groups.delivered.slice(0, 4).map(card)
-                  ) : (
-                    <p className="work-empty">完了報告はまだありません</p>
-                  )}
-                  {groups.delivered.length > 4 && (
-                    <button
-                      className="btn-text theme-primary"
-                      onClick={() =>
-                        onNavigate("?projects=list&filter=delivered")
-                      }
-                    >
-                      完了報告をすべて見る
-                    </button>
-                  )}
-                </section>
+                {working.length > 0 && (
+                  <section
+                    aria-labelledby="work-running-heading"
+                    className="work-column"
+                  >
+                    <h2 id="work-running-heading">
+                      進行中 <span>{working.length}</span>
+                    </h2>
+                    {working.map(card)}
+                  </section>
+                )}
+                {groups.delivered.length > 0 && (
+                  <section
+                    aria-labelledby="work-results-heading"
+                    className="work-column"
+                  >
+                    <h2 id="work-results-heading">
+                      完了報告 <span>{groups.delivered.length}</span>
+                    </h2>
+                    {groups.delivered.slice(0, 4).map(card)}
+                    {groups.delivered.length > 4 && (
+                      <button
+                        className="btn-text theme-primary"
+                        onClick={() =>
+                          onNavigate("?projects=list&filter=delivered")
+                        }
+                      >
+                        完了報告をすべて見る
+                      </button>
+                    )}
+                  </section>
+                )}
               </div>
+            )}
+            {drafts.length > 0 && (
+              <section
+                className="work-column work-drafts"
+                aria-labelledby="work-drafts-heading"
+              >
+                <h2 id="work-drafts-heading">
+                  依頼前 <span>{drafts.length}</span>
+                </h2>
+                {drafts.map(card)}
+              </section>
             )}
           </>
         )}

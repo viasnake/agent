@@ -45,7 +45,11 @@ source-derived content when rebuilding storage for session deletion.
 
 The Projects area contains the overview, project list and activity. A project's
 progress, conversation and files belong to its detail page. The Chats sidebar
-contains ordinary chats. Tab changes keep the composer and live subscription mounted. Session deletion requires all execution to be idle.
+contains ordinary chats. On the progress tab, show the pending decision, current work,
+interruption or reviewed result first. Keep individual contributions and evidence in expandable work history.
+Question forms start with no selection. A selection or custom answer is admitted only on explicit submit.
+Keep its draft scoped to the conversation and question across the overview and detail page.
+Tab changes keep the composer and live subscription mounted. Session deletion requires all execution to be idle.
 Persist a deletion intent, close the Harness, remove the entire session workspace
 through the work UID, and rebuild SQLite through public Pi Storage reads and commits.
 Atomically replace the closed database; never directly edit SDK tables. Remove the

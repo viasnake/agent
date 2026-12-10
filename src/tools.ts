@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { questionInput, questionTool } from "./choices.js";
+import {
+  presentQuestion,
+  questionDetails,
+  questionInput,
+  questionTool,
+} from "./choices.js";
 import type { LongCommand } from "./long-command.js";
 import { AppError, hash } from "./security.js";
 import type { McpConfig } from "./settings.js";
@@ -126,7 +131,7 @@ export function agentTools(service: AgentService) {
       {
         name: questionTool,
         description:
-          "Ask a single focused question with 2–5 short, distinct options when user input is necessary before continuing. Call this tool alone. It ends the current response; the user can choose an option or reply in the composer. A displayed option is not authorization until the user responds.",
+          "Ask one blocking question the user needs to decide. Name the decision and offer 2–5 distinct, neutrally worded choices. Use a short label when it is self-explanatory. When the consequences differ, give the choice a label and a description explaining what choosing it changes. Add context only when the user needs a fact to decide. Avoid invented trade-offs, generic approvals and an extra “other” option. Call this tool alone. It ends the current response. The user can select a choice or write a custom answer in the question form; neither is submitted until they confirm.",
         parameters: z.toJSONSchema(questionInput),
         replay: "unsafe",
         execute: async (value, api) => {
@@ -136,16 +141,13 @@ export function agentTools(service: AgentService) {
           );
           if (!question.success)
             throw new AppError(400, "質問と重複しない選択肢を指定してください");
-          const details = question.data;
+          const prompt = presentQuestion(question.data);
           return {
-            details,
+            details: question.data,
             output: [
               {
                 type: "text" as const,
-                text: [
-                  details.question,
-                  ...details.options.map((option, i) => `${i + 1}. ${option}`),
-                ].join("\n"),
+                text: prompt.question + "\n" + questionDetails(prompt),
               },
             ],
             control: { terminate: true },

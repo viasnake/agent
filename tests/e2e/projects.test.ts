@@ -10,7 +10,7 @@ import {
 import { createServer } from "../../src/server.js";
 import { fixture, call, answer, until } from "../support.js";
 
-test("one directive starts a project; the portfolio shows independent teams and resumes a decision without opening its thread", async () => {
+test("one directive starts a project; the portfolio shows work and resumes a decision without opening its thread", async () => {
   const f = await fixture();
   const first = await f.service.create(
     randomUUID(),
@@ -147,7 +147,7 @@ test("one directive starts a project; the portfolio shows independent teams and 
       .first()
       .waitFor();
     await page
-      .getByRole("button", { name: "全ユーザー", exact: true })
+      .getByRole("radio", { name: "全ユーザー", exact: true })
       .waitFor();
     const dash = page.locator(".project-dashboard");
     await dash
@@ -160,9 +160,9 @@ test("one directive starts a project; the portfolio shows independent teams and 
       "初稿と校閲が完了しました。公開範囲の決定後に仕上げます。",
     );
     assert.equal(await background.isVisible(), false);
-    await dash.getByText("背景", { exact: true }).click();
+    await dash.getByText("これまでの進捗", { exact: true }).click();
     await background.waitFor();
-    await dash.getByText("背景", { exact: true }).click();
+    await dash.getByText("これまでの進捗", { exact: true }).click();
     await dash.getByText("納品文書を読む", { exact: true }).click();
     await dash.getByRole("heading", { name: "お問い合わせの際に" }).waitFor();
     const proof = dash.locator(".delivered-proof");
@@ -311,11 +311,16 @@ test("one directive starts a project; the portfolio shows independent teams and 
       answer('{"verdict":"accept","reason":"記録と一致"}'),
       answer("案内の準備ができました。"),
     ]);
-    await dash.getByRole("button", { name: "自由回答" }).click();
+    const waiting = dash.getByRole("article").filter({
+      has: page.getByRole("heading", {
+        name: "先行案内はどの利用者に届けますか？",
+      }),
+    });
+    await waiting.getByRole("radio", { name: "自由回答", exact: true }).check();
     await dash
       .getByRole("textbox", { name: "質問への回答" })
       .fill("既存ユーザーのうち試用中の方に先行案内してください");
-    await dash.getByRole("button", { name: "回答を送信" }).click();
+    await waiting.getByRole("button", { name: "回答を送信" }).click();
     await until(async () =>
       (await f.service.projects()).every((p) => p.status === "delivered"),
     );
@@ -329,23 +334,22 @@ test("one directive starts a project; the portfolio shows independent teams and 
       .getByText("次回リリースの告知を準備", { exact: true })
       .waitFor();
     const stream = page.getByLabel("進捗の履歴");
-    await stream
+    await intro
       .getByText("既存ユーザー向けの案内が完成しました。", { exact: true })
       .waitFor();
     assert.equal(new URL(page.url()).searchParams.get("project"), first.id);
     await page.reload();
+    await page.getByRole("button", { name: "作業履歴を見る" }).click();
     await stream
+      .locator(".post-decision summary")
       .getByText("回答：既存ユーザーのうち試用中の方に先行案内してください", {
         exact: true,
       })
       .waitFor();
     assert.equal((await f.service.view(first.id)).project?.revision, 1);
-    assert.equal(
-      await stream.locator(".post-question .post-choices button").count(),
-      0,
-    );
+    assert.equal(await stream.getByRole("radio").count(), 0);
     await page.getByRole("tab", { name: "会話", exact: true }).click();
-    await page.getByText("作業分担 2 件", { exact: false }).last().click();
+    await page.getByText("作業の内訳（2件）", { exact: true }).last().click();
     await page
       .getByText("告知本文の初稿をまとめました。", { exact: true })
       .last()
@@ -443,6 +447,14 @@ test("project timeline retains the reader's place, accepts a decision inline and
       .click();
     const stream = page.getByLabel("進捗の履歴");
     const overview = page.getByLabel("プロジェクトの概要");
+    await overview
+      .getByRole("listitem")
+      .filter({ hasText: "再送時の保存処理を調査します。" })
+      .waitFor();
+    assert.doesNotMatch(
+      await overview.innerText(),
+      /進行役|作業担当|レビュー担当/,
+    );
     const firstRequest = overview.getByText("最初の依頼", { exact: true });
     await firstRequest.click();
     await overview
@@ -451,10 +463,13 @@ test("project timeline retains the reader's place, accepts a decision inline and
       .waitFor();
     assert.equal(await stream.locator(".post-directive").count(), 0);
     await firstRequest.click();
-    const start = stream.locator(".start-notice").first();
-    await start.locator("summary").click();
-    await start.locator("p").waitFor();
-    await start.locator("summary").click();
+    await page.getByRole("button", { name: "作業履歴を見る" }).click();
+    const start = stream.locator(".post-start").first();
+    const recorder = start.getByText("記録者", { exact: true });
+    assert.equal(await recorder.isVisible(), false);
+    await start.locator("summary").press("Enter");
+    await recorder.waitFor();
+    await start.locator("summary").press("Enter");
     assert.equal(
       await page
         .getByRole("tab", { name: "進捗" })
@@ -478,9 +493,9 @@ test("project timeline retains the reader's place, accepts a decision inline and
     await earlier.click();
     const directive = stream.locator(".post-directive");
     await directive
+      .locator("summary")
       .getByText("依頼", { exact: true })
       .waitFor({ state: "attached" });
-    assert.equal(await directive.locator("strong").innerText(), "あなた");
     assert.equal(await stream.getByRole("alert").count(), 0);
     const before = await stream.evaluate((el) => el.scrollTop);
     assert.ok(before > 0);
@@ -494,16 +509,18 @@ test("project timeline retains the reader's place, accepts a decision inline and
     assert.ok(
       Math.abs((await stream.evaluate((el) => el.scrollTop)) - before) < 5,
     );
+    await directive.locator("summary").press("Enter");
+    await directive.getByText("あなた", { exact: true }).waitFor();
+    await directive.locator("summary").press("Enter");
     await jump.click();
-    const decide = stream.getByRole("button", {
+    assert.equal(await stream.getByRole("radio").count(), 0);
+    await page.getByRole("button", { name: "現在の状況に戻る" }).click();
+    const decide = overview.getByRole("radio", {
       name: "確認用に一覧を作る",
       exact: true,
     });
     await decide.waitFor();
-    assert.equal(
-      await stream.locator(".awaiting-answer .post-details").count(),
-      0,
-    );
+    assert.equal(await decide.count(), 1);
     await page
       .locator("#state")
       .getByText("回答待ち", { exact: true })
@@ -511,7 +528,7 @@ test("project timeline retains the reader's place, accepts a decision inline and
     for (const width of [390, 1320]) {
       await page.setViewportSize({ width, height: 900 });
       assert.ok(
-        await stream.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+        await overview.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
       );
     }
     await page.getByRole("tab", { name: "会話", exact: true }).click();
@@ -530,17 +547,30 @@ test("project timeline retains the reader's place, accepts a decision inline and
       answer('{"verdict":"accept","reason":"元の依頼と修正方針が一致"}'),
       answer("報告を提出しました"),
     ]);
-    await decide.click();
+    await decide.check();
+    await overview.getByRole("button", { name: "回答を送信" }).click();
+    await overview
+      .getByText("確認対象の一覧と、再送時の修正案をまとめました。", {
+        exact: true,
+      })
+      .waitFor();
+    await page.getByRole("button", { name: "作業履歴を見る" }).click();
     await stream.locator(".post-delivery").waitFor();
     assert.equal(await stream.locator(".post-decision").count(), 1);
     await page.reload();
     assert.equal(new URL(page.url()).searchParams.get("project"), id);
+    await overview
+      .getByText("確認対象の一覧と、再送時の修正案をまとめました。", {
+        exact: true,
+      })
+      .waitFor();
+    await page.getByRole("button", { name: "作業履歴を見る" }).click();
     await stream.locator(".post-delivery").waitFor();
     await page.locator("#state").getByText("完了", { exact: true }).waitFor();
     assert.equal(await stream.locator(".post-decision").count(), 1);
     assert.equal(
       await stream
-        .getByRole("button", { name: "確認用に一覧を作る", exact: true })
+        .getByRole("radio", { name: "確認用に一覧を作る", exact: true })
         .count(),
       0,
     );
@@ -549,5 +579,214 @@ test("project timeline retains the reader's place, accepts a decision inline and
     await browser.close();
     await app.close();
     await f.service.close();
+  }
+});
+
+test("mobile project questions keep their explanations, errors and unsent answers with the right project", async (t) => {
+  const f = await fixture();
+  const question = "更新をいつ配信しますか？";
+  const context =
+    "同じ時間帯に多数の端末を更新すると、現場の負荷が変わります。";
+  const label = "部署ごとに分けて配信する";
+  const description =
+    "最初は経理部だけに配信し、結果を確認した翌日に残りの部署に配信します。";
+  const first = await f.service.create(
+    randomUUID(),
+    "配信計画",
+    undefined,
+    undefined,
+    true,
+  );
+  const second = await f.service.create(
+    randomUUID(),
+    "検証環境",
+    undefined,
+    undefined,
+    true,
+  );
+  t.after(() => f.service.close());
+  f.faux.setResponses([
+    call("request_user_input", {
+      question,
+      context,
+      options: [{ label, description }, "すべての部署に同時に配信する"],
+    }),
+  ]);
+  await f.service.send(first.id, randomUUID(), "配信計画を作成してください");
+  await until(
+    async () =>
+      (await f.service.view(first.id)).question?.question === question,
+  );
+  f.faux.setResponses([
+    call("request_user_input", {
+      question: "どの環境で検証しますか？",
+      options: ["共有環境", "専用環境"],
+    }),
+  ]);
+  await f.service.send(second.id, randomUUID(), "検証手順を準備してください");
+  await until(async () => !!(await f.service.view(second.id)).question);
+
+  const origin = "http://127.0.0.1:3887";
+  f.config.server.origins = [origin];
+  const app = await createServer(f.service, resolve("dist/web") + "/");
+  await app.listen({ host: "127.0.0.1", port: 3887 });
+  const browser = await chromium.launch({ args: ["--no-sandbox"] });
+  try {
+    const page = await browser.newPage({
+      viewport: { width: 320, height: 760 },
+      hasTouch: true,
+      colorScheme: "dark",
+    });
+    await page.goto(origin + "/?projects");
+    const cards = page.getByRole("article");
+    const distribution = cards.filter({ hasText: question });
+    const verification = cards.filter({ hasText: "どの環境で検証しますか？" });
+    const freeAnswers = page.getByRole("radio", {
+      name: "自由回答",
+      exact: true,
+    });
+    async function expandQuestions() {
+      await distribution.waitFor();
+      await verification.waitFor();
+      const collapsed = cards.locator("details:not([open]) > summary").filter({
+        hasText: /更新をいつ配信しますか？|どの環境で検証しますか？/,
+      });
+      if (await collapsed.count()) await collapsed.press("Enter");
+      assert.equal(await freeAnswers.count(), 2);
+    }
+    const option = distribution.getByRole("radio", {
+      name: label,
+      exact: true,
+    });
+    const custom = distribution.getByRole("radio", { name: "自由回答" });
+    const reply = distribution.getByRole("textbox", { name: "質問への回答" });
+    const response = "予備の端末で先に検証し、翌日に全社に配信してください。";
+    const submit = distribution.getByRole("button", { name: "回答を送信" });
+    const scope = verification.getByRole("radio", {
+      name: "専用環境",
+      exact: true,
+    });
+    await distribution.waitFor();
+    await verification.waitFor();
+    assert.equal(await freeAnswers.count(), 1);
+    await expandQuestions();
+    await option.waitFor();
+    await distribution.getByText(context, { exact: true }).waitFor();
+    assert.equal(
+      await option.evaluate(
+        (input) =>
+          document.getElementById(input.getAttribute("aria-describedby") || "")
+            ?.textContent,
+      ),
+      description,
+    );
+    assert.ok(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    );
+    assert.equal(await submit.isDisabled(), true);
+    await scope.check();
+    await distribution.getByText(description, { exact: true }).tap();
+    assert.equal(await option.isChecked(), true);
+    assert.equal(await scope.isChecked(), true);
+    await custom.check();
+    await reply.fill(response);
+
+    await distribution
+      .getByRole("link", { name: "配信計画", exact: true })
+      .click();
+    const current = page.getByRole("region", { name: "プロジェクトの概要" });
+    const currentReply = current.getByRole("textbox", { name: "質問への回答" });
+    await currentReply.waitFor();
+    assert.equal(await currentReply.inputValue(), response);
+    await current.getByRole("button", { name: "作業履歴を見る" }).click();
+    await page.getByRole("tab", { name: "会話", exact: true }).click();
+    assert.equal(
+      await page.getByRole("radio", { name: label, exact: true }).count(),
+      0,
+    );
+    await page
+      .getByRole("button", { name: "進捗で質問に回答", exact: true })
+      .click();
+    await currentReply.waitFor();
+    await until(() =>
+      current
+        .getByRole("heading", { name: question, exact: true })
+        .evaluate((el) => el === document.activeElement),
+    );
+    assert.equal(await currentReply.inputValue(), response);
+    const additional = page.getByRole("button", {
+      name: "追加の指示を書く",
+      exact: true,
+    });
+    assert.equal(await page.locator("#message").isVisible(), false);
+    await additional.click();
+    await page.locator("#message").fill("配信の手順も添えてください");
+    assert.equal(await currentReply.inputValue(), response);
+    await page.goBack();
+    await expandQuestions();
+    await reply.waitFor();
+    assert.equal(await reply.inputValue(), response);
+    assert.equal(await scope.isChecked(), true);
+    await option.check();
+    assert.equal(await reply.isVisible(), false);
+    await custom.check();
+    assert.equal(await reply.inputValue(), response);
+    await page.route(
+      "**/" + first.id + "/choices",
+      (route) =>
+        route.fulfill({
+          status: 503,
+          json: { error: "一時的に送信できません" },
+        }),
+      { times: 1 },
+    );
+    await submit.click();
+    await distribution
+      .getByRole("alert")
+      .filter({ hasText: "一時的に送信できません" })
+      .waitFor();
+    assert.equal(await verification.getByRole("alert").count(), 0);
+    assert.equal(await reply.inputValue(), response);
+    assert.equal(await scope.isChecked(), true);
+    assert.ok((await f.service.view(first.id)).question);
+    f.faux.setResponses([
+      call("project_report", {
+        revision: 1,
+        stage: "delivered",
+        summary: "予備端末と本番の配信日を決めました。",
+        evidence: "配信先と順序を照合",
+      }),
+      answer('{"verdict":"accept","reason":"配信順序を確認"}'),
+      answer("配信の準備ができました。"),
+    ]);
+    await submit.click();
+    await distribution.waitFor({ state: "detached" });
+    assert.equal(await scope.isChecked(), true);
+    assert.ok((await f.service.view(second.id)).question);
+    const confirmation = page
+      .getByRole("status")
+      .filter({ hasText: "配信計画" });
+    await confirmation.waitFor();
+    await until(() =>
+      confirmation.evaluate((el) => el === document.activeElement),
+    );
+    await page.getByRole("link", { name: "配信計画", exact: true }).click();
+    await page
+      .getByRole("button", { name: "作業履歴を見る", exact: true })
+      .click();
+    const archive = page.getByLabel("進捗の履歴");
+    const decision = archive.locator(".post-decision");
+    await decision.locator("summary").click();
+    await decision.getByText(question, { exact: true }).waitFor();
+    await decision.getByText("あなた", { exact: true }).waitFor();
+    const original = archive.locator(".post-question");
+    await original.locator("summary").click();
+    await original.getByText("回答：" + response, { exact: true }).waitFor();
+    assert.ok((await original.innerText()).includes(description));
+  } finally {
+    await browser.close();
+    await app.close();
   }
 });
