@@ -70,7 +70,7 @@ export function projectTools(service: AgentService) {
       ),
       tool(
         "project_report",
-        "Post a concise progress update or deliver the requested outcome with evidence. The user reads this on the project overview. Lead with what changed, what the check established, or what is blocking the requested outcome. Put the actual remaining work in nextStep when known. Role names and handoffs are already recorded in the work history. For delivered put the actual requested text, analysis or document in deliverable (Markdown), and describe what you verified in evidence; export the selected patch if relevant. Use sources with entryId and verbatim quote from project_sources to cite earlier results or the end of a long output. A reviewer checks the proposed delivery before publishing. Correct revision_requested feedback and resubmit.",
+        "Write the summary for the person who made the request, in their language. Describe the concrete result or blocker in a short sentence. Keep commands, raw output and handoffs out of the summary. Give the next concrete action in nextStep when known. For delivered, put the requested text, analysis or document in deliverable (Markdown), and explain how the result was checked in evidence. Export the selected patch if relevant. Use sources with entryId and a verbatim quote from project_sources to cite earlier results or long output. A reviewer checks the delivery before publication. Correct revision_requested feedback and resubmit.",
         projectReportInput,
         (id, input, signal) => service.reportProject(id, input, signal),
       ),

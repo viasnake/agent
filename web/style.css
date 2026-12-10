@@ -443,6 +443,7 @@ button {
   color: var(--bs-fg-2);
   font-size: 12px;
   text-decoration: none;
+  white-space: nowrap;
 }
 .workspace-breadcrumb:hover {
   color: var(--bs-primary-fg);
@@ -683,6 +684,24 @@ button {
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.tool-fields {
+  margin: 0;
+  padding: 8px 10px;
+  border-top: 1px solid var(--bs-border-muted);
+  overflow-wrap: anywhere;
+}
+.tool-fields dt,
+.answer-info dt {
+  color: var(--bs-fg-2);
+  font-weight: normal;
+}
+.tool-fields dd:last-child {
+  margin-bottom: 0;
+}
+.tool-fields pre {
+  padding: 0;
+  border: 0;
 }
 .activity-error {
   color: var(--bs-danger-fg);
@@ -928,6 +947,40 @@ button {
   }
   .message {
     font-size: 14px;
+  }
+}
+@media (max-width: 575px) {
+  .conversation-header:has(.workspace-breadcrumb):has(#state) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 4px 8px;
+    padding-block: 8px;
+  }
+  .conversation-header:has(.workspace-breadcrumb) .workspace-heading {
+    grid-column: 2 / -1;
+    grid-row: 1;
+  }
+  .conversation-header:has(.workspace-breadcrumb) h1 {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-size: 15px;
+    line-height: 1.4;
+  }
+  .conversation-header:has(.workspace-breadcrumb) > .icon-button {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .conversation-header:has(.workspace-breadcrumb) #state {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: start;
+  }
+  .conversation-header:has(.workspace-breadcrumb) #actions {
+    grid-column: 3;
+    grid-row: 2;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1463,6 +1516,33 @@ button {
   font-size: 10px;
   color: var(--bs-fg-2);
   margin-left: 8px;
+}
+.answer-info {
+  min-width: 0;
+  margin-left: 8px;
+  color: var(--bs-fg-2);
+  font-size: 12px;
+}
+.answer-info summary {
+  cursor: pointer;
+}
+.answer-info time {
+  margin: 0;
+}
+.answer-info dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 2px 8px;
+  margin: 4px 0 0;
+}
+.answer-info dd {
+  margin: 0;
+  color: var(--bs-fg-1);
+  overflow-wrap: anywhere;
+}
+.message-actions:has(.answer-info[open]) {
+  flex-wrap: wrap;
+  opacity: 1;
 }
 .copy-done,
 .copy-action[data-copied] .copy-default {
@@ -2199,26 +2279,14 @@ button {
   font-size: 1.03rem;
   font-weight: 580;
 }
-.decision-context,
 .project-team-detail,
 .delivered-proof {
   font-size: 0.81rem;
   color: var(--bs-fg-2);
 }
-.decision-context {
-  margin-top: 14px;
-}
-.decision-context > summary {
-  width: fit-content;
-  padding-block: 8px;
-}
-.decision-context > p {
-  margin: 5px 0;
-}
 :is(.project-dashboard, .timeline-pane, .project-team-detail) summary {
   cursor: pointer;
 }
-.decision-context summary:hover,
 .project-team-detail summary:hover,
 .delivered-proof summary:hover {
   color: var(--bs-fg-body);
@@ -2323,12 +2391,47 @@ button {
 .project-deliverable[open] > summary svg:last-child {
   transform: rotate(180deg);
 }
-.project-team-detail li {
-  margin-block: 8px;
+.project-team-detail ul {
+  list-style: none;
+  padding-inline-start: 0;
+  margin-block: 4px;
+}
+.team-task > summary,
+.team-test > summary,
+.team-report-detail > summary,
+.delivered-proof > summary {
+  min-height: 40px;
+  padding-block: 8px;
+}
+.team-task > summary strong {
+  color: var(--bs-fg-body);
+}
+.team-task > summary small {
+  margin-inline-start: 0.5em;
+  white-space: nowrap;
+}
+.team-task-content,
+.team-report {
+  padding-inline-start: 1.1rem;
+}
+.team-task-content p,
+.team-report p,
+.history-original p,
+.history-evidence p,
+.history-related p {
+  margin: 3px 0 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.team-report > div + div,
+.completion-details > div + div {
+  margin-block-start: 10px;
 }
 .project-team-detail pre {
   max-height: 12rem;
   overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .project-state {
   gap: 6px;
@@ -2465,7 +2568,6 @@ button {
   overflow-wrap: anywhere;
 }
 .project-current-update,
-.project-current-tasks,
 .project-next-task,
 .current-request p,
 .history-detail p {
@@ -2474,16 +2576,14 @@ button {
   overflow-wrap: anywhere;
 }
 .project-current-update {
+  font-size: clamp(1.15rem, 1.9vw, 1.4rem);
+  font-weight: 550;
   line-height: 1.65;
-}
-.project-current-tasks {
-  padding-inline-start: 1.25rem;
-}
-.project-current-tasks li + li {
-  margin-block-start: 0.4rem;
 }
 .project-next-task b {
   margin-inline-end: 0.6rem;
+  font-size: 0.85rem;
+  color: var(--bs-fg-2);
 }
 .current-records {
   margin-block-start: 24px;
@@ -2606,9 +2706,7 @@ button {
   color: var(--bs-fg-2);
   overflow-wrap: anywhere;
 }
-.history-metadata dd {
-  margin: 0 8px 0 0;
-}
+.history-original,
 .history-related,
 .history-evidence {
   font-size: 0.84rem;

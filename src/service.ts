@@ -127,7 +127,12 @@ import { skillsTools, skillWriteTool } from "./skills-tools.js";
 import { sharedCredentials } from "./work-credentials.js";
 import { openSshAgent } from "./ssh-agent.js";
 import { readInstallation } from "./installation.js";
-import { isConversationMessage, messageText } from "./transcript.js";
+import {
+  isConversationMessage,
+  messageText,
+  recordedMessages,
+  resumePrompt,
+} from "./transcript.js";
 
 export type ServiceOptions = {
   skills?: SkillsLoader;
@@ -194,8 +199,6 @@ type Active = {
   skillMaintenance?: SkillMaintenance;
   deadlineAt: number;
 };
-const interrupted =
-  "実行を中断しました。Shell・CLI・外部更新は完了した可能性があります。履歴と作業ファイルを確認し、通常の CLI/API で状態を調べてから続けてください。判断できない場合は利用者に確認し、同じ更新を無条件に再送しないでください。";
 export class AgentService {
   readonly memory = new SessionMemory(this);
   readonly skills: SkillsLoader;
@@ -1443,8 +1446,9 @@ export class AgentService {
         )
       ).items[0];
       if (
-        !target?.model?.some(
-          (message) =>
+        !target ||
+        !recordedMessages(target).some(
+          ({ message }) =>
             message.role === "user" ||
             (message.role === "assistant" &&
               message.content.some((part) => part.type === "text") &&
@@ -1483,7 +1487,14 @@ export class AgentService {
             entry.model?.some((message) => message.role === "user"),
           );
           if (input) {
-            if (input.kind === "agent.skill-input")
+            if (
+              input.data &&
+              [
+                "agent.skill-input",
+                "agent.user-input",
+                "agent.resume",
+              ].includes(input.kind)
+            )
               branchSkills = skillVersions.parse(input.data);
             anchor = input.id;
             found = true;
@@ -2126,16 +2137,23 @@ ${this.config.instructions}${this.redact(catalog)}`;
       if (images.length && !model.acceptsImages)
         throw new AppError(400, "画像入力に対応するモデルを選択してください");
       const input: UserMessage["content"] = resume
-        ? `${interrupted}\n\n状態を確認して、前の依頼を続けてください。`
+        ? text
+          ? [
+              { type: "text", text: resumePrompt },
+              { type: "text", text: this.redact(text) },
+            ]
+          : resumePrompt
         : images.length
           ? [{ type: "text", text: this.redact(text) }, ...images]
           : this.redact(text);
       const pi = await this.pi(conversation);
       const admittedSkills = skillState ?? conversation.skills;
-      const skillEntry =
-        admittedSkills && Object.keys(admittedSkills.versions).length
-          ? { kind: "agent.skill-input", data: admittedSkills }
-          : undefined;
+      const inputEntry = {
+        kind: resume ? "agent.resume" : "agent.user-input",
+        ...(admittedSkills && Object.keys(admittedSkills.versions).length
+          ? { data: admittedSkills }
+          : {}),
+      };
       const extensions = starting
         ? await this.prepareMcp(id, settings.mcp)
         : [];
@@ -2210,7 +2228,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
               : {
                   type: "input",
                   content: input,
-                  ...(skillEntry ? { entry: skillEntry } : {}),
+                  entry: inputEntry,
                   whenBusy: "steer",
                   requestId,
                 },
@@ -2958,12 +2976,8 @@ ${this.config.instructions}${this.redact(catalog)}`;
     const page = await pi.entries({ order: "descending" }, 80, cursor, ctx);
     const needle = query.toLocaleLowerCase();
     const matches = page.items.flatMap((entry) =>
-      (entry.model ?? []).flatMap((message) => {
-        if (
-          entry.kind === "agent.project-followup" ||
-          !isConversationMessage(message)
-        )
-          return [];
+      recordedMessages(entry).flatMap(({ message }) => {
+        if (!isConversationMessage(message)) return [];
         const text = this.redact(messageText(message));
         const index = text.toLocaleLowerCase().indexOf(needle);
         if (index < 0) return [];
@@ -2994,7 +3008,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
     for (let pageNumber = 0; pageNumber < 500; pageNumber++) {
       const page = await pi.entries({ order: "ascending" }, 80, cursor, ctx);
       for (const entry of page.items)
-        for (const [index, message] of (entry.model ?? []).entries()) {
+        for (const { index, message } of recordedMessages(entry)) {
           if (
             message.role !== "user" &&
             message.role !== "assistant" &&
@@ -3019,8 +3033,17 @@ ${this.config.instructions}${this.redact(catalog)}`;
                     : [],
                 );
           if (!text && !images.length) continue;
+          const heading =
+            message.role === "toolResult"
+              ? `ツールの出力（${this.redact(message.toolName)}）`
+              : message.role === "user"
+                ? "あなた"
+                : isConversationMessage(message)
+                  ? "アシスタント"
+                  : "作業中のメモ";
+          const body = this.redact(text);
           append(
-            `## ${entry.kind === "agent.project-followup" ? "Agent 自動進行" : message.role === "user" ? "あなた" : message.role === "assistant" ? "アシスタント" : "ツール"}\n\n${this.redact(text)}\n\n${images.join("\n")}\n\n`,
+            `## ${heading}\n\n${message.role === "toolResult" ? body.replace(/^/gm, "    ") : body}\n\n${images.join("\n")}\n\n`,
           );
         }
       if (!page.next) return Buffer.from(chunks.join(""));
@@ -3060,12 +3083,10 @@ ${this.config.instructions}${this.redact(catalog)}`;
       entries = await pi.entries({ order: "descending" }, 40, cursor, ctx);
     const transcript = entries.items.map((entry) => ({
       id: entry.id,
-      messages: (entry.model ?? [])
-        .map((message, messageIndex) => ({
+      messages: recordedMessages(entry)
+        .map(({ message, index: messageIndex }) => ({
           role: message.role,
-          visibleInTranscript:
-            entry.kind !== "agent.project-followup" &&
-            isConversationMessage(message),
+          visibleInTranscript: isConversationMessage(message),
           timestamp: message.timestamp,
           ...(message.role === "assistant" && message.model
             ? { model: message.model }
@@ -3126,6 +3147,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
     }));
     const live = await this.harness.snapshot(LiveDoc, conversation.piId, ctx),
       inbox = await this.harness.snapshot(InboxDoc, conversation.piId, ctx);
+    const generatingParts = live?.generation?.message?.content ?? [];
     const work =
       (await this.harness.snapshot(WorkDoc, conversation.piId, ctx))?.items ??
       [];
@@ -3189,20 +3211,24 @@ ${this.config.instructions}${this.redact(catalog)}`;
       progress: {
         generating: !!live?.generation,
         reasoning: this.redact(
-          live?.generation?.message?.content
+          generatingParts
             .flatMap((block) =>
               block.type === "thinking" && !block.redacted
                 ? [block.thinking]
                 : [],
             )
-            .join("\n") ?? "",
+            .join("\n"),
         ).slice(-16000),
-        partial: this.redact(
-          live?.generation?.message?.content
-            .filter((block) => block.type === "text")
-            .map((block) => block.text)
-            .join("") ?? "",
-        ).slice(-16000),
+        // Once the model starts a tool call, its narration belongs to the
+        // activity record for this step. Plain answers can continue streaming.
+        partial: generatingParts.some((block) => block.type === "toolCall")
+          ? ""
+          : this.redact(
+              generatingParts
+                .filter((block) => block.type === "text")
+                .map((block) => block.text)
+                .join(""),
+            ).slice(-16000),
         tools:
           live?.tools?.map((tool) => ({
             callId: tool.callId,

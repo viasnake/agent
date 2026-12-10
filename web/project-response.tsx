@@ -1,7 +1,8 @@
 import { api, ApiError } from "./api.js";
 import { Icon } from "./icons.js";
 import { useNotify } from "./notifications.js";
-import type { TimelinePage } from "../src/project-timeline.js";
+import type { ProjectPost, TimelinePage } from "../src/project-timeline.js";
+import type { ProjectRow } from "../src/projects.js";
 import {
   useEffect,
   useId,
@@ -171,16 +172,73 @@ export function ProjectAnswer({
   );
 }
 
+export function ReportNotes({
+  evidence,
+  reason,
+  sources,
+  reasonLabel,
+}: Partial<NonNullable<ProjectPost["review"]>> & { reasonLabel: string }) {
+  return (
+    <div className="completion-details">
+      {evidence && (
+        <div>
+          <strong>報告に添えられた説明</strong>
+          <p>{evidence}</p>
+        </div>
+      )}
+      {reason && (
+        <div>
+          <strong>{reasonLabel}</strong>
+          <p>{reason}</p>
+        </div>
+      )}
+      {!!sources?.length && (
+        <div>
+          <strong>参照した記録</strong>
+          {sources.map(({ label, quote }, index) => (
+            <blockquote className="work-source" key={index}>
+              <strong>{label}</strong>
+              <p>{quote}</p>
+            </blockquote>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function CompletionDetails({
+  detail,
+  review,
+}: Pick<ProjectPost, "detail" | "review">) {
+  if (!detail && !review) return null;
+  return (
+    <details className="delivered-proof">
+      <summary>完了報告の詳細</summary>
+      {review ? (
+        <ReportNotes {...review} reasonLabel="完了と判断した理由" />
+      ) : (
+        <div>
+          <strong>当時の記録（原文）</strong>
+          <p>{detail}</p>
+        </div>
+      )}
+    </details>
+  );
+}
+
 export function ProjectDeliverable({
   session,
   text,
   detail,
+  review,
   postId,
   summary = "納品文書を読む",
 }: {
   session: string;
   text?: string;
   detail?: string;
+  review?: ProjectPost["review"];
   postId?: number;
   summary?: ReactNode;
 }) {
@@ -206,18 +264,13 @@ export function ProjectDeliverable({
           setLoaded(post);
         else setError("納品文書の本文を確認できませんでした。");
       })
-      .catch((cause) => {
-        if (!abort.signal.aborted) {
-          setError(
-            "納品文書の本文を読み込めませんでした。" +
-              (cause instanceof Error ? " " + cause.message : ""),
-          );
-        }
+      .catch(() => {
+        if (!abort.signal.aborted)
+          setError("納品文書の本文を読み込めませんでした。");
       });
     return () => abort.abort();
   }, [open, text, loaded, session, postId, attempt]);
-  const body = text ?? loaded?.deliverable,
-    evidence = detail ?? loaded?.detail;
+  const body = text ?? loaded?.deliverable;
   return (
     <details
       className="project-deliverable"
@@ -248,12 +301,10 @@ export function ProjectDeliverable({
             <ConversationId.Provider value={session}>
               <MarkdownText text={body} finalAnswer />
             </ConversationId.Provider>
-            {evidence && (
-              <details className="delivered-proof">
-                <summary>検証記録</summary>
-                <p>{evidence}</p>
-              </details>
-            )}
+            <CompletionDetails
+              detail={detail ?? loaded?.detail}
+              review={review ?? loaded?.review}
+            />
           </div>
         ) : (
           <p role={error ? "alert" : "status"}>
@@ -269,6 +320,35 @@ export function ProjectDeliverable({
             )}
           </p>
         ))}
+    </details>
+  );
+}
+
+export function ProjectPatches({ project }: { project: ProjectRow }) {
+  if (project.status !== "delivered") return null;
+  const patches = project.members.flatMap(({ id, task, file }) =>
+    file ? [{ id, task, file }] : [],
+  );
+  if (!patches.length) return null;
+  const links = patches.map(({ id, task, file }) => (
+    <a
+      key={id}
+      className="work-file"
+      href={`/api/conversations/${project.id}/download?path=${encodeURIComponent(file)}`}
+    >
+      <Icon name="file" />
+      {patches.length === 1 ? "パッチを保存" : task + "（パッチを保存）"}
+    </a>
+  ));
+  if (links.length === 1) return links[0];
+  return (
+    <details className="project-deliverable">
+      <summary>
+        <Icon name="file" />
+        変更パッチ（{links.length}件）
+        <Icon name="chevron" />
+      </summary>
+      {links}
     </details>
   );
 }

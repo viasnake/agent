@@ -5,7 +5,11 @@ import { z } from "zod";
 import type { AgentService } from "./service.js";
 import { ConversationsDoc } from "./state.js";
 import { AppError, hash } from "./security.js";
-import { isConversationMessage, messageText } from "./transcript.js";
+import {
+  isConversationMessage,
+  messageText,
+  recordedMessages,
+} from "./transcript.js";
 
 const limits = { notes: 32, noteChars: 1000, totalChars: 8000, records: 2048 };
 const memoryText = z.string().trim().min(1).max(limits.noteChars);
@@ -125,7 +129,7 @@ export class SessionMemory {
     );
     let remaining = 12000;
     const messages = page.items.flatMap((entry) =>
-      (entry.model ?? []).flatMap((message) => {
+      recordedMessages(entry).flatMap(({ message }) => {
         if (remaining <= 0) return [];
         const text = this.service.redact(messageText(message));
         const excerpt = text.slice(0, remaining);
@@ -161,7 +165,7 @@ export class SessionMemory {
     for (let count = 0; count < 4; count++) {
       const page = await pi.entries({ order: "descending" }, 20, cursor, ctx);
       const input = page.items.find((entry) =>
-        entry.model?.some((message) => message.role === "user"),
+        recordedMessages(entry).some(({ message }) => message.role === "user"),
       );
       if (input) return { sessionId, entryId: input.id };
       if (!page.next) break;
@@ -203,8 +207,8 @@ export class SessionMemory {
       );
       if (
         !page.items.some((entry) =>
-          entry.model?.some(
-            (message) =>
+          recordedMessages(entry).some(
+            ({ message }) =>
               message.role === "user" || message.role === "assistant",
           ),
         )
@@ -457,7 +461,7 @@ export class SessionMemory {
       for (const entry of page.items) {
         // Forked ancestors are already represented by their original session.
         if (entry.conversationId !== session.piId) continue;
-        for (const message of entry.model ?? []) {
+        for (const { message } of recordedMessages(entry)) {
           if (message.role !== "user" && message.role !== "assistant") continue;
           if (visibleOnly && !isConversationMessage(message)) continue;
           if (

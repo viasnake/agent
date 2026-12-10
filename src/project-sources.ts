@@ -6,7 +6,7 @@ import type {
 } from "@earendil-works/pi-durable";
 import { z } from "zod";
 import { AppError } from "./security.js";
-import { messageText } from "./transcript.js";
+import { messageText, recordedMessages } from "./transcript.js";
 
 const id = z.number().int().positive();
 export const sourceCitation = z
@@ -35,18 +35,17 @@ function primaryRecords(
   redact: (s: string) => string,
 ) {
   return entries.flatMap((entry) =>
-    (entry.model ?? []).flatMap((m): ProjectSource[] => {
-      if (m.role === "user") {
-        if (entry.kind === "agent.project-followup") return [];
-      } else if (
-        m.role !== "toolResult" ||
-        m.isError ||
-        [
-          "project_report",
-          "project_team",
-          "project_status",
-          "project_sources",
-        ].includes(m.toolName)
+    recordedMessages(entry).flatMap(({ message: m }): ProjectSource[] => {
+      if (
+        m.role !== "user" &&
+        (m.role !== "toolResult" ||
+          m.isError ||
+          [
+            "project_report",
+            "project_team",
+            "project_status",
+            "project_sources",
+          ].includes(m.toolName))
       )
         return [];
       return [

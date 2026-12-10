@@ -5,6 +5,7 @@ import { createServer as portProbe } from "node:net";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { chromium, type Browser } from "playwright";
+import type { TimelinePage } from "../../src/project-timeline.js";
 import { createServer } from "../../src/server.js";
 import { answer, call, fixture, until } from "../support.js";
 
@@ -79,9 +80,12 @@ test("a project keeps the original Markdown and its evidence available after a f
       .locator("summary")
       .filter({ hasText: "問い合わせ案内" });
     await disclosure.waitFor();
-    assert.match(await disclosure.innerText(), /依頼の第1版/);
+    assert.match(await disclosure.innerText(), /最初の依頼/);
     const detailUrl = "**/timeline?before=*&limit=1";
     let reads = 0;
+    const legacyDetail =
+      "旧形式の検証記録\n確認手順 · 照合 #42\n原文の改行を保持";
+    let useLegacyRecord = false;
     await page.route(detailUrl, async (route) => {
       reads++;
       if (reads === 1)
@@ -90,7 +94,14 @@ test("a project keeps the original Markdown and its evidence available after a f
           contentType: "application/json",
           body: JSON.stringify({ error: "読み込みに失敗しました" }),
         });
-      else await route.continue();
+      else if (useLegacyRecord) {
+        const response = await route.fetch();
+        const result: TimelinePage = await response.json();
+        const post = result.posts[0]!;
+        delete post.review;
+        post.detail = legacyDetail;
+        await route.fulfill({ response, json: result });
+      } else await route.continue();
     });
     await disclosure.focus();
     await page.keyboard.press("Enter");
@@ -111,14 +122,31 @@ test("a project keeps the original Markdown and its evidence available after a f
       await page.evaluate(() => navigator.clipboard.readText()),
       body,
     );
-    await history.getByText("検証記録", { exact: true }).click();
-    assert.match(
-      await history.locator(".delivered-proof").innerText(),
-      /請求番号と発行日を添えて/,
-    );
+    const proof = history.locator(".delivered-proof");
+    const observation = proof.getByText("請求番号と発行日の記載を確認", {
+      exact: true,
+    });
+    const reason = proof.getByText("記載を確認", { exact: true });
+    const citedSource = proof
+      .getByRole("blockquote")
+      .getByText("請求番号と発行日を添えて", { exact: true });
+    assert.equal(await observation.isVisible(), false);
+    await history.getByText("完了報告の詳細", { exact: true }).click();
+    await observation.waitFor();
+    await reason.waitFor();
+    await citedSource.waitFor();
     assert.ok(
       await history.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
     );
+
+    useLegacyRecord = true;
+    await page.reload();
+    await page.getByRole("tab", { name: "ファイル", exact: true }).click();
+    await disclosure.click();
+    await history.getByRole("heading", { name: "問い合わせ窓口" }).waitFor();
+    assert.ok(!(await history.innerText()).includes("照合 #42"));
+    await proof.locator("summary").press("Enter");
+    assert.equal(await proof.locator("p").textContent(), legacyDetail);
   } finally {
     await browser?.close();
     await app.close();

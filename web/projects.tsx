@@ -1,7 +1,11 @@
 import { ProjectLink } from "./project-link.js";
 import { SessionSearchResults } from "./search.js";
 import type { MemorySource } from "./memory.js";
-import { ProjectAnswer, ProjectDeliverable } from "./project-response.js";
+import {
+  ProjectAnswer,
+  ProjectDeliverable,
+  ProjectPatches,
+} from "./project-response.js";
 import { RecentPosts } from "./project-timeline.js";
 import type { PortfolioPost } from "../src/project-timeline.js";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -32,21 +36,11 @@ const updatedTime = new Intl.DateTimeFormat("ja-JP", {
   minute: "2-digit",
 });
 
-function projectUpdate(p: ProjectRow) {
-  if (p.status === "interrupted" && p.detail) return p.detail;
-  if (p.assessment?.verdict === "revise") return p.assessment.reason;
-  const activeTask =
-    p.status === "working" &&
-    p.members.find((member) => member.status === "running")?.task;
-  return (
-    p.summary || activeTask || (p.instruction !== p.title ? p.instruction : "")
-  );
-}
-
 function projectExcerpt(p: ProjectRow) {
-  if (p.status === "decision" && p.question) return p.question.question;
-  if (p.status === "working" && p.nextStep) return p.nextStep;
-  return projectUpdate(p);
+  if (p.status === "decision") return p.question?.question;
+  if (p.status === "working" || p.status === "waiting")
+    return p.nextStep || p.summary;
+  if (p.status === "delivered") return p.summary;
 }
 
 function normalizeSearch(text: string) {
@@ -126,12 +120,10 @@ function ProjectCard({
   project: ProjectRow;
   onOpen: (id: string) => void;
 }) {
-  const preview = projectUpdate(p);
-  const next =
-    p.status === "working" && p.nextStep !== preview ? p.nextStep : undefined;
+  const inProgress = p.status === "working" || p.status === "waiting";
+  const preview = inProgress || p.status === "delivered" ? p.summary : "";
+  const next = inProgress && p.nextStep !== preview && p.nextStep;
   const updated = new Date(p.updatedAt);
-  const patches =
-    p.status === "delivered" ? p.members.filter((m) => m.file) : [];
   return (
     <article className="work-card">
       <div className="card-heading">
@@ -162,23 +154,14 @@ function ProjectCard({
           {next}
         </p>
       )}
-      {p.deliveryPost && (
+      {p.status === "delivered" && p.deliveryPost && (
         <ProjectDeliverable
           key={p.deliveryPost}
           session={p.id}
           postId={p.deliveryPost}
         />
       )}
-      {patches.map((m) => (
-        <a
-          className="work-file"
-          key={m.id}
-          href={`/api/conversations/${p.id}/download?path=${encodeURIComponent(m.file!)}`}
-        >
-          <Icon name="file" />
-          {patches.length > 1 ? m.task + "のパッチを保存" : "パッチを保存"}
-        </a>
-      ))}
+      <ProjectPatches project={p} />
     </article>
   );
 }
@@ -202,15 +185,6 @@ function DecisionRequest({
 }) {
   const article = useRef<HTMLElement>(null);
   const [expanded, setExpanded] = useState(first);
-  const sources =
-    project.assessment && "sources" in project.assessment
-      ? project.assessment.sources
-      : undefined;
-  const summary =
-    project.summary !== question.question &&
-    project.summary !== question.context
-      ? project.summary
-      : "";
   async function answer(value: number | string) {
     const origin = article.current;
     const entryId = question.entryId;
@@ -253,18 +227,6 @@ function DecisionRequest({
           busy={false}
           onAnswer={answer}
         />
-        {(summary || !!sources?.length) && (
-          <details className="decision-context">
-            <summary>これまでの進捗</summary>
-            {summary && <p>{summary}</p>}
-            {sources?.map(({ label, quote }) => (
-              <blockquote className="work-source" key={quote}>
-                <strong>{label}</strong>
-                {quote}
-              </blockquote>
-            ))}
-          </details>
-        )}
       </details>
     </article>
   );
@@ -360,9 +322,13 @@ export function ProjectDashboard({
         if (current()) setRows(projects);
       }
       if (current()) setError("");
-    } catch (e) {
+    } catch {
       if (alive.current && version === generation.current)
-        setError(e instanceof Error ? e.message : "進捗を取得できませんでした");
+        setError(
+          showActivity
+            ? "活動履歴を読み込めませんでした。"
+            : "プロジェクトを読み込めませんでした。",
+        );
     }
   }, [showActivity]);
   const currentRefresh = useRef(refresh);
@@ -497,7 +463,7 @@ export function ProjectDashboard({
           </p>
         )}
         {!rows && !showActivity && !error && (
-          <p role="status">進捗を読み込み中…</p>
+          <p role="status">プロジェクトを読み込み中…</p>
         )}
         {mode === "home" && rows && (
           <>
@@ -535,7 +501,7 @@ export function ProjectDashboard({
                 aria-labelledby="work-blocked-heading"
               >
                 <h2 id="work-blocked-heading">
-                  再開の確認 <span>{stopped.length}</span>
+                  作業が止まっているプロジェクト <span>{stopped.length}</span>
                 </h2>
                 {stopped.map(card)}
               </section>

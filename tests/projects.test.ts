@@ -325,11 +325,22 @@ test("steering a running team dismisses obsolete work and finishes the new direc
   assert.equal(row!.status, "delivered", JSON.stringify(row));
   assert.equal(row!.members.length, 0);
   assert.equal(row!.summary, "新しい指示を反映");
-  const notes = (await f.service.view(id)).transcript
-    .flatMap((e) => e.messages)
-    .filter((m) => m.content.startsWith("Agent 自動進行"));
+  const pi = (await f.service.harness.conversation(
+    (await f.service.conversation(id)).piId,
+    ctx,
+  ))!;
+  const notes = (await pi.entries({}, 80, undefined, ctx)).items.filter(
+    (e) => e.kind === "agent.project-followup",
+  );
   assert.equal(notes.length, 1);
-  assert.equal(notes[0]!.visibleInTranscript, false);
+  assert.doesNotMatch(
+    JSON.stringify((await f.service.view(id)).transcript),
+    /Agent 自動進行/,
+  );
+  assert.doesNotMatch(
+    (await f.service.exportConversation(id)).toString(),
+    /Agent 自動進行/,
+  );
 });
 
 test("an unsupported release claim returns to the lead and is corrected before delivery", async (t) => {
@@ -766,4 +777,13 @@ test("a delivery can cite the tail of an older project record outside the recent
   assert.deepEqual(project.assessment?.sources, [
     { label: `read #${entryId}`, quote },
   ]);
+  const delivery = (await f.service.timeline(id)).posts.findLast(
+    (post) => post.kind === "delivery",
+  );
+  assert.deepEqual(delivery?.review, {
+    evidence: "Rollback log",
+    reason: "Found the original test result.",
+    sources: [{ label: `read #${entryId}`, quote }],
+  });
+  assert.ok(delivery?.detail?.includes(quote));
 });

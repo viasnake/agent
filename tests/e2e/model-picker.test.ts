@@ -210,7 +210,16 @@ test("model search focuses immediately and recent choices follow the user across
     await effort.selectOption("low");
     await applySelection();
     assert.equal((await f.service.conversation(session.id)).effort, "low");
-    await page.getByText("faux-1 · high", { exact: true }).waitFor();
+    const info = page
+      .locator("details")
+      .filter({ has: page.locator('summary[aria-label="回答の情報"]') })
+      .last();
+    const usedModel = info.getByText("faux-1", { exact: true });
+    const usedEffort = info.getByText("high", { exact: true });
+    assert.equal(await usedModel.isVisible(), false);
+    await info.locator(":scope > summary").press("Enter");
+    await usedModel.waitFor();
+    await usedEffort.waitFor();
     await picker.click();
     await option("最近選択したモデル", "gpt-4.1 Primary").click();
     assert.equal(await effort.count(), 0);

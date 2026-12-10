@@ -31,6 +31,11 @@ export type PostContent = {
   memberId?: string;
   detail?: string;
   deliverable?: string;
+  review?: {
+    evidence: string;
+    reason: string;
+    sources: { label: string; quote: string }[];
+  };
   file?: string;
   questionId?: number;
 };
@@ -95,9 +100,21 @@ export async function readPosts(
   );
   if (pages.some((p) => !p)) throw new Error("Missing project timeline page");
   return {
-    posts: pages.flatMap((p) =>
-      p!.posts.filter((row) => row.id >= start && row.id <= end),
-    ),
+    posts: pages
+      .flatMap((p) =>
+        p!.posts.filter((row) => row.id >= start && row.id <= end),
+      )
+      .map((post) => {
+        if (!post.review || post.detail !== undefined) return post;
+        // Keep the plain-text representation available to older timeline clients.
+        const { evidence, reason, sources } = post.review;
+        const detail = [
+          evidence,
+          reason,
+          ...sources.map((s) => s.label + " · " + s.quote),
+        ].join("\n");
+        return { ...post, detail };
+      }),
     before: start > 1 ? start : null,
   };
 }

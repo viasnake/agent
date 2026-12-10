@@ -37,13 +37,9 @@ export function ProjectDeliveries({
       .then((page) => {
         if (!abort.signal.aborted) setResult({ before, page });
       })
-      .catch((cause) => {
-        if (!abort.signal.aborted) {
-          setError(
-            "納品文書の一覧を読み込めませんでした。" +
-              (cause instanceof Error ? " " + cause.message : ""),
-          );
-        }
+      .catch(() => {
+        if (!abort.signal.aborted)
+          setError("納品文書の一覧を読み込めませんでした。");
       });
     return () => abort.abort();
   }, [session, latestDelivery, before, attempt]);
@@ -81,7 +77,10 @@ export function ProjectDeliveries({
             <span className="delivery-summary text-break">
               <span className="d-block">{post.text}</span>
               <small className="d-block">
-                依頼の第{post.revision}版 ·{" "}
+                {post.revision > 1
+                  ? `${post.revision}回目の依頼`
+                  : "最初の依頼"}{" "}
+                ·{" "}
                 <time dateTime={new Date(post.at).toISOString()}>
                   {deliveredAt.format(post.at)}
                 </time>

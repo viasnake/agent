@@ -53,8 +53,10 @@ test("pause, resume, review a failed diff, repair one file and export the checke
     await card.getByText("一時停止待ち", { exact: true }).waitFor();
     release();
     await card.getByRole("button", { name: "再開" }).click();
-    await card.getByRole("button", { name: "同じ差分を再検証" }).waitFor();
-    await card.getByText("検証内容", { exact: true }).click();
+    await card.getByRole("button", { name: "確認コマンドを再実行" }).waitFor();
+    assert.doesNotMatch(await card.innerText(), /diagnostic|grep -Fx/);
+    await card.getByText("実行記録", { exact: true }).click();
+    assert.match(await card.innerText(), /grep -Fx/);
     const transcript = page.locator("#transcript");
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });
@@ -69,15 +71,15 @@ test("pause, resume, review a failed diff, repair one file and export the checke
       );
     }
     await page.setViewportSize({ width: 1280, height: 900 });
-    await card.getByText("検証内容", { exact: true }).click();
+    await card.getByText("実行記録", { exact: true }).click();
     await card.getByText("差分を確認", { exact: true }).click();
     await card.getByText("+wrong", { exact: true }).waitFor();
-    await card.getByText("担当に修正を依頼", { exact: true }).click();
+    await card.getByText("ファイルの修正を依頼", { exact: true }).click();
     await card.getByLabel("修正対象").selectOption("app.txt");
     await card.getByLabel("修正指示").fill("Use new for the value");
     f.faux.setResponses([answer('{"content":"new\\n"}')]);
-    await card.getByRole("button", { name: "この担当を再実行" }).click();
-    const link = card.getByRole("link", { name: "検証済みの差分を保存" });
+    await card.getByRole("button", { name: "修正を依頼する" }).click();
+    const link = card.getByRole("link", { name: "パッチをダウンロード" });
     await link.waitFor();
     await card.getByText("差分を確認", { exact: true }).click();
     const diff = card
@@ -94,7 +96,7 @@ test("pause, resume, review a failed diff, repair one file and export the checke
     await card.getByRole("button", { name: "作業フォルダに保存" }).click();
     const exported = await card.locator('code[role="status"]').textContent();
     assert.ok(exported?.startsWith("outputs/parallel-"));
-    await card.getByText("検証内容", { exact: true }).click();
+    await card.getByText("実行記録", { exact: true }).click();
     assert.match(await card.innerText(), /grep -Fx new README.md/);
     const [download] = await Promise.all([
       page.waitForEvent("download"),

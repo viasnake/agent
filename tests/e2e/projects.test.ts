@@ -156,23 +156,38 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
       })
       .first()
       .waitFor();
-    const background = dash.getByText(
-      "初稿と校閲が完了しました。公開範囲の決定後に仕上げます。",
+    const questionCard = dash.getByRole("article").filter({
+      has: page.getByRole("heading", {
+        name: "先行案内はどの利用者に届けますか？",
+      }),
+    });
+    assert.equal(
+      await questionCard
+        .getByText("告知本文の初稿をまとめました。", { exact: true })
+        .isVisible(),
+      false,
     );
-    assert.equal(await background.isVisible(), false);
-    await dash.getByText("これまでの進捗", { exact: true }).click();
-    await background.waitFor();
-    await dash.getByText("これまでの進捗", { exact: true }).click();
+    assert.equal(
+      await questionCard
+        .getByText("初稿と校閲が完了しました。公開範囲の決定後に仕上げます。", {
+          exact: true,
+        })
+        .isVisible(),
+      false,
+    );
     await dash.getByText("納品文書を読む", { exact: true }).click();
     await dash.getByRole("heading", { name: "お問い合わせの際に" }).waitFor();
     const proof = dash.locator(".delivered-proof");
-    assert.equal(await proof.locator("p").isVisible(), false);
+    const consultedRequest = proof.getByText("請求番号と発行日を添えて", {
+      exact: true,
+    });
+    assert.equal(await consultedRequest.isVisible(), false);
     await proof.locator("summary").focus();
     await page.keyboard.press("Enter");
-    assert.match(
-      await dash.locator(".delivered-proof").innerText(),
-      /依頼 · 請求番号と発行日を添えて/,
-    );
+    await consultedRequest.waitFor();
+    await proof
+      .getByText("請求番号と発行日の記載を確認", { exact: true })
+      .waitFor();
     await page.getByRole("link", { name: "一覧", exact: true }).click();
     await page.reload();
     const projectList = dash.getByRole("table", { name: "プロジェクト一覧" });
@@ -350,10 +365,16 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
     assert.equal(await stream.getByRole("radio").count(), 0);
     await page.getByRole("tab", { name: "会話", exact: true }).click();
     await page.getByText("作業の内訳（2件）", { exact: true }).last().click();
-    await page
-      .getByText("告知本文の初稿をまとめました。", { exact: true })
-      .last()
-      .waitFor();
+    const assignment = page.locator("details.team-task:visible").filter({
+      has: page.locator("summary").filter({ hasText: "告知の初稿を書く" }),
+    });
+    const memberReport = assignment.getByText(
+      "告知本文の初稿をまとめました。",
+      { exact: true },
+    );
+    assert.equal(await memberReport.isVisible(), false);
+    await assignment.locator(":scope > summary").press("Enter");
+    await memberReport.waitFor();
   } finally {
     release();
     await browser.close();
@@ -374,17 +395,19 @@ test("project timeline retains the reader's place, accepts a decision inline and
   let release!: () => void,
     started = 0;
   const gate = new Promise<void>((resolve) => (release = resolve));
+  const trace = "invoice-store.test: INV-0042 duplicate-key on retry";
+  const nextStep = "重複した請求書を取り消す前に、対象の一覧を確認します。";
   const specialist: FauxResponseFactory = async (c) => {
     const { role, history } = JSON.parse(String(c.messages.at(-1)!.content));
     started++;
-    await gate;
     if (role === "実装担当" && !history.length)
       return fauxAssistantMessage(
         JSON.stringify({
           action: "progress",
-          summary: "再送時に同じ請求番号が二度保存される条件を特定しました。",
+          summary: trace,
         }),
       );
+    await gate;
     return fauxAssistantMessage(
       JSON.stringify({
         action: "report",
@@ -401,6 +424,7 @@ test("project timeline retains the reader's place, accepts a decision inline and
         revision: 1,
         stage: "working",
         summary: `調査対象の帳票を照合しました（${i + 1} 件）。`,
+        ...(i === 25 ? { nextStep } : {}),
       }),
     ),
     call("project_team", {
@@ -435,12 +459,25 @@ test("project timeline retains the reader's place, accepts a decision inline and
       randomUUID(),
       "請求書が二重に発行される原因を調べ、修正案と再現手順を報告してください。",
     );
-    await until(async () => started === 2);
+    await until(async () => started === 3);
+    const memberProgress = (await f.service.timeline(id)).posts.find(
+      (post) => post.actor === "member" && post.text === trace,
+    );
+    assert.ok(memberProgress);
     const page = await browser.newPage({
       viewport: { width: 1320, height: 900 },
       colorScheme: "light",
     });
     await page.goto(origin);
+    await page.getByRole("link", { name: "活動履歴", exact: true }).click();
+    const entry = page.locator(
+      `.recent-posts [data-post-id="${memberProgress.id}"]`,
+    );
+    await entry.getByRole("link", { name: "請求書の二重発行を調査" }).waitFor();
+    assert.ok(!(await entry.innerText()).includes(trace));
+    await entry.locator("summary").press("Enter");
+    await entry.getByText(trace, { exact: true }).waitFor();
+    assert.match(await entry.innerText(), /実装担当/);
     await page.getByRole("link", { name: "一覧", exact: true }).click();
     await page
       .getByRole("link", { name: "請求書の二重発行を調査", exact: true })
@@ -448,12 +485,13 @@ test("project timeline retains the reader's place, accepts a decision inline and
     const stream = page.getByLabel("進捗の履歴");
     const overview = page.getByLabel("プロジェクトの概要");
     await overview
-      .getByRole("listitem")
-      .filter({ hasText: "再送時の保存処理を調査します。" })
+      .getByText("調査対象の帳票を照合しました（26 件）。", { exact: true })
       .waitFor();
+    assert.ok((await overview.innerText()).includes(nextStep));
+    assert.ok(!(await overview.innerText()).includes(trace));
     assert.doesNotMatch(
       await overview.innerText(),
-      /進行役|作業担当|レビュー担当/,
+      /進行役|作業担当|レビュー担当|再送時の保存処理を調査します/,
     );
     const firstRequest = overview.getByText("最初の依頼", { exact: true });
     await firstRequest.click();
@@ -464,12 +502,14 @@ test("project timeline retains the reader's place, accepts a decision inline and
     assert.equal(await stream.locator(".post-directive").count(), 0);
     await firstRequest.click();
     await page.getByRole("button", { name: "作業履歴を見る" }).click();
-    const start = stream.locator(".post-start").first();
-    const recorder = start.getByText("記録者", { exact: true });
-    assert.equal(await recorder.isVisible(), false);
-    await start.locator("summary").press("Enter");
-    await recorder.waitFor();
-    await start.locator("summary").press("Enter");
+    const report = stream.locator(`[data-post-id="${memberProgress.id}"]`);
+    await report.locator("summary").waitFor();
+    assert.ok(!(await stream.innerText()).includes(trace));
+    await report.locator("summary").press("Enter");
+    await report.getByText(trace, { exact: true }).waitFor();
+    assert.match(await report.innerText(), /実装担当/);
+    await report.locator("summary").press("Enter");
+    assert.ok(!(await stream.innerText()).includes(trace));
     assert.equal(
       await page
         .getByRole("tab", { name: "進捗" })

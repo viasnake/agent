@@ -112,7 +112,10 @@ export class ProjectTeam {
     generate: Generate,
   ) {
     if (!input.evidence)
-      throw new AppError(400, "完了報告には成果物または確認根拠が必要です");
+      throw new AppError(
+        400,
+        "完了報告には、結果をどう確かめたかを書いてください",
+      );
     const p = await this.read(owner);
     const deliverable =
       input.deliverable && this.options.redact(input.deliverable);
@@ -132,7 +135,7 @@ export class ProjectTeam {
       {
         kind: "review",
         actor: "reviewer",
-        text: "完了報告を受け取りました。依頼内容と実行記録を照合します。",
+        text: "完了報告の確認を始めました。",
       },
     );
     const prompt = JSON.stringify({
@@ -200,7 +203,7 @@ export class ProjectTeam {
         {
           kind: "revision",
           actor: "reviewer",
-          text: "報告内容を照合できず、進行役に差し戻しました。",
+          text: "完了報告の確認が中断しました。",
         },
       ).catch((e) => {
         if (!(e instanceof AppError)) throw e;
@@ -262,11 +265,11 @@ export class ProjectTeam {
             actor: "lead",
             text: this.options.redact(input.summary),
             ...(deliverable ? { deliverable } : {}),
-            detail: [
-              this.options.redact(input.evidence!),
+            review: {
+              evidence: this.options.redact(input.evidence!),
               reason,
-              ...sources.map((s) => s.label + " · " + s.quote),
-            ].join("\n"),
+              sources,
+            },
           }
         : { kind: "revision", actor: "reviewer", text: reason },
     );
@@ -349,7 +352,7 @@ export class ProjectTeam {
       {
         kind: "artifact",
         actor: "lead",
-        text: "検証に合格した変更案を採用しました。",
+        text: "変更案を採用しました。",
         file: path,
         detail: item.tree,
       },

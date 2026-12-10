@@ -164,18 +164,22 @@ test("Auto is configured from saved models and remains selected after an answer 
     await page.locator("#message").fill(prompt);
     await page.locator("#send").click();
     await page.getByText("猫は英語で cat です。", { exact: true }).waitFor();
-    await page
+    const message = page
       .locator(".assistant-message")
-      .getByText("gpt-4.1-mini", { exact: true })
-      .waitFor();
+      .filter({ hasText: "猫は英語で cat です。" });
+    const info = message.locator('summary[aria-label="回答の情報"]');
+    const model = message.getByText("gpt-4.1-mini", { exact: true });
+    assert.equal(await model.isVisible(), false);
+    await info.press("Enter");
+    await model.waitFor();
     assert.deepEqual(calls, [prompt]);
     await page.reload();
     await page.getByRole("button", { name: prompt, exact: true }).click();
     await picker.filter({ hasText: "Auto" }).waitFor();
-    await page
-      .locator(".assistant-message")
-      .getByText("gpt-4.1-mini", { exact: true })
-      .waitFor();
+    assert.equal(await model.isVisible(), false);
+    await info.press("Enter");
+    await model.waitFor();
+    await info.press("Enter");
     await page.setViewportSize({ width: 375, height: 812 });
     await page.emulateMedia({ colorScheme: "dark" });
     assert.equal(await picker.isVisible(), true);

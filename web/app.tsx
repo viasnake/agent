@@ -137,7 +137,7 @@ function Chat({
   const viewport = useReadingPosition();
   const draftFailure = useRef(false);
   const previousScrollTop = useRef(0);
-  const { messages, runningTools } = useMemo(
+  const messages = useMemo(
     () => conversationThread(entries, view),
     [entries, view],
   );
@@ -356,16 +356,22 @@ function Chat({
                 </div>
               )}
               {view?.conversation.status === "interrupted" && (
-                <div id="detail" className="conversation-notice" role="status">
-                  {view.conversation.detail}
+                <div id="detail" className="conversation-notice">
+                  <p className="mb-0" role="status">
+                    作業を続けるには「再開」を選んでください。
+                  </p>
+                  {view.conversation.detail && (
+                    <details className="activity-details">
+                      <summary>中断の詳細</summary>
+                      <pre>{view.conversation.detail}</pre>
+                    </details>
+                  )}
                 </div>
               )}
               {view?.conversation.status === "running" && (
                 <div id="live" role="status" className="live-status">
                   <span className="running-dot" />
-                  {runningTools.length
-                    ? `${runningTools.join("・")}を実行中…`
-                    : "応答中"}
+                  応答中
                 </div>
               )}
             </div>
@@ -1920,7 +1926,11 @@ function App() {
                 {(currentStatus === "running" ||
                   currentStatus === "interrupted") && (
                   <button
-                    className="btn-outline theme-secondary btn-sm icon-button"
+                    className={
+                      currentStatus === "interrupted"
+                        ? "btn-solid theme-primary btn-sm text-nowrap"
+                        : "btn-outline theme-secondary btn-sm icon-button"
+                    }
                     aria-label={currentStatus === "running" ? "停止" : "再開"}
                     title={currentStatus === "running" ? "停止" : "再開"}
                     disabled={acting || deleting}
@@ -1929,6 +1939,7 @@ function App() {
                     <Icon
                       name={currentStatus === "running" ? "stop" : "retry"}
                     />
+                    {currentStatus === "interrupted" && " 再開"}
                   </button>
                 )}
               </div>
