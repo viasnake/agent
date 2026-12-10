@@ -100,25 +100,29 @@ test("Web settings save cloud connections and display private image inputs acros
     await page.locator("#message").fill("この画像を説明してください。");
     await page.locator("#send").click();
     await page.getByText("画像を受け取りました。", { exact: true }).waitFor();
-    await page.getByAltText("添付画像", { exact: true }).waitFor();
+    const expandImage = page.getByRole("button", {
+      name: "画像を拡大",
+      exact: true,
+    });
+    const thumbnail = expandImage.getByAltText("添付画像", { exact: true });
+    const preview = page.getByRole("dialog", {
+      name: "画像プレビュー",
+      exact: true,
+    });
+    await thumbnail.waitFor();
     await page.waitForFunction(
       () =>
         document.querySelector<HTMLImageElement>(".user-message img")
           ?.naturalWidth === 2048,
     );
-    const url = await page
-      .getByAltText("添付画像", { exact: true })
-      .getAttribute("src");
+    const url = await thumbnail.getAttribute("src");
     assert.ok(url?.startsWith("/api/conversations/"));
-    await page.getByRole("button", { name: "画像を拡大", exact: true }).click();
-    await page
-      .getByRole("dialog", { name: "画像プレビュー", exact: true })
-      .waitFor();
+    await expandImage.click();
+    await preview.getByAltText("添付画像", { exact: true }).waitFor();
     await page.keyboard.press("Escape");
+    await preview.waitFor({ state: "hidden" });
     assert.equal(
-      await page
-        .getByRole("button", { name: "画像を拡大", exact: true })
-        .evaluate((node) => node === document.activeElement),
+      await expandImage.evaluate((node) => node === document.activeElement),
       true,
     );
     for (const colorScheme of ["light", "dark"] as const) {
@@ -127,9 +131,7 @@ test("Web settings save cloud connections and display private image inputs acros
         width: colorScheme === "dark" ? 390 : 1280,
         height: 900,
       });
-      const image = await page
-        .getByAltText("添付画像", { exact: true })
-        .boundingBox();
+      const image = await thumbnail.boundingBox();
       assert.ok(
         image &&
           image.width > 0 &&
@@ -139,7 +141,7 @@ test("Web settings save cloud connections and display private image inputs acros
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.reload();
     await page.locator("#conversations button").first().click();
-    await page.getByAltText("添付画像", { exact: true }).waitFor();
+    await thumbnail.waitFor();
     await page.waitForFunction(
       () =>
         document.querySelector<HTMLImageElement>(".user-message img")
