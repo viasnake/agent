@@ -1,3 +1,6 @@
+import { ProjectLink } from "./project-link.js";
+import { SessionSearchResults } from "./search.js";
+import type { MemorySource } from "./memory.js";
 import { ProjectAnswer, ProjectDeliverable } from "./project-response.js";
 import { RecentPosts } from "./project-timeline.js";
 import type { PortfolioPost } from "../src/project-timeline.js";
@@ -159,23 +162,23 @@ function ProjectList({
           return (
             <tr key={p.id}>
               <th scope="row">
-                <a
+                <ProjectLink
                   ref={p.id === focusProject ? returnLink : undefined}
-                  href={"?project=" + encodeURIComponent(p.id)}
-                  onClick={(event) => {
-                    if (
-                      event.ctrlKey ||
-                      event.metaKey ||
-                      event.shiftKey ||
-                      event.altKey
-                    )
-                      return;
-                    event.preventDefault();
-                    onOpen(p.id);
-                  }}
+                  id={p.id}
+                  onOpen={onOpen}
                 >
                   {p.title}
-                </a>
+                </ProjectLink>
+                {p.pinned && (
+                  <span
+                    className="project-pin"
+                    role="img"
+                    aria-label="ピン留め済み"
+                    title="ピン留め済み"
+                  >
+                    <Icon name="pin" />
+                  </span>
+                )}
                 {excerpt && <p>{excerpt}</p>}
               </th>
               <td>
@@ -216,9 +219,9 @@ function ProjectCard({
     <article className="work-card">
       <div className="card-heading">
         <h3>
-          <button className="project-link" onClick={() => onOpen(p.id)}>
+          <ProjectLink className="project-link" id={p.id} onOpen={onOpen}>
             {p.title}
-          </button>
+          </ProjectLink>
         </h3>
         <time
           dateTime={updated.toISOString()}
@@ -265,7 +268,12 @@ function ProjectCard({
   );
 }
 
-type DashboardMode = "home" | "list" | "activity";
+export const dashboardTitles = {
+  home: "プロジェクトの概要",
+  list: "プロジェクト一覧",
+  activity: "プロジェクトの活動履歴",
+} as const;
+type DashboardMode = keyof typeof dashboardTitles;
 const projectFilters = [
   ["all", "アーカイブ以外"],
   ["decision", "回答待ち"],
@@ -288,16 +296,20 @@ export function ProjectDashboard({
   search,
   focusProject,
   onNavigate,
+  onOpenSource,
   onOpen,
   onNew,
   onMenu,
+  sidebarOpen,
 }: {
   search: string;
   focusProject: string | null;
   onNavigate: (search: string, replace?: boolean) => void;
+  onOpenSource: (source: MemorySource) => Promise<void>;
   onOpen: (id: string) => void;
   onNew: () => void;
   onMenu: () => void;
+  sidebarOpen: boolean;
 }) {
   const mode = dashboardMode(search);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -305,33 +317,17 @@ export function ProjectDashboard({
   const key = params.get("filter");
   const filter = projectFilters.find(([value]) => value === key)?.[0] ?? "all";
   const query = params.get("q") ?? "";
+  const [searchHistory, setSearchHistory] = useState(false);
   const [activity, setActivity] = useState<PortfolioPost[] | null>(null);
   const [rows, setRows] = useState<ProjectRow[] | null>(null),
     [error, setError] = useState(""),
     [answerError, setAnswerError] = useState(""),
     [busy, setBusy] = useState<string | null>(null);
-  function openMode(
-    value: DashboardMode,
-    nextFilter = filter,
-    nextQuery = query,
-    replace = false,
-  ) {
-    const base =
-      value === "list"
-        ? "?projects=list"
-        : value === "activity"
-          ? "?projects=activity"
-          : "?projects";
-    const conditions = new URLSearchParams();
-    if (nextFilter !== "all") conditions.set("filter", nextFilter);
-    if (nextQuery) conditions.set("q", nextQuery);
-    onNavigate(base + (conditions.size ? "&" + conditions : ""), replace);
-  }
-  function setFilter(value: ProjectFilter) {
-    openMode(mode, value, query, true);
-  }
-  function updateQuery(value: string) {
-    openMode(mode, filter, value, true);
+  function filterList(nextFilter: ProjectFilter, nextQuery: string) {
+    const params = new URLSearchParams({ projects: "list" });
+    if (nextFilter !== "all") params.set("filter", nextFilter);
+    if (nextQuery) params.set("q", nextQuery);
+    onNavigate("?" + params.toString(), true);
   }
   const showActivity = mode === "activity";
   const alive = useRef(false),
@@ -448,11 +444,13 @@ export function ProjectDashboard({
           <button
             className="mobile-only btn-text theme-secondary btn-sm"
             onClick={onMenu}
-            aria-label="セッション一覧を開く"
+            aria-label="ナビゲーションを開く"
+            aria-controls="sidebar"
+            aria-expanded={sidebarOpen}
           >
             <Icon name="menu" />
           </button>
-          <h1 id="projects-heading">プロジェクト</h1>
+          <h1 id="projects-heading">{dashboardTitles[mode]}</h1>
           <button
             className="btn-solid theme-primary"
             onClick={onNew}
@@ -475,23 +473,6 @@ export function ProjectDashboard({
           </p>
         )}
         {mode === "home" && answerError && <p role="alert">{answerError}</p>}
-        <nav className="work-nav" aria-label="プロジェクトの表示">
-          {(
-            [
-              ["home", "概要"],
-              ["list", "一覧"],
-              ["activity", "活動履歴"],
-            ] as const
-          ).map(([value, label]) => (
-            <button
-              key={value}
-              aria-pressed={mode === value}
-              onClick={() => openMode(value)}
-            >
-              {label}
-            </button>
-          ))}
-        </nav>
         {!rows && !showActivity && !error && (
           <p role="status">進捗を読み込み中…</p>
         )}
@@ -508,13 +489,14 @@ export function ProjectDashboard({
                 </h2>
                 {decisions.map((p) => (
                   <article className="decision-request" key={p.id}>
-                    <button
+                    <ProjectLink
                       className="project-link"
-                      onClick={() => onOpen(p.id)}
+                      id={p.id}
+                      onOpen={onOpen}
                     >
                       {p.title}
                       <Icon name="right" />
-                    </button>
+                    </ProjectLink>
                     <h3>{p.question!.question}</h3>
                     <ProjectAnswer
                       key={p.question!.entryId}
@@ -598,7 +580,9 @@ export function ProjectDashboard({
                   {groups.delivered.length > 4 && (
                     <button
                       className="btn-text theme-primary"
-                      onClick={() => openMode("list", "delivered", "")}
+                      onClick={() =>
+                        onNavigate("?projects=list&filter=delivered")
+                      }
                     >
                       完了報告をすべて見る
                     </button>
@@ -632,9 +616,9 @@ export function ProjectDashboard({
                   aria-label="プロジェクトを検索"
                   ref={searchInput}
                   title="プロジェクト名・依頼の冒頭・進捗から検索"
-                  placeholder="検索"
+                  placeholder="名前・依頼・進捗で検索"
                   value={query}
-                  onChange={(event) => updateQuery(event.target.value)}
+                  onChange={(event) => filterList(filter, event.target.value)}
                 />
               </div>
               <select
@@ -642,7 +626,7 @@ export function ProjectDashboard({
                 aria-label="表示対象"
                 value={filter}
                 onChange={(event) =>
-                  setFilter(event.target.value as ProjectFilter)
+                  filterList(event.target.value as ProjectFilter, query)
                 }
               >
                 {projectFilters.map(([value, label]) => (
@@ -660,7 +644,7 @@ export function ProjectDashboard({
                   <button
                     key={value}
                     aria-pressed={filter === value}
-                    onClick={() => setFilter(value)}
+                    onClick={() => filterList(value, query)}
                   >
                     {label} <span>{groups[value].length}</span>
                   </button>
@@ -669,7 +653,9 @@ export function ProjectDashboard({
             </div>
             {visible.length ? (
               <ProjectList
-                rows={visible}
+                rows={visible.toSorted(
+                  (a, b) => Number(b.pinned) - Number(a.pinned),
+                )}
                 focusProject={focusProject}
                 onOpen={onOpen}
               />
@@ -681,7 +667,7 @@ export function ProjectDashboard({
                     <button
                       className="btn-text theme-primary btn-sm"
                       onClick={() => {
-                        updateQuery("");
+                        filterList(filter, "");
                         searchInput.current?.focus();
                       }}
                     >
@@ -692,6 +678,30 @@ export function ProjectDashboard({
                   "該当するプロジェクトはありません。"
                 )}
               </div>
+            )}
+            {query.trim().length > 200 ? (
+              <p className="work-empty">
+                会話本文を検索するには、検索語を200文字以内にしてください。
+              </p>
+            ) : (
+              query.trim() && (
+                <details
+                  className="project-history-search"
+                  open={searchHistory}
+                  onToggle={(event) =>
+                    setSearchHistory(event.currentTarget.open)
+                  }
+                >
+                  <summary>すべてのプロジェクトの会話本文を検索</summary>
+                  {searchHistory && (
+                    <SessionSearchResults
+                      query={query}
+                      scope="project"
+                      onSelect={onOpenSource}
+                    />
+                  )}
+                </details>
+              )
             )}
           </section>
         )}

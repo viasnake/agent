@@ -72,7 +72,7 @@ test("Web settings save cloud connections and display private image inputs acros
     await until(async () => f.service.settings.snapshot().models.length === 2);
     await returnToSession(page);
     await page
-      .getByRole("button", { name: "セッションのモデル", exact: true })
+      .getByRole("button", { name: "使用するモデル", exact: true })
       .click();
     await page
       .getByRole("searchbox", { name: "モデルを検索" })

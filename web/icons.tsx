@@ -1,4 +1,7 @@
 const paths = {
+  folder: "M3 7V5h7l2 2h9v12H3z",
+  overview: "M3 4h7v7H3zM14 4h7v4h-7zM3 15h7v5H3zM14 12h7v8h-7z",
+  list: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
   timeline: "M5 3v18M9 6h11M9 12h8M9 18h11M3 6h4M3 12h4M3 18h4",
   usage: "M4 3v18h17M8 17v-4M13 17V9M18 17V5",
   sidebar: "M3 4h18v16H3zM9 4v16",

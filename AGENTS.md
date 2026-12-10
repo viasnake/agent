@@ -7,8 +7,8 @@ Server 26.04 with systemd. The application has a thin TypeScript HTTP service,
 Pi Durable 1.6.0, SQLite and separate control/work users. Machine provisioning,
 virtualization, disks, OS initialization and host networking belong outside this
 repository. Agent does not depend on or invoke a VM manager, including Devbox.
-The user-facing unit is a session containing a Pi conversation and its working
-directory. An answered session accepts more input. Independent sessions execute concurrently. Bind model credentials, tools, limits
+Users open either a chat or a project. Both use a session containing a Pi
+conversation and its working directory. An answered session accepts more input. Independent sessions execute concurrently. Bind model credentials, tools, limits
 and cancellation to each admitted session.
 
 install/install.sh downloads checksum-pinned Node.js 26.13.0 and standalone
@@ -43,8 +43,9 @@ work/conversations/. The previous state.sqlite and work/jobs/ remain untouched.
 Retired management and Markdown documents are inert stored data. Remove their
 source-derived content when rebuilding storage for session deletion.
 
-The UI uses sessions with conversation and file tabs. Tab changes keep the composer
-and live subscription mounted. Session deletion requires all execution to be idle.
+The Projects area contains the overview, project list and activity. A project's
+progress, conversation and files belong to its detail page. The Chats sidebar
+contains ordinary chats. Tab changes keep the composer and live subscription mounted. Session deletion requires all execution to be idle.
 Persist a deletion intent, close the Harness, remove the entire session workspace
 through the work UID, and rebuild SQLite through public Pi Storage reads and commits.
 Atomically replace the closed database; never directly edit SDK tables. Remove the
@@ -57,7 +58,7 @@ cleanup or storage failure must fail closed, never report successful deletion. K
 legacy state.sqlite and work/jobs/ untouched. This is application-file deletion, not
 secure erasure of storage media or user-managed backups.
 
-Session rows own search, rename, pin, archive and delete controls. Message actions
+Chat rows and the project detail header share rename, pin, archive and delete controls. Message actions
 use labeled SVG buttons with tooltips and visible feedback. Keep native dialog and
 popover keyboard behavior, restore focus and respect reduced motion. Draft text is
 browser-local; retain unsent File objects only in memory, never imply they survive reload.
@@ -92,7 +93,7 @@ redact text and never initialize work, fetch catalogs or dispatch inference. Dat
 history reads use message timestamps and an explicit IANA timezone; inherited fork entries
 are not counted twice. Summaries of prior days belong in the normal conversation,
 using bounded search and source reads, not a separate daily-report UI. Keep memory
-management in Settings and title/body searches inside the sidebar. In-conversation
+management in Settings. Scope title and body searches to the chat sidebar or project list. In-conversation
 search stays inline; opening search must preserve the composer and subscription. No background extraction, scheduler or separate model passes.
 Memory tool use stays inside the admitted conversation's dispatch and time budgets.
 

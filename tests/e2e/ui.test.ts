@@ -375,7 +375,7 @@ printf 'CSV verified'`,
       );
       await assertReadable(page.locator("#message"), "::placeholder");
       const create = page.getByRole("button", {
-        name: "新しいセッション",
+        name: "新しいチャット",
         exact: true,
       });
       await assertReadable(create);
@@ -537,10 +537,10 @@ printf 'CSV verified'`,
       "The composer stays inside the mobile viewport",
     );
     await page
-      .getByRole("button", { name: "セッション一覧を開く", exact: true })
+      .getByRole("button", { name: "ナビゲーションを開く", exact: true })
       .click();
     await page
-      .getByRole("navigation", { name: "セッション一覧" })
+      .getByRole("navigation", { name: "チャット一覧" })
       .waitFor({ state: "visible" });
     await page.locator("#conversations button").first().click();
     assert.equal(await page.locator("#sidebar").isVisible(), false);
@@ -706,7 +706,7 @@ test("conversation navigation preserves selection, ignores stale loads and conta
       .click();
     assert.equal(
       await page
-        .getByRole("button", { name: "セッションを削除", exact: true })
+        .getByRole("button", { name: "チャットを削除", exact: true })
         .isDisabled(),
       true,
     );
@@ -826,10 +826,10 @@ test("conversation navigation preserves selection, ignores stale loads and conta
       .getByRole("button", { name: "「会話 A」の操作", exact: true })
       .click();
     await page
-      .getByRole("button", { name: "セッションを削除", exact: true })
+      .getByRole("button", { name: "チャットを削除", exact: true })
       .click();
     const deletion = page.getByRole("dialog", {
-      name: "セッションを削除",
+      name: "チャットを削除",
       exact: true,
     });
     await deletion
@@ -875,7 +875,7 @@ test("conversation navigation preserves selection, ignores stale loads and conta
       .getByRole("button", { name: "「会話 A」の操作", exact: true })
       .click();
     await page
-      .getByRole("button", { name: "セッションを削除", exact: true })
+      .getByRole("button", { name: "チャットを削除", exact: true })
       .click();
     await deletion.getByRole("button", { name: "削除", exact: true }).click();
     await deletion.getByRole("alert").waitFor();
@@ -888,7 +888,7 @@ test("conversation navigation preserves selection, ignores stale loads and conta
     await deletion.getByRole("button", { name: "削除", exact: true }).click();
     await page
       .locator("#title")
-      .filter({ hasText: "新しいセッション" })
+      .filter({ hasText: "新しいチャット" })
       .waitFor();
     await selectA.waitFor({ state: "detached" });
     assert.equal((await f.service.list()).length, 1);
@@ -942,10 +942,10 @@ test("sidebar scrolling stays within the session list at short desktop and mobil
       await page.setViewportSize({ width, height: 400 });
       if (width < 768)
         await page
-          .getByRole("button", { name: "セッション一覧を開く", exact: true })
+          .getByRole("button", { name: "ナビゲーションを開く", exact: true })
           .click();
       const fixed = page.locator(
-        ".sidebar-header, .session-list-controls, .sidebar-footer",
+        ".workspace-nav, #new-conversation, .session-list-controls, .sidebar-footer",
       );
       const bounds = () =>
         fixed.evaluateAll((nodes) =>
@@ -977,7 +977,7 @@ test("sidebar scrolling stays within the session list at short desktop and mobil
         await list.evaluate((node) => node.scrollWidth <= node.clientWidth),
         true,
       );
-      await page.locator(".sidebar-header").hover();
+      await page.locator(".workspace-nav").hover();
       await page.mouse.wheel(0, 5000);
       assert.deepEqual(await bounds(), before);
       assert.equal(

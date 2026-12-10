@@ -48,7 +48,7 @@ test("Auto is configured from saved models and remains selected after an answer 
     colorScheme: "light",
   });
   const picker = page.getByRole("button", {
-    name: "セッションのモデル",
+    name: "使用するモデル",
     exact: true,
   });
   const screenshots = process.env.AGENT_AUTO_SCREENSHOTS;

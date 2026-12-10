@@ -216,7 +216,7 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
       ["1", "1"],
     );
 
-    const statistics = page.getByRole("button", { name: "全セッションの統計" });
+    const statistics = page.getByRole("button", { name: "使用量の統計" });
     const usageRequest = page.waitForRequest(
       (request) => new URL(request.url()).pathname === "/api/statistics/usage",
     );
@@ -225,7 +225,7 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
       new URL((await usageRequest).url()).searchParams.get("timezone"),
       "Asia/Tokyo",
     );
-    const dialog = page.getByRole("dialog", { name: "全セッションの統計" });
+    const dialog = page.getByRole("dialog", { name: "使用量の統計" });
     const daily = dialog.getByRole("table", { name: "日別の使用量" });
     const today = await dialog.getByLabel("終了日").inputValue();
     const day = daily.getByRole("row", { name: new RegExp(today) });
@@ -355,13 +355,14 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
     assert.equal(await page.locator("#message").inputValue(), "A の下書き");
     const sidebarFooter = page.locator(".sidebar-footer");
     const collapse = sidebarFooter.getByRole("button", {
-      name: "セッション一覧を閉じる",
+      name: "ナビゲーションを閉じる",
       exact: true,
     });
     const settingsButton = sidebarFooter.getByRole("button", {
       name: "設定",
       exact: true,
     });
+    const expandedWidth = (await page.locator("#sidebar").boundingBox())!.width;
     const settingsBox = (await settingsButton.boundingBox())!;
     const collapseBox = (await collapse.boundingBox())!;
     assert.ok(collapseBox.x > settingsBox.x);
@@ -384,13 +385,16 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
     await settingsButton.click();
     await page.getByRole("heading", { name: "設定", exact: true }).waitFor();
     await page
-      .getByRole("button", { name: "セッション一覧を開く", exact: true })
+      .getByRole("button", { name: "ナビゲーションを開く", exact: true })
       .click();
-    assert.equal((await page.locator("#sidebar").boundingBox())!.width, 272);
+    assert.equal(
+      (await page.locator("#sidebar").boundingBox())!.width,
+      expandedWidth,
+    );
     await returnToSession(page);
     assert.equal(await page.locator("#message").inputValue(), "A の下書き");
 
-    const filter = page.getByRole("searchbox", { name: "セッションを検索" });
+    const filter = page.getByRole("searchbox", { name: "チャットを検索" });
     await filter.fill("セッション B");
     assert.equal(await row(a.id).count(), 0);
     assert.equal(await page.locator("#message").inputValue(), "A の下書き");
@@ -400,7 +404,7 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
       name: "名前を変更",
       exact: true,
     });
-    await rename.getByLabel("セッション名").fill("作業メモ");
+    await rename.getByLabel("チャット名").fill("作業メモ");
     await rename.getByRole("button", { name: "保存", exact: true }).click();
     await rename.waitFor({ state: "hidden" });
     await filter.fill("");
@@ -428,10 +432,10 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
       .click();
     await more(b.id);
     await page
-      .getByRole("button", { name: "セッションを削除", exact: true })
+      .getByRole("button", { name: "チャットを削除", exact: true })
       .click();
     await page
-      .getByRole("dialog", { name: "セッションを削除", exact: true })
+      .getByRole("dialog", { name: "チャットを削除", exact: true })
       .getByRole("button", { name: "削除", exact: true })
       .click();
     await row(b.id).waitFor({ state: "detached" });
@@ -682,7 +686,7 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
     async function assertSidebarAlignment() {
       const positions = await page
         .locator(
-          ".sidebar-header .new-conversation, .conversation-item, .sidebar-statistics, .sidebar-terminal, .sidebar-settings",
+          "#new-conversation, .conversation-item, .sidebar-statistics, .sidebar-terminal, .sidebar-settings",
         )
         .evaluateAll((rows) =>
           rows.map((row) => ({
@@ -728,7 +732,7 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
       });
       await page.setViewportSize({ width: 390, height: 844 });
       await page
-        .getByRole("button", { name: "セッション一覧を開く", exact: true })
+        .getByRole("button", { name: "ナビゲーションを開く", exact: true })
         .click();
       await more(a.id);
       await assertSidebarAlignment();

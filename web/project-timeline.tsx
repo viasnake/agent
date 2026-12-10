@@ -1,3 +1,4 @@
+import { ProjectLink } from "./project-link.js";
 import { ProjectAnswer, ProjectDeliverable } from "./project-response.js";
 import {
   Fragment,
@@ -161,10 +162,14 @@ export function RecentPosts({
             post={post}
             session={session}
             project={
-              <button className="post-project" onClick={() => onOpen(session)}>
+              <ProjectLink
+                className="post-project"
+                id={session}
+                onOpen={onOpen}
+              >
                 {title}
                 <Icon name="right" />
-              </button>
+              </ProjectLink>
             }
           />
         </Fragment>
@@ -179,8 +184,6 @@ function combine(rows: ProjectPost[], added: ProjectPost[]) {
 }
 export function ProjectTimeline({
   project,
-  onReturnToDashboard,
-  dashboardLabel,
   latest,
   question,
   disabled,
@@ -190,8 +193,6 @@ export function ProjectTimeline({
   active,
 }: {
   project: NonNullable<View["project"]>;
-  onReturnToDashboard: () => void;
-  dashboardLabel: string;
   latest: TimelinePage;
   question?: PendingQuestion;
   disabled: boolean;
@@ -264,48 +265,41 @@ export function ProjectTimeline({
   );
   return (
     <div className="timeline-pane" hidden={!visible}>
-      <section className="project-intro" aria-label="プロジェクトの概要">
-        <div className="project-intro-inner">
-          <div className="project-path">
-            <button
-              className="btn-text theme-secondary btn-sm"
-              onClick={onReturnToDashboard}
-            >
-              <Icon name="left" />
-              {dashboardLabel}
-            </button>
+      {(request || project.status === "delivered") && (
+        <section className="project-intro" aria-label="プロジェクトの概要">
+          <div className="project-intro-inner">
+            {request && (
+              <details className="project-request">
+                <summary>
+                  <b>{revised ? "追加の指示" : "最初の依頼"}</b>
+                  <span>{request}</span>
+                  <Icon name="chevron" />
+                </summary>
+                <p>{request}</p>
+                {revised && project.brief && (
+                  <>
+                    <b>最初の依頼</b>
+                    <p>{project.brief}</p>
+                  </>
+                )}
+              </details>
+            )}
+            {project.status === "delivered" && (
+              <div className="project-result">
+                <strong>結論</strong>
+                {project.summary && <p>{project.summary}</p>}
+                {project.deliveryPost && (
+                  <ProjectDeliverable
+                    key={project.deliveryPost}
+                    session={session}
+                    postId={project.deliveryPost}
+                  />
+                )}
+              </div>
+            )}
           </div>
-          {request && (
-            <details className="project-request">
-              <summary>
-                <b>{revised ? "追加の指示" : "最初の依頼"}</b>
-                <span>{request}</span>
-                <Icon name="chevron" />
-              </summary>
-              <p>{request}</p>
-              {revised && project.brief && (
-                <>
-                  <b>最初の依頼</b>
-                  <p>{project.brief}</p>
-                </>
-              )}
-            </details>
-          )}
-          {project.status === "delivered" && (
-            <div className="project-result">
-              <strong>結論</strong>
-              {project.summary && <p>{project.summary}</p>}
-              {project.deliveryPost && (
-                <ProjectDeliverable
-                  key={project.deliveryPost}
-                  session={session}
-                  postId={project.deliveryPost}
-                />
-              )}
-            </div>
-          )}
-        </div>
-      </section>
+        </section>
+      )}
       <div
         className="timeline-viewport"
         ref={viewport}

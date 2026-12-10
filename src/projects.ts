@@ -175,6 +175,7 @@ export function projectRow(c: Conversation, p: Readonly<Project>) {
     title: c.title,
     detail: c.detail,
     archived: !!c.archived,
+    pinned: !!c.pinned,
     status,
     revision: p.revision,
     postCount: p.lastPost?.id ?? 0,

@@ -416,6 +416,73 @@ test("cross-session search paginates, handles short Japanese queries and daily t
   }
 });
 
+test("sidebar history scopes select chats or projects before paging and keep cursors separate", async (t) => {
+  const f = await fixture([answer("記録しました")]);
+  t.after(() => f.service.close());
+  const chat = await f.service.create(randomUUID(), "個人の会話");
+  const project = await f.service.create(
+    randomUUID(),
+    "文書作成",
+    undefined,
+    undefined,
+    true,
+  );
+  const query = "照合対象";
+  await f.service.send(chat.id, randomUUID(), query);
+  await until(
+    async () => (await f.service.conversation(chat.id)).status === "idle",
+  );
+  f.faux.setResponses([
+    call("request_user_input", {
+      question: "提出形式は？",
+      options: ["表", "文章"],
+    }),
+  ]);
+  await f.service.send(project.id, randomUUID(), query);
+  await until(
+    async () => (await f.service.conversation(project.id)).status === "idle",
+  );
+  // More than one scan budget of unrelated projects cannot delay the sole chat result.
+  for (let i = 0; i < 9; i++)
+    await f.service.create(
+      randomUUID(),
+      "別の作業 " + i,
+      undefined,
+      undefined,
+      true,
+    );
+  const chatPage = await f.service.memory.search({ query }, true, "chat");
+  assert.deepEqual(
+    chatPage.matches.map((m) => m.sessionId),
+    [chat.id],
+  );
+  assert.equal(chatPage.cursor, null);
+  const first = await f.service.memory.search({ query }, true, "project");
+  assert.ok(first.cursor);
+  await assert.rejects(
+    f.service.memory.search({ query, cursor: first.cursor }, true, "chat"),
+    /検索位置/,
+  );
+  const second = await f.service.memory.search(
+    { query, cursor: first.cursor },
+    true,
+    "project",
+  );
+  assert.equal(second.cursor, null);
+  assert.deepEqual(
+    [...first.matches, ...second.matches].map((m) => m.sessionId),
+    [project.id],
+  );
+  const ids = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await f.service.memory.search({ query, cursor });
+    page.matches.forEach((match) => ids.add(match.sessionId));
+    cursor = page.cursor ?? undefined;
+  } while (cursor);
+  assert.deepEqual(ids, new Set([chat.id, project.id]));
+});
+
 test("memory HTTP endpoints require local sessions and CSRF, enforce bounds, and reject stale writes", async () => {
   const f = await fixture();
   const app = await createServer(f.service);

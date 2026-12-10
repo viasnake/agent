@@ -489,9 +489,13 @@ export async function createServer(
       .parse(request.body);
     return safe(await service.memory.forget(id, revision));
   });
-  app.get("/api/history", async (request) =>
-    safe(await service.memory.search(historyInput.parse(request.query), true)),
-  );
+  const historyQuery = historyInput.safeExtend({
+    scope: z.enum(["chat", "project"]).optional(),
+  });
+  app.get("/api/history", async (request) => {
+    const { scope, ...input } = historyQuery.parse(request.query);
+    return safe(await service.memory.search(input, true, scope));
+  });
   app.get("/api/statistics/usage", async (request) =>
     safe(
       await service.usageStatistics(

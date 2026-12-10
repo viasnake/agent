@@ -377,7 +377,11 @@ export class SessionMemory {
     return { id };
   }
 
-  async search(input: z.input<typeof historyInput>, visibleOnly = false) {
+  async search(
+    input: z.input<typeof historyInput>,
+    visibleOnly = false,
+    scope?: "chat" | "project",
+  ) {
     const value = historyInput.parse(input);
     try {
       localDate(Date.now(), value.timezone);
@@ -391,7 +395,13 @@ export class SessionMemory {
       throw new AppError(400, "日付またはタイムゾーンが不正です");
     }
     const filter = hash(
-      JSON.stringify([value.query, value.date, value.timezone, visibleOnly]),
+      JSON.stringify([
+        value.query,
+        value.date,
+        value.timezone,
+        visibleOnly,
+        ...(scope ? [scope] : []),
+      ]),
     );
     const cursorSchema = z
       .object({
@@ -411,6 +421,10 @@ export class SessionMemory {
       }
     }
     const sessions = (await this.service.list())
+      .filter(
+        (session) =>
+          !scope || !!session.managedProject === (scope === "project"),
+      )
       .sort((a, b) => a.id.localeCompare(b.id))
       .filter((session) => !start || session.id >= start.sessionId);
     const matches: {

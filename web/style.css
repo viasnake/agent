@@ -51,7 +51,7 @@ button {
   --sidebar-row-gap: 9px;
   display: flex;
   flex-direction: column;
-  flex: 0 0 272px;
+  flex: 0 0 256px;
   min-width: 0;
   min-height: 0;
   max-height: 100dvh;
@@ -69,6 +69,12 @@ button {
   min-height: 40px;
   padding: 8px calc(var(--sidebar-row-inset) - var(--bs-btn-border-width));
   border-radius: 10px;
+  min-width: 0;
+  font-size: 13px;
+}
+.new-conversation > svg {
+  width: 16px;
+  height: 16px;
 }
 .sidebar-label {
   margin: 22px 12px 8px;
@@ -84,7 +90,72 @@ button {
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
 }
-.sidebar > :not(#conversations) {
+.workspace-nav {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  margin-block: 2px 16px;
+  border: 1px solid var(--bs-border-muted);
+  border-radius: 10px;
+  background: var(--bs-bg-2);
+}
+.workspace-nav > button,
+.sidebar-project-nav > a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 38px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--bs-fg-2);
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 550;
+}
+.workspace-nav > button {
+  justify-content: center;
+  padding-inline: 3px;
+  background: transparent;
+}
+.workspace-nav > button[aria-pressed="true"] {
+  color: var(--bs-fg-body);
+  background: var(--bs-bg-body);
+  box-shadow: var(--bs-box-shadow-sm);
+}
+.workspace-nav svg,
+.sidebar-project-nav svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.workspace-section {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.sidebar-project-nav {
+  display: grid;
+  gap: 3px;
+}
+.sidebar-project-nav > a {
+  padding-inline: var(--sidebar-row-inset);
+}
+.workspace-nav > button:hover,
+.sidebar-project-nav > a:hover {
+  color: var(--bs-fg-body);
+}
+.sidebar-project-nav > a:hover {
+  background: var(--bs-bg-2);
+}
+.sidebar-project-nav > a[aria-current="page"] {
+  color: var(--bs-primary-fg);
+  background: var(--bs-primary-bg-subtle);
+}
+.workspace-nav,
+.sidebar-footer {
   flex-shrink: 0;
 }
 .session-row {
@@ -360,6 +431,26 @@ button {
   min-height: 64px;
   padding: 14px 28px;
   border-bottom: 1px solid var(--bs-border-muted);
+}
+.workspace-heading {
+  min-width: 0;
+}
+.workspace-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  color: var(--bs-fg-2);
+  font-size: 12px;
+  text-decoration: none;
+}
+.workspace-breadcrumb:hover {
+  color: var(--bs-primary-fg);
+  text-decoration: underline;
+}
+.workspace-breadcrumb svg {
+  width: 14px;
+  height: 14px;
 }
 .conversation-header h1 {
   min-width: 0;
@@ -1181,8 +1272,20 @@ button {
     flex-basis: 64px;
     padding-inline: 9px;
   }
-  .sidebar-collapsed .sidebar-header {
+  .sidebar-collapsed .workspace-nav {
+    grid-template-columns: minmax(0, 1fr);
+    background: transparent;
+    border: 0;
+    border-bottom: 1px solid var(--bs-border-muted);
+    border-radius: 0;
+    padding: 0 0 10px;
+    margin: 0 0 10px;
+  }
+  .sidebar-collapsed .workspace-nav > button,
+  .sidebar-collapsed .sidebar-project-nav > a {
     justify-content: center;
+    min-height: 44px;
+    padding-inline: 0;
   }
   .sidebar-collapsed .session-list-controls,
   .sidebar-collapsed #conversations,
@@ -1235,10 +1338,6 @@ button {
   gap: var(--sidebar-row-gap);
   padding-inline: calc(var(--sidebar-row-inset) - var(--bs-btn-border-width));
   text-align: start;
-}
-.sidebar-header .new-conversation > svg {
-  width: 16px;
-  height: 16px;
 }
 .sidebar-footer .sidebar-toggle,
 .sidebar-footer .sidebar-close {
@@ -1521,15 +1620,6 @@ button {
 .markdown .hljs-comment,
 .markdown .hljs-meta {
   color: var(--bs-fg-2);
-}
-.sidebar-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.sidebar-header .new-conversation {
-  min-width: 0;
-  font-size: 13px;
 }
 .sidebar-footer .sidebar-close {
   display: none;
@@ -1925,7 +2015,6 @@ button {
   padding: clamp(24px, 4cqi, 52px) clamp(16px, 5cqi, 64px) 64px;
 }
 .projects-header,
-.work-nav,
 .portfolio-filter,
 .work-column h2,
 .work-decisions h2,
@@ -1937,6 +2026,9 @@ button {
 }
 .projects-header {
   gap: 10px;
+  padding-bottom: 16px;
+  margin-bottom: 22px;
+  border-bottom: 1px solid var(--bs-border-muted);
 }
 .projects-header h1 {
   margin: 0 auto 0 0;
@@ -1954,15 +2046,6 @@ button {
 .projects-header .btn-solid svg {
   width: 16px;
 }
-.work-nav,
-.portfolio-filter {
-  gap: 24px;
-}
-.work-nav {
-  margin: 16px 0 30px;
-  border-bottom: 1px solid var(--bs-border-muted);
-}
-.work-nav button,
 .portfolio-filter button,
 .project-link {
   background: transparent;
@@ -1970,16 +2053,6 @@ button {
   color: var(--bs-fg-2);
   font: inherit;
 }
-.work-nav button {
-  padding: 10px 1px 12px;
-  border-bottom: 2px solid transparent;
-}
-.work-nav button[aria-pressed="true"] {
-  color: var(--bs-fg-body);
-  font-weight: 650;
-  border-color: currentColor;
-}
-.work-nav button:hover,
 .portfolio-filter button:hover,
 .project-link:hover {
   color: var(--bs-primary-fg);
@@ -2062,6 +2135,7 @@ button {
   padding-top: 18px;
 }
 .project-link {
+  text-decoration: none;
   padding: 0;
   font-weight: 620;
   text-align: start;
@@ -2249,8 +2323,9 @@ button {
   .project-body {
     padding-top: 16px;
   }
-  .work-nav {
-    margin: 12px 0 20px;
+  .projects-header {
+    padding-bottom: 12px;
+    margin-bottom: 16px;
   }
   .projects-header {
     gap: 6px;
@@ -2440,6 +2515,7 @@ button {
   height: 14px;
 }
 .post-project {
+  text-decoration: none;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -2656,6 +2732,16 @@ button {
   color: var(--bs-fg-2);
   font-variant-numeric: tabular-nums;
 }
+.project-pin svg {
+  width: 13px;
+  height: 13px;
+  margin-inline-start: 5px;
+  color: var(--bs-fg-2);
+}
+.project-history-search {
+  margin-top: 18px;
+  color: var(--bs-fg-2);
+}
 .project-list .project-state {
   margin: 0;
 }
@@ -2671,26 +2757,12 @@ button {
   margin: auto;
   padding: 10px 32px 12px;
 }
-.project-path,
 .project-request summary,
 .project-result {
   display: flex;
   align-items: baseline;
   gap: 10px;
 }
-.project-path {
-  align-items: center;
-  margin-bottom: 3px;
-  color: var(--bs-fg-2);
-  font-size: 0.76rem;
-}
-.project-path button {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 2px 4px 2px 0;
-}
-.project-path svg,
 .project-request svg {
   width: 14px;
   height: 14px;

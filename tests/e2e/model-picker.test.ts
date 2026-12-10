@@ -56,7 +56,7 @@ test("model search focuses immediately and recent choices follow the user across
   });
   const browser = await chromium.launch({ args: ["--no-sandbox"] });
   const page = await browser.newPage();
-  const picker = page.getByRole("button", { name: "セッションのモデル" });
+  const picker = page.getByRole("button", { name: "使用するモデル" });
   const search = page.getByRole("searchbox", { name: "モデルを検索" });
   const recent = page.getByRole("group", { name: "最近選択したモデル" });
   const effort = page.getByRole("combobox", { name: "推論強度" });
@@ -143,6 +143,9 @@ test("model search focuses immediately and recent choices follow the user across
     await picker.filter({ hasText: "gpt-4.1-mini" }).waitFor();
     await choose("最近選択したモデル", "gpt-4.1-mini Secondary");
     await page.reload();
+    await page
+      .getByRole("button", { name: "新しいチャット", exact: true })
+      .click();
     await picker.filter({ hasText: "gpt-4.1-mini" }).click();
     await assertRecent([
       "gpt-4.1-mini Secondary",
@@ -170,6 +173,9 @@ test("model search focuses immediately and recent choices follow the user across
       models: settings.models.slice(0, 1),
     });
     await page.reload();
+    await page
+      .getByRole("button", { name: "新しいチャット", exact: true })
+      .click();
     await picker.filter({ hasText: "gpt-4.1" }).click();
     await assertRecent(["gpt-4.1 Primary"]);
     assert.equal(

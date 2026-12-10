@@ -129,7 +129,7 @@ test("one directive starts a project; the portfolio shows independent teams and 
       colorScheme: "light",
     });
     await page.goto(origin);
-    await page.getByRole("button", { name: "概要" }).waitFor();
+    await page.getByRole("link", { name: "概要", exact: true }).waitFor();
     await page.getByRole("button", { name: "新しいプロジェクト" }).click();
     await page.getByRole("heading", { name: "何を依頼しますか？" }).waitFor();
     await page
@@ -173,7 +173,7 @@ test("one directive starts a project; the portfolio shows independent teams and 
       await dash.locator(".delivered-proof").innerText(),
       /依頼 · 請求番号と発行日を添えて/,
     );
-    await dash.getByRole("button", { name: "一覧", exact: true }).click();
+    await page.getByRole("link", { name: "一覧", exact: true }).click();
     await page.reload();
     const projectList = dash.getByRole("table", { name: "プロジェクト一覧" });
     await projectList
@@ -267,7 +267,8 @@ test("one directive starts a project; the portfolio shows independent teams and 
     await intro.waitFor();
     assert.equal(new URL(page.url()).searchParams.get("project"), complete.id);
     await page.reload();
-    await intro.getByRole("button", { name: "プロジェクト一覧" }).click();
+    await page.getByRole("tab", { name: "ファイル", exact: true }).click();
+    await page.getByRole("link", { name: "プロジェクト一覧" }).click();
     await deliveredLink.waitFor();
     assert.equal(page.url(), listUrl.href);
     await page.reload();
@@ -275,7 +276,7 @@ test("one directive starts a project; the portfolio shows independent teams and 
     assert.equal(await search.inputValue(), "問い合わせ");
     await search.fill("");
     await dash.getByRole("button", { name: /^アーカイブ以外 3$/ }).click();
-    await dash.getByRole("button", { name: "活動履歴" }).click();
+    await page.getByRole("link", { name: "活動履歴", exact: true }).click();
     let portfolioRequests = 0;
     await page.route("**/api/project-dashboard", async (route) => {
       portfolioRequests++;
@@ -286,7 +287,7 @@ test("one directive starts a project; the portfolio shows independent teams and 
     assert.equal(portfolioRequests, 0);
     await page.unroute("**/api/project-dashboard");
     await dash.locator(".recent-posts .post-start").first().waitFor();
-    await dash.getByRole("button", { name: "概要", exact: true }).click();
+    await page.getByRole("link", { name: "概要", exact: true }).click();
     for (const width of [1320, 390]) {
       await page.setViewportSize({ width, height: 900 });
       assert.ok(
@@ -318,7 +319,7 @@ test("one directive starts a project; the portfolio shows independent teams and 
     await until(async () =>
       (await f.service.projects()).every((p) => p.status === "delivered"),
     );
-    await dash.getByRole("button", { name: "一覧", exact: true }).click();
+    await page.getByRole("link", { name: "一覧", exact: true }).click();
     await page.getByRole("button", { name: /完了 3/ }).click();
     await dash
       .getByRole("link", { name: "次回リリースの告知を準備", exact: true })
@@ -436,7 +437,10 @@ test("project timeline retains the reader's place, accepts a decision inline and
       colorScheme: "light",
     });
     await page.goto(origin);
-    await page.locator(`[data-session-id="${id}"] .conversation-item`).click();
+    await page.getByRole("link", { name: "一覧", exact: true }).click();
+    await page
+      .getByRole("link", { name: "請求書の二重発行を調査", exact: true })
+      .click();
     const stream = page.getByLabel("進捗の履歴");
     const overview = page.getByLabel("プロジェクトの概要");
     const firstRequest = overview.getByText("最初の依頼", { exact: true });
@@ -530,7 +534,7 @@ test("project timeline retains the reader's place, accepts a decision inline and
     await stream.locator(".post-delivery").waitFor();
     assert.equal(await stream.locator(".post-decision").count(), 1);
     await page.reload();
-    await page.locator(`[data-session-id="${id}"] .conversation-item`).click();
+    assert.equal(new URL(page.url()).searchParams.get("project"), id);
     await stream.locator(".post-delivery").waitFor();
     await page.locator("#state").getByText("完了", { exact: true }).waitFor();
     assert.equal(await stream.locator(".post-decision").count(), 1);
