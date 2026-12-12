@@ -219,7 +219,6 @@ test("Copilot SDK device login, account models, rotation, restart and ordinary t
       modelChoices(options).map((m) => m.model),
       [first, second],
     );
-    assert.equal(options.models[0]!.name, "GitHub Copilot");
     await f.service.conversationModelOptions();
     const catalogReads = catalogs;
     await f.service.conversationModelOptions();

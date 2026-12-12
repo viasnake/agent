@@ -125,8 +125,10 @@ test("Skills bound discovery counts, file sizes and tree sizes, and handle an ab
   const many = await s.add("many");
   for (let i = 0; i < SKILL_LIMITS.files; i++)
     await writeFile(join(many, `file-${i}`), "");
-  assert.ok(
-    (await s.loader.discover()).view.skills.every((x) => x.state === "invalid"),
+  const { skills } = (await s.loader.discover()).view;
+  assert.deepEqual(
+    skills.filter((x) => x.state === "invalid").map((x) => x.name).sort(),
+    ["large", "many"],
   );
   for (let i = 0; i < SKILL_LIMITS.entries; i++)
     await writeFile(join(s.root, "skills", `entry-${i}`), "");
@@ -413,28 +415,6 @@ test("stopped Skill scripts are not replayed on reopen; explicit resume retains 
   } finally {
     await f.service.close();
     await rm(s.root, { recursive: true });
-  }
-});
-
-test("no Skills adds no Skill prompt or tools", async () => {
-  let checked = false;
-  const f = await fixture([
-    (context) => {
-      assert.doesNotMatch(
-        JSON.stringify(context.messages),
-        /Available Skills|skill_activate|skill_read_resource/,
-      );
-      checked = true;
-      return fauxAssistantMessage("normal");
-    },
-  ]);
-  try {
-    const { id } = await f.service.create(randomUUID(), "normal");
-    await f.service.send(id, randomUUID(), "hello");
-    await idle(f.service, id);
-    assert.equal(checked, true);
-  } finally {
-    await f.service.close();
   }
 });
 

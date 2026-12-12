@@ -1,3 +1,4 @@
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -12,7 +13,7 @@ const draft = (name: string, body: string) => ({
   summary: "手順を整理",
 });
 
-test("ordinary work creates a Skill without a command or settings change", async () => {
+test("a Skill saved during ordinary work can be activated on the next request", async () => {
   const s = await skillsFixture();
   const newSkill = draft("new-skill", "Checked the steps");
   const f = await fixture([call("skill_save", newSkill), answer("Prepared")], {
@@ -24,15 +25,17 @@ test("ordinary work creates a Skill without a command or settings change", async
     const request = randomUUID();
     await f.service.send(id, request, "再利用できる手順を確認して");
     await until(async () => !!(await f.service.conversation(id)).skillNotice);
-    assert.match(
-      (await f.service.conversation(id)).skillNotice!,
-      /登録しました：手順を整理/,
-    );
     await f.service.send(id, request, "再利用できる手順を確認して");
-    assert.equal(
-      (await s.loader.detail("new-skill")).content,
-      newSkill.content,
-    );
+    f.faux.setResponses([
+      call("skill_activate", { name: "new-skill" }),
+      (context) => {
+        assert.match(JSON.stringify(context.messages), /Checked the steps/);
+        return fauxAssistantMessage("Applied");
+      },
+    ]);
+    await f.service.send(id, randomUUID(), "保存した手順を使って");
+    await until(async () => (await f.service.conversation(id)).status === "idle");
+    assert.equal(f.faux.state.callCount, 4);
   } finally {
     await f.service.close();
     await rm(s.root, { recursive: true });

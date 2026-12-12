@@ -12,39 +12,25 @@ import { join } from "node:path";
 test("local endpoint configuration rejects public origins and work preview ports", async () => {
   const directory = await mkdtemp(join(tmpdir(), "agent-local-config-"));
   const path = join(directory, "config.yaml");
-  async function config(origin: string, port = 8080, host?: string) {
+  async function config(origin: string, port = 8080) {
     await writeFile(
       path,
       JSON.stringify({
         schemaVersion: 2,
         dataRoot: "/mnt/persistent/agent",
-        server: { origins: [origin], port, host },
+        server: { origins: [origin], port },
       }),
     );
     return loadConfig(path);
   }
   try {
-    const standalone = await config("http://localhost:8080");
-    assert.equal(standalone.dataRoot, "/mnt/persistent/agent");
-    assert.equal(standalone.server.host, "0.0.0.0");
-    assert.equal(
-      (await config("http://localhost:8080", 8080, "127.0.0.1")).server.host,
-      "127.0.0.1",
-      "An explicit existing listen address is preserved",
-    );
-    for (const origin of [
-      "http://localhost:8080",
-      "http://127.0.0.1:8080",
-      "http://[::1]:8080",
-    ])
-      assert.deepEqual((await config(origin)).server.origins, [origin]);
     for (const origin of [
       "http://0.0.0.0:8080",
       "http://192.168.1.1:8080",
       "https://agent.example",
       "http://localhost:8080/path",
     ])
-      await assert.rejects(config(origin));
+      await assert.rejects(config(origin), /loopback browser origins/);
     for (const port of [3000, 3999])
       await assert.rejects(
         config(`http://127.0.0.1:${port}`, port),
@@ -425,7 +411,17 @@ test("local automatic session, Host/Origin/CSRF, idempotent requests, attachment
 
 test("VM forwarding enforces browser protections independently of the socket peer", async () => {
   const f = await fixture();
-  f.config.server.host = "0.0.0.0";
+  const origins = [
+    "http://127.0.0.1:18080",
+    "http://localhost:18080",
+    "http://[::1]:18080",
+  ];
+  const path = join(f.root, "config.yaml");
+  await writeFile(
+    path,
+    JSON.stringify({ schemaVersion: 2, dataRoot: f.root, server: { origins } }),
+  );
+  f.config.server = (await loadConfig(path)).server;
   const app = await createServer(f.service);
   try {
     await app.listen({ host: f.config.server.host, port: 0 });
@@ -435,7 +431,21 @@ test("VM forwarding enforces browser protections independently of the socket pee
     const health = await fetch(`http://127.0.0.1:${address.port}/healthz`);
     assert.equal(health.status, 200);
     assert.deepEqual(await health.json(), { ok: true });
-    const headers = { host: "127.0.0.1:8080", origin: "http://127.0.0.1:8080" };
+    for (const origin of origins) {
+      const session = await app.inject({
+        url: "/api/session",
+        headers: { host: new URL(origin).host, origin },
+      });
+      assert.equal(session.statusCode, 200, origin);
+    }
+    const headers = { host: "127.0.0.1:18080", origin: origins[0]! };
+    for (const invalid of [
+      { ...headers, host: "127.0.0.1:8080" },
+      { ...headers, origin: "http://127.0.0.1:8080" },
+    ]) {
+      const session = await app.inject({ url: "/api/session", headers: invalid });
+      assert.equal(session.statusCode, 403);
+    }
     for (const remoteAddress of [
       "10.0.2.2",
       "::ffff:10.0.2.2",

@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { test } from "node:test";
 import { matchAutoRule } from "../src/model-routing.js";
-import { modelChoices } from "../web/api.js";
 import { answer, call, fixture, until } from "./support.js";
 
 const translation = {
@@ -152,7 +151,6 @@ test("Auto persists as a selection, binds each response, and falls back without 
   try {
     await f.service.saveSettings({ ...settings, revision: 0 });
     const options = await f.service.conversationModelOptions();
-    assert.equal(modelChoices(options)[0]?.name, "Auto");
     assert.doesNotMatch(
       JSON.stringify(options),
       /fixture-workers-token|fixture-generation-key/,

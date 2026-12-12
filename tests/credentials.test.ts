@@ -1,8 +1,3 @@
-import {
-  getCurrentTools,
-  fauxAssistantMessage,
-  fauxToolCall,
-} from "@earendil-works/pi-ai";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
@@ -297,8 +292,11 @@ test("credential validation rejects collisions, managed variables and invalid SS
   await assert.rejects(sshPublicKey("not-a-key"), /SSH 鍵/);
 });
 
-test("short environment values do not corrupt session identifiers", async () => {
-  const f = await fixture();
+test("short environment values are masked without corrupting adjacent identifiers", async () => {
+  const f = await fixture([
+    call("bash", { command: 'printf "order-1 %s item12" "$FLAG"' }),
+    answer("done"),
+  ]);
   try {
     const credentialId = randomUUID();
     await f.service.saveSettings({
@@ -307,8 +305,15 @@ test("short environment values do not corrupt session identifiers", async () => 
         { id: credentialId, name: "Flags", kind: "env", env: { FLAG: "1" } },
       ],
     });
-    assert.equal(f.service.management().workCredentials[0]!.id, credentialId);
-    assert.equal(f.service.management().workCredentials[0]!.kind, "env");
+    const { id } = await f.service.create(randomUUID(), "Flags");
+    await f.service.send(id, randomUUID(), "check");
+    await until(
+      async () => (await f.service.conversation(id)).status === "idle",
+    );
+    const result = (await f.service.view(id)).transcript
+      .flatMap((entry) => entry.messages)
+      .find((m) => m.toolName === "bash");
+    assert.equal(result?.content.trim(), "order-1 [REDACTED] item12");
   } finally {
     await f.service.close();
   }
@@ -348,7 +353,7 @@ test("session bash automatically receives a disposable SSH socket without puttin
   const f = await fixture([
     call("bash", {
       command:
-        "ssh-add -L; printf '%s' \"$SSH_AUTH_SOCK\" > outputs/socket; env",
+        'set -e; ssh-add -L; printf %s "$SSH_AUTH_SOCK" > outputs/socket; if env | grep -q "PRIVATE KEY"; then exit 1; fi',
     }),
     answer("done"),
   ]);
@@ -365,14 +370,23 @@ test("session bash automatically receives a disposable SSH socket without puttin
     await until(
       async () => (await f.service.conversation(id)).status === "idle",
     );
-    const view = JSON.stringify(await f.service.view(id));
-    assert.match(view, /ssh-ed25519/);
-    assert.ok(!view.includes("PRIVATE KEY"));
+    const view = await f.service.view(id);
+    const result = view.transcript
+      .flatMap((entry) => entry.messages)
+      .find((m) => m.toolName === "bash");
+    assert.ok(result && !result.isError);
+    assert.match(result.content, /ssh-ed25519/);
+    assert.doesNotMatch(JSON.stringify(view), /PRIVATE KEY/);
+    const history = await (
+      await f.service.piConversation(id)
+    ).entries({}, 100, undefined, ctx);
+    assert.doesNotMatch(JSON.stringify(history), /PRIVATE KEY/);
     const socket = await readFile(
       join(f.root, "work/conversations", id, "outputs/socket"),
       "utf8",
     );
-    await assert.rejects(access(socket));
+    assert.ok(socket.length > 0);
+    await assert.rejects(access(socket), { code: "ENOENT" });
   } finally {
     await f.service.close();
   }
@@ -413,8 +427,14 @@ test("stopping a command revokes its SSH socket before another session can execu
   }
 });
 
-test("visible settings never advertise a credential-reading tool or expose connection secrets to work", async () => {
-  const f = await fixture([call("bash", { command: "env" }), answer("read")]);
+test("bash receives work credentials while model and MCP secrets stay out of work and history", async () => {
+  const f = await fixture([
+    call("bash", {
+      command:
+        'if env | grep -Eq "fixture-(model|mcp)-"; then exit 1; fi; printenv TOKEN',
+    }),
+    answer("done"),
+  ]);
   const modelId = randomUUID(),
     oauthId = randomUUID(),
     mcpId = randomUUID();
@@ -432,7 +452,6 @@ test("visible settings never advertise a credential-reading tool or expose conne
           kind: "env",
           env: { TOKEN: "fixture-work-token" },
         },
-        { id: randomUUID(), name: "SSH", kind: "ssh", generateKey: true },
       ],
       mcp: [
         {
@@ -479,30 +498,21 @@ test("visible settings never advertise a credential-reading tool or expose conne
       modelId,
       "gpt-4.1",
     );
-    let advertised: string[] = [];
-    f.faux.setResponses([
-      (context) => {
-        advertised = getCurrentTools(context.messages).map((tool) => tool.name);
-        return fauxAssistantMessage(fauxToolCall("bash", { command: "env" }), {
-          stopReason: "toolUse",
-        });
-      },
-      answer("done"),
-    ]);
     await f.service.send(id, randomUUID(), "Use the ordinary tools");
     await until(
       async () => (await f.service.conversation(id)).status === "idle",
     );
-    assert.ok(!advertised.includes("credentials_read"));
-    assert.equal("readCredentials" in f.service, false);
+    const result = (await f.service.view(id)).transcript
+      .flatMap((entry) => entry.messages)
+      .find((m) => m.toolName === "bash");
+    assert.ok(result && !result.isError);
+    assert.equal(result.content.trim(), "[REDACTED]");
     const raw = JSON.stringify(
       await (
         await f.service.piConversation(id)
       ).entries({}, 100, undefined, ctx),
     );
     const visible = JSON.stringify(f.service.management());
-    assert.ok(visible.includes("BEGIN OPENSSH PRIVATE KEY"));
-    assert.ok(!raw.includes("BEGIN OPENSSH PRIVATE KEY"));
     for (const value of [
       "fixture-model-key",
       "fixture-model-access",

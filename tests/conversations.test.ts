@@ -17,36 +17,35 @@ import {
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
-import {
-  fixture,
-  answer,
-  call,
-  csvResponses,
-  until,
-  TestRunner,
-} from "./support.js";
+import { fixture, answer, call, until, TestRunner } from "./support.js";
 import { assertFileDescriptorPath } from "../src/execution/worker.js";
 import { resumePrompt } from "../src/transcript.js";
 import { browseProjectSources } from "../src/project-sources.js";
 
-test("CSV and Markdown use unmodified Pi file/edit/bash tools, outputs are downloadable, and an answered conversation continues", async () => {
-  const { service, runner, root, faux } = await fixture(csvResponses());
+test("a retried CSV request runs once and a follow-up edits a downloadable Markdown file", async () => {
+  const { service, root, faux } = await fixture();
   try {
     const request = randomUUID(),
       { id } = await service.create(request, "CSV を整形する");
     assert.equal((await service.create(request, "CSV を整形する")).id, id);
     await assert.rejects(service.create(request, "別の依頼"), /requestId/);
+    const input = "name,total\n Alice , 12\nBob,3\n";
     const path = await service.upload(
       id,
       randomUUID(),
       "raw.csv",
-      Buffer.from("name,total\n Alice , 12\nBob,3\n"),
+      Buffer.from(input),
     );
     const base = join(root, "work/conversations", id);
-    await writeFile(
-      join(base, "attachments/input.csv"),
-      await readFile(join(base, path.path)),
-    );
+    faux.setResponses([
+      call("read", { path: path.path }),
+      call("write", {
+        path: "outputs/clean.csv",
+        content: "name,total\nAlice,12\nBob,3\n",
+      }),
+      call("bash", { command: "wc -l < outputs/clean.csv >> runs" }),
+      answer("整形した CSV を outputs/clean.csv に保存しました。"),
+    ]);
     const sendId = randomUUID();
     await service.send(id, sendId, "CSV を整形して CSV を返して");
     await until(async () => (await service.conversation(id)).status === "idle");
@@ -58,11 +57,14 @@ test("CSV and Markdown use unmodified Pi file/edit/bash tools, outputs are downl
       (await service.download(id, "outputs/clean.csv")).toString(),
       "name,total\nAlice,12\nBob,3\n",
     );
-    const view = JSON.stringify(await service.view(id));
-    assert.match(view, /CSV verified/);
-    assert.doesNotMatch(view, /finish_job|publish_artifact/);
+    const read = (await service.view(id)).transcript
+      .flatMap((entry) => entry.messages)
+      .find((m) => m.toolName === "read");
+    assert.equal(read?.content.trimEnd(), input.trimEnd());
+    const calls = faux.state.callCount;
     await service.send(id, sendId, "CSV を整形して CSV を返して");
     await assert.rejects(service.send(id, sendId, "changed"), /requestId/);
+    assert.equal(faux.state.callCount, calls);
     faux.setResponses([
       call("write", {
         path: "outputs/note.md",
@@ -82,7 +84,7 @@ test("CSV and Markdown use unmodified Pi file/edit/bash tools, outputs are downl
       /確認します/,
     );
     assert.equal((await service.files(id)).files!.length, 4);
-    assert.ok(runner instanceof TestRunner);
+    assert.equal(await readFile(join(base, "runs"), "utf8"), "3\n");
   } finally {
     await service.close();
   }
@@ -205,7 +207,7 @@ test("resume notes retain their author across conversation views, exports and ev
   assert.equal((await f.service.search(id, "外部更新")).matches.length, 1);
 });
 
-test("command failures and dispatch/time limits do not claim guaranteed success or retry indefinitely", async () => {
+test("failed bash reports its exit status and a deadline terminates the running process", async () => {
   const f = await fixture([
     call("bash", { command: "printf expected-error; exit 7" }),
     answer("コマンドは失敗しました。"),
@@ -216,27 +218,26 @@ test("command failures and dispatch/time limits do not claim guaranteed success 
     await until(
       async () => (await f.service.conversation(id)).status === "idle",
     );
-    assert.match(JSON.stringify(await f.service.view(id)), /expected-error/);
-    assert.match(JSON.stringify(await f.service.view(id)), /7/);
-    f.config.limits.modelRequests = 1;
-    f.faux.setResponses([
-      call("bash", { command: "printf once >> calls" }),
-      answer("must be gated"),
-    ]);
-    await f.service.send(id, randomUUID(), "上限");
-    await until(
-      async () => (await f.service.conversation(id)).status === "interrupted",
-    );
-    assert.equal((await f.service.conversation(id)).requests, 1);
+    const failure = (await f.service.view(id)).transcript
+      .flatMap((entry) => entry.messages)
+      .find((m) => m.toolName === "bash");
+    assert.ok(failure?.isError);
+    assert.match(failure.content, /expected-error/);
+    assert.match(failure.content, /\b7\b/);
+
     f.config.limits.runSeconds = 1;
     f.faux.setResponses([
-      call("bash", { command: "echo $$ > timed.pid; sleep 30" }),
+      call("bash", { command: "echo $$ > timed.pid; exec sleep 30" }),
     ]);
     await f.service.send(id, randomUUID(), "期限");
     await until(
       async () => (await f.service.conversation(id)).status === "interrupted",
     );
-    assert.match((await f.service.conversation(id)).detail, /上限/);
+    const pid = Number(
+      await readFile(join(f.root, "work/conversations", id, "timed.pid"), "utf8"),
+    );
+    assert.ok(Number.isSafeInteger(pid) && pid > 1);
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   } finally {
     await f.service.close();
   }
@@ -245,25 +246,30 @@ test("command failures and dispatch/time limits do not claim guaranteed success 
 test("restart preserves Pi history and work files until explicit continuation", async () => {
   let f = await fixture([
     call("write", { path: "outputs/keep.txt", content: "retained" }),
-    answer("保存"),
+    answer("保存しました"),
   ]);
   const { id } = await f.service.create(randomUUID(), "永続化");
   await f.service.send(id, randomUUID(), "保存");
   await until(async () => (await f.service.conversation(id)).status === "idle");
   await f.service.close();
-  f = await fixture([answer("続き")], { root: f.root });
+  f = await fixture([answer("再開しました")], { root: f.root });
+  const replies = async () =>
+    (await f.service.view(id)).transcript
+      .flatMap((entry) => entry.messages)
+      .filter((m) => m.role === "assistant" && !m.toolCalls.length)
+      .map((m) => m.content);
   try {
     assert.equal(
       (await f.service.download(id, "outputs/keep.txt")).toString(),
       "retained",
     );
-    assert.match(JSON.stringify(await f.service.view(id)), /保存/);
+    assert.deepEqual(await replies(), ["保存しました"]);
     assert.equal((await f.service.conversation(id)).requests, 2);
     await f.service.send(id, randomUUID(), "続きをお願いします");
     await until(
       async () => (await f.service.conversation(id)).status === "idle",
     );
-    assert.match(JSON.stringify(await f.service.view(id)), /続き/);
+    assert.deepEqual(await replies(), ["保存しました", "再開しました"]);
   } finally {
     await f.service.close();
   }

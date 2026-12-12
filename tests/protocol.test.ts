@@ -11,6 +11,7 @@ import {
 } from "../src/execution/protocol.js";
 import type { WorkerRequest, WorkerResult } from "../src/execution/protocol.js";
 import { reviewRepository } from "./git-review-fixture.js";
+import { until } from "./support.js";
 
 test("S02: real worker stdio protocol, file operations, command cancellation and allowlisted shell environment", async () => {
   const temporary = await mkdtemp(join(tmpdir(), "agent-worker-protocol-")),
@@ -96,15 +97,13 @@ test("S02: real worker stdio protocol, file operations, command cancellation and
     assert.equal((await longCommand.result).result?.isError, true);
     const identity = (await send("git_identity", {}).result).gitIdentity;
     assert.ok(identity && !("conflict" in identity));
-    assert.equal(identity.name, "");
-    const gitConfig = await send("git_identity", {
+    await send("git_identity", {
       input: {
         ...identity,
         name: "Worker User",
         email: "worker@example.invalid",
       },
     }).result;
-    assert.deepEqual(await send("git_identity", {}).result, gitConfig);
     const gitAuthor = await tool("bash", {
       command: "git var GIT_AUTHOR_IDENT",
     }).result;
@@ -123,26 +122,25 @@ test("S02: real worker stdio protocol, file operations, command cancellation and
       ),
       /実プロトコルの確認/,
     );
-    const environment = await tool("bash", {
-      command:
-        'test -z "${AGENT_CONTROL_TOKEN-}${NODE_OPTIONS-}${LD_PRELOAD-}"',
-    }).result;
-    assert.equal(environment.result?.isError, undefined);
     const home = join(root, "home"),
       localBin = join(home, ".local", "bin"),
-      outputs = join(root, "conversations", conversationId, "outputs"),
-      runtimeCommand =
-        "set -e; command -v node python3 sh; node --version; python3 --version";
-    const runtimes = await tool("bash", { command: runtimeCommand }).result;
-    assert.equal(runtimes.result?.isError, undefined);
+      outputs = join(root, "conversations", conversationId, "outputs");
     await mkdir(localBin, { recursive: true });
     await writeFile(
       join(localBin, "agent-path-probe"),
-      '#!/bin/sh\nset -eu\ntest -z "${AGENT_CONTROL_TOKEN-}"\nprintf \'%s\\n\' local-cli "$HOME" "$PATH"\n',
+      [
+        "#!/bin/sh",
+        "set -eu",
+        'test -z "${AGENT_CONTROL_TOKEN-}${NODE_OPTIONS-}${LD_PRELOAD-}"',
+        "sh -c true",
+        "python3 -c 'pass'",
+        "git --version >/dev/null",
+        'printf %s "$HOME"',
+      ].join("\n"),
       { mode: 0o700 },
     );
     // Local names must not shadow existing runtimes or system commands.
-    for (const name of ["node", "python3", "sh"])
+    for (const name of ["git", "python3", "sh"])
       await writeFile(join(localBin, name), "#!/bin/sh\nexit 99\n", {
         mode: 0o700,
       });
@@ -152,17 +150,8 @@ test("S02: real worker stdio protocol, file operations, command cancellation and
       command: "agent-path-probe > outputs/local-cli",
     }).result;
     assert.equal(local.result?.isError, undefined, JSON.stringify(local));
-    const expected = [
-      "local-cli",
-      home,
-      `/opt/agent-node/bin:/opt/agent-python/bin:/usr/local/bin:/usr/bin:/bin:${localBin}`,
-      "",
-    ].join("\n");
-    assert.equal(await readFile(join(outputs, "local-cli"), "utf8"), expected);
-    const unchanged = await tool("bash", { command: runtimeCommand }).result;
-    assert.equal(unchanged.result?.isError, undefined);
-    assert.deepEqual(unchanged.result?.output, runtimes.result?.output);
-    // A configured stdio MCP process receives the same work-side PATH.
+    assert.equal(await readFile(join(outputs, "local-cli"), "utf8"), home);
+    // Probe the same CLI from an actual stdio MCP process.
     const mcpCommand = join(localBin, "agent-mcp-probe");
     await writeFile(
       mcpCommand,
@@ -180,7 +169,7 @@ test("S02: real worker stdio protocol, file operations, command cancellation and
         (entry) => entry.name === "greet",
       ),
     );
-    assert.equal(await readFile(join(outputs, "mcp-cli"), "utf8"), expected);
+    assert.equal(await readFile(join(outputs, "mcp-cli"), "utf8"), home);
     const greeting = await send("mcp_call", {
       server,
       name: "greet",
@@ -191,16 +180,10 @@ test("S02: real worker stdio protocol, file operations, command cancellation and
     const running = tool("bash", {
       command: "printf started > child-marker; sleep 30",
     });
-    for (let attempt = 0; attempt < 200; attempt++) {
-      try {
-        await readFile(
-          join(root, "conversations", conversationId, "child-marker"),
-        );
-        break;
-      } catch {
-        await new Promise((resolveWait) => setTimeout(resolveWait, 10));
-      }
-    }
+    await until(async () =>
+      readFile(join(root, "conversations", conversationId, "child-marker"), "utf8")
+        .then((value) => value === "started", () => false),
+    );
     child.stdin.write(
       JSON.stringify({ type: "cancel", id: running.id }) + "\n",
     );

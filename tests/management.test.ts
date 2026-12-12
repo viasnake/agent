@@ -61,8 +61,20 @@ async function http(service: Awaited<ReturnType<typeof fixture>>["service"]) {
 }
 test("Web settings display registered credentials, require CSRF, preserve history, persist restart and apply only at the next run", async () => {
   let tested = 0;
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   let f = await fixture(
-    [call("bash", { command: "sleep 1; printf done" }), answer("first")],
+    [
+      async () => {
+        await pending;
+        return fauxAssistantMessage(fauxToolCall("bash", { command: "printf done" }), {
+          stopReason: "toolUse",
+        });
+      },
+      answer("first"),
+    ],
     {
       modelTest: async (model, key) => {
         assert.equal(model, openaiProvider().getModels()[0]!.id);
@@ -75,11 +87,8 @@ test("Web settings display registered credentials, require CSRF, preserve histor
   try {
     const { id } = await f.service.create(randomUUID(), "Keep history");
     await f.service.send(id, randomUUID(), "start");
-    await until(
-      async () => (await f.service.view(id)).progress.tools.length > 0,
-    );
-    const before = await f.service.conversation(id),
-      s = input(f.service),
+    await until(async () => f.faux.state.callCount === 1);
+    const s = input(f.service),
       modelId = randomUUID();
     s.models = [
       {
@@ -89,7 +98,7 @@ test("Web settings display registered credentials, require CSRF, preserve histor
       },
     ];
     s.instructions = "Updated instruction";
-    s.limits.modelRequests = 3;
+    s.limits.modelRequests = 1;
     assert.equal(
       (
         await app.inject({
@@ -110,8 +119,6 @@ test("Web settings display registered credentials, require CSRF, preserve histor
     assert.equal(saved.statusCode, 200);
     assert.equal(saved.json().pending, true);
     assert.ok(saved.body.includes("dummy-model-key"));
-    assert.equal(f.config.limits.modelRequests, 60);
-    assert.equal((await f.service.conversation(id)).requests, before.requests);
     assert.equal(
       (
         await app.inject({
@@ -143,30 +150,37 @@ test("Web settings display registered credentials, require CSRF, preserve histor
       ).statusCode,
       409,
     );
+    release();
     await until(
       async () => (await f.service.conversation(id)).status === "idle",
     );
-    // Saving a connection does not overwrite a conversation's selected model.
+    assert.equal(f.faux.state.callCount, 2);
     assert.equal((await f.service.conversation(id)).model, "faux-1");
     await f.service.selectModel(id, modelId, "gpt-4.1");
-    f.faux.setResponses([answer("second")]);
+    f.faux.setResponses([
+      call("bash", { command: "printf once >> calls" }),
+      answer("over budget"),
+    ]);
     await f.service.send(id, randomUUID(), "continue");
     await until(
-      async () => (await f.service.conversation(id)).status === "idle",
+      async () => (await f.service.conversation(id)).status === "interrupted",
     );
-    assert.equal(f.config.limits.modelRequests, 3);
+    assert.equal((await f.service.conversation(id)).requests, 1);
+    assert.equal(
+      await readFile(join(f.root, "work/conversations", id, "calls"), "utf8"),
+      "once",
+    );
     assert.equal(f.service.management().pending, false);
-    const history = JSON.stringify(await f.service.view(id));
-    assert.match(history, /first/);
-    assert.match(history, /second/);
-    const raw = await (
-      await f.service.piConversation(id)
-    ).entries({}, 100, undefined, ctx);
-    assert.match(JSON.stringify(raw), /gpt-4.1/);
-    assert.ok(!history.includes("dummy-model-key"));
+    const view = await f.service.view(id);
+    const replies = view.transcript
+      .flatMap((entry) => entry.messages)
+      .filter((m) => m.role === "assistant");
+    assert.ok(replies.some((m) => m.content === "first"));
+    assert.equal(replies.at(-1)?.model, "gpt-4.1");
+    assert.equal(replies.at(-1)?.toolCalls.length, 1);
+    assert.ok(!JSON.stringify(view).includes("dummy-model-key"));
     const path = join(f.root, "control/settings-v1.json");
     assert.equal((await stat(path)).mode & 0o777, 0o600);
-    assert.match(await readFile(path, "utf8"), /dummy-model-key/);
     const root = f.root;
     await app.close();
     await f.service.close();
@@ -179,6 +193,7 @@ test("Web settings display registered credentials, require CSRF, preserve histor
     await f.service.saveSettings(deleted);
     assert.equal(f.service.management().models[0]!.hasKey, false);
   } finally {
+    release();
     await app.close();
     await f.service.close();
   }

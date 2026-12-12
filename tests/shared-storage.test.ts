@@ -1,8 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import {
   mkdtemp,
   mkdir,
@@ -14,28 +12,11 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxProvider } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { git } from "./git-review-fixture.js";
 import { fixture, answer, call, until, TestRunner } from "./support.js";
 
-const exec = promisify(execFile);
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-async function git(cwd: string, ...args: string[]) {
-  return (
-    await exec("/usr/bin/git", args, {
-      cwd,
-      env: {
-        PATH: "/usr/bin:/bin",
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_AUTHOR_NAME: "Test",
-        GIT_AUTHOR_EMAIL: "test@example.invalid",
-        GIT_COMMITTER_NAME: "Test",
-        GIT_COMMITTER_EMAIL: "test@example.invalid",
-      },
-      maxBuffer: 1048576,
-    })
-  ).stdout.trim();
-}
 async function sourceRepository(root: string) {
   const path = join(root, "source");
   await mkdir(path);
@@ -56,12 +37,17 @@ test("shared files and clones survive forks, restart and session deletion", asyn
   const shared = join(root, "work/shared");
   const repo = join(shared, "repos/team/one");
   const note = join(shared, "reference.txt");
-  const faux = fauxProvider({
-    tokensPerSecond: Infinity,
-    models: [{ id: "faux-1" }],
-  });
-  faux.setResponses([
-    call("write", { path: note, content: "shared reference\n" }),
+  const f = await fixture([], { root });
+  f.faux.setResponses([
+    (context) => {
+      const request = JSON.stringify(context.messages);
+      assert.ok(request.includes(shared));
+      assert.ok(request.includes(join(root, "git-mirrors")));
+      return fauxAssistantMessage(
+        fauxToolCall("write", { path: note, content: "shared reference\n" }),
+        { stopReason: "toolUse" },
+      );
+    },
     call("bash", {
       command: `mkdir -p ${quote(join(shared, "repos/team"))} && git clone -- ${quote(source)} ${quote(repo)}`,
     }),
@@ -77,19 +63,6 @@ test("shared files and clones survive forks, restart and session deletion", asyn
     call("read", { path: note }),
     answer("fork done"),
   ]);
-  const requests: string[] = [];
-  const provider = {
-    ...faux.provider,
-    stream: (...args: Parameters<typeof faux.provider.stream>) => {
-      requests.push(JSON.stringify(args));
-      return faux.provider.stream(...args);
-    },
-    streamSimple: (...args: Parameters<typeof faux.provider.streamSimple>) => {
-      requests.push(JSON.stringify(args));
-      return faux.provider.streamSimple(...args);
-    },
-  };
-  const f = await fixture([], { root, provider });
   let service = f.service;
   try {
     const a = await service.create(randomUUID(), "A");
@@ -102,19 +75,6 @@ test("shared files and clones survive forks, restart and session deletion", asyn
       "store a reference and clone the repository",
     );
     await idle(service, a.id);
-    assert.ok(
-      requests.some((request) =>
-        request.includes(`Shared persistent directory: ${shared}`),
-      ),
-    );
-    assert.ok(
-      requests.some(
-        (request) =>
-          request.includes(
-            `Read-only Git mirrors, if provisioned by the administrator: ${join(root, "git-mirrors")}`,
-          ) && request.includes("then use FETCH_HEAD for current code reads"),
-      ),
-    );
     assert.equal(await readFile(note, "utf8"), "shared reference\n");
     const head = await git(repo, "rev-parse", "HEAD");
     await writeFile(join(source, "code.txt"), "new upstream content\n");
@@ -158,7 +118,11 @@ test("shared files and clones survive forks, restart and session deletion", asyn
     service = reopened.service;
     await service.send(b.id, randomUUID(), "reuse after restart");
     await idle(service, b.id);
-    assert.equal(await readFile(note, "utf8"), "reused reference\n");
+    const read = (await service.view(b.id)).transcript
+      .flatMap((entry) => entry.messages)
+      .filter((m) => m.toolName === "read")
+      .at(-1);
+    assert.equal(read?.content.trimEnd(), "reused reference");
   } finally {
     await service.close();
     await rm(root, { recursive: true, force: true });

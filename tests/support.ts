@@ -122,15 +122,3 @@ export async function until(check: () => Promise<boolean>, timeout = 15000) {
   }
   throw new Error("Timed out");
 }
-export const csvResponses = () => [
-  call("read", { path: "attachments/input.csv" }),
-  call("write", {
-    path: "outputs/clean.csv",
-    content: "name,total\nAlice,12\nBob,3\n",
-  }),
-  call("bash", {
-    command:
-      "python3 -c \"import csv; r=list(csv.reader(open('outputs/clean.csv'))); assert len(r)==3; print('CSV verified')\"",
-  }),
-  answer("整形した CSV を outputs/clean.csv に保存しました。"),
-];

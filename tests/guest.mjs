@@ -428,13 +428,20 @@ Path("outputs/skill-check.txt").write_text("work UID only")
       "A worker escaped service cgroup cleanup",
     );
   const lock = `${dataRoot}/control/writer.lock`;
-  const first = spawn("flock", ["-n", lock, "/bin/sleep", "3"]);
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  assert.equal(
-    spawnSync("flock", ["-n", "-E", "73", lock, "/usr/bin/true"]).status,
-    73,
+  const duplicate = spawnSync(
+    "sudo",
+    [
+      "-u",
+      "agent-control",
+      "/usr/bin/flock",
+      lock,
+      "/opt/agent-node/bin/node",
+      "/opt/agent/dist/src/main.js",
+      "/etc/agent/config.yaml",
+    ],
+    { encoding: "utf8", timeout: 10000 },
   );
-  first.kill();
+  assert.equal(duplicate.status, 73, duplicate.stderr);
   console.log(
     JSON.stringify({
       result: "pass",

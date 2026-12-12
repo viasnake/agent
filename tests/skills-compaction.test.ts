@@ -61,7 +61,7 @@ test("public Pi compaction drops history context while the Skills hook restores 
     assert.equal(result.state.status, "terminal");
     await pi.waitForIdle(ctx);
     const history = await pi.context(ctx);
-    assert.match(JSON.stringify(history.messages), /compacted into/);
+    assert.doesNotMatch(JSON.stringify(history.messages), /PRIVATE SKILL BODY/);
     let checked = false;
     faux.setResponses([
       (context) => {

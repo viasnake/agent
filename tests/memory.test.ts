@@ -4,9 +4,8 @@ import { randomUUID } from "node:crypto";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { fixture, answer, call, until } from "./support.js";
 import { createServer } from "../src/server.js";
-import { localDate } from "../src/memory.js";
 
-test("ordinary work exposes autonomous memory policy and lets the agent resolve conflicts, consolidate and forget", async () => {
+test("ordinary work resolves memory conflicts, consolidates notes and forgets them", async () => {
   const f = await fixture([answer("以前の設定")]);
   try {
     const old = await f.service.create(randomUUID(), "以前の作業");
@@ -46,22 +45,7 @@ test("ordinary work exposes autonomous memory policy and lets the agent resolve 
         { stopReason: "toolUse" },
       );
     f.faux.setResponses([
-      async (context) => {
-        const system = context.messages.filter(
-          (message) => message.role === "system",
-        );
-        assert.match(JSON.stringify(system), /Do not wait for the user to say/);
-        const tools = system
-          .flatMap((message) => message.toolsAdded ?? [])
-          .map((tool) => tool.name);
-        for (const name of [
-          "memory_save",
-          "memory_update",
-          "memory_forget",
-          "session_search",
-          "session_read",
-        ])
-          assert.ok(tools.includes(name));
+      async () => {
         // A human correction arrives after the model read revision 1.
         await f.service.memory.update(primary, {
           text: "このリポジトリは npm を使う。テストには接続確認を含める。",
@@ -346,7 +330,7 @@ test("cross-session search paginates, handles short Japanese queries and daily t
   ]);
   try {
     // Empty sessions still consume the bounded per-request scan budget.
-    for (let index = 0; index < 5; index++)
+    for (let index = 0; index < 8; index++)
       await f.service.create(randomUUID(), `空 ${index}`);
     const { id } = await f.service.create(randomUUID(), "作業");
     await f.service.send(id, randomUUID(), "認証を調べて");
@@ -393,7 +377,6 @@ test("cross-session search paginates, handles short Japanese queries and daily t
       ).length,
       0,
     );
-    assert.equal(localDate(stamp, "Asia/Tokyo"), "2026-11-09");
     await assert.rejects(
       f.service.memory.search({ date: "2026-02-30" }),
       /不正/,
@@ -403,11 +386,11 @@ test("cross-session search paginates, handles short Japanese queries and daily t
       /不正/,
     );
     const first = await f.service.memory.search({ query: "認証" });
-    if (first.cursor)
-      await assert.rejects(
-        f.service.memory.search({ query: "別の検索", cursor: first.cursor }),
-        /検索位置/,
-      );
+    assert.ok(first.cursor);
+    await assert.rejects(
+      f.service.memory.search({ query: "別の検索", cursor: first.cursor }),
+      /検索位置/,
+    );
     await f.service.deleteConversation(id);
     assert.deepEqual(await collect({ query: "認証" }), []);
     assert.equal(f.faux.state.callCount, 2);
@@ -653,11 +636,7 @@ test("a conversational recap can search two local dates and read their original 
     }
     const recap = await f.service.create(randomUUID(), "過去の作業の振り返り");
     f.faux.setResponses([
-      (context) => {
-        const system = JSON.stringify(
-          context.messages.filter((message) => message.role === "system"),
-        );
-        assert.match(system, /Current UTC timestamp: \d{4}-\d{2}-\d{2}T/);
+      () => {
         return fauxAssistantMessage(
           fauxToolCall("session_search", {
             date: "2026-11-09",

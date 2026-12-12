@@ -535,9 +535,9 @@ test("project posts survive paging, retry, steering and reopening; the portfolio
     assert.ok(all.some((p) => p.text === directive && p.revision === 1));
     assert.equal(all.at(-1)?.revision, 2);
     await service.updateConversation(other.id, { archived: true });
-    assert.ok(
-      (await service.recentProjectPosts()).every((p) => p.session === id),
-    );
+    const remaining = await service.recentProjectPosts();
+    assert.ok(remaining.length > 0);
+    assert.ok(remaining.every((p) => p.session === id));
   } finally {
     await service.close();
   }

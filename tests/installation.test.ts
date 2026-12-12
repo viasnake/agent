@@ -1,42 +1,23 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtempDisposable, readdir, rm, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-test("an unavailable image decoder does not prevent loading the service", async (t) => {
-  const hooks = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (specifier === "sharp" || specifier === "./portable-image.js") {
-        throw new Error("Image decoder unavailable");
-      }
-      return nextResolve(specifier, context);
-    },
-  });
-  t.after(() => hooks.deregister());
-  const { AgentService } = await import("../src/service.js");
-  assert.equal(typeof AgentService.open, "function");
-  const { validateImage } = await import("../src/images.js");
-  const png = Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a7xkAAAAASUVORK5CYII=",
-    "base64",
-  );
-  await assert.rejects(validateImage(png), { statusCode: 503 });
-});
-
-test("session output previews validate and return the original images when Sharp cannot load", async (t) => {
+test("image previews fail closed without a decoder and recover with the portable decoder", async (t) => {
+  let portable = false;
   const { default: sharp } = await import("sharp");
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (
-        specifier === "sharp" &&
-        context.parentURL?.endsWith("/src/images.js")
+        context.parentURL?.endsWith("/src/images.js") &&
+        (specifier === "sharp" || (!portable && specifier === "./portable-image.js"))
       ) {
-        throw new Error("Sharp cannot load on this CPU");
+        throw new Error("Image decoder unavailable");
       }
       return nextResolve(specifier, context);
     },
@@ -66,6 +47,9 @@ test("session output previews validate and return the original images when Sharp
       headers,
     });
   };
+  const sample = await image(8).png().toBuffer();
+  assert.equal((await preview("png", sample)).statusCode, 503);
+  portable = true;
   for (const format of ["png", "jpeg", "webp"] as const) {
     const bytes = await image(2048)[format]().toBuffer();
     const response = await preview(format, bytes);
@@ -82,45 +66,30 @@ test("session output previews validate and return the original images when Sharp
   assert.equal((await preview("png", damaged)).statusCode, 400);
 });
 
-test("Linux flock refuses a duplicate writer before its command can touch SQLite", async () => {
-  const root = await mkdtemp(join(tmpdir(), "agent-lock-")),
-    lock = join(root, "writer.lock"),
-    ready = join(root, "ready"),
-    unexpected = join(root, "unexpected");
-  const first = spawn("flock", [
-    "-n",
-    lock,
-    process.execPath,
-    "-e",
-    `require('fs').writeFileSync(${JSON.stringify(ready)},'ready');setTimeout(()=>{},10000)`,
-  ]);
-  try {
-    for (let attempt = 0; attempt < 100; attempt++) {
-      try {
-        await readFile(ready);
-        break;
-      } catch {
-        await new Promise((resolveWait) => setTimeout(resolveWait, 10));
-      }
-    }
-    const result = spawnSync("flock", [
-      "-n",
-      "-E",
-      "73",
-      lock,
+test("the Agent entry point refuses a second writer before opening storage", async () => {
+  await using root = await mkdtempDisposable(join(tmpdir(), "agent-lock-"));
+  const control = join(root.path, "control");
+  await mkdir(control);
+  const config = join(root.path, "config.yaml");
+  await writeFile(
+    config,
+    JSON.stringify({
+      schemaVersion: 2,
+      dataRoot: root.path,
+      server: { origins: ["http://127.0.0.1:8080"] },
+    }),
+  );
+  const result = spawnSync(
+    "flock",
+    [
+      join(control, "writer.lock"),
       process.execPath,
-      "-e",
-      `require('fs').writeFileSync(${JSON.stringify(unexpected)},'opened')`,
-    ]);
-    assert.equal(result.status, 73);
-    await assert.rejects(readFile(unexpected));
-    const main = await readFile("src/main.ts", "utf8");
-    assert.ok(
-      main.indexOf('"/usr/bin/flock"') < main.indexOf('"./service-main.js"'),
-    );
-  } finally {
-    const exit = once(first, "exit");
-    first.kill();
-    await exit;
-  }
+      "--experimental-test-module-mocks",
+      fileURLToPath(new URL("./writer-child.js", import.meta.url)),
+      config,
+    ],
+    { encoding: "utf8", timeout: 10000 },
+  );
+  assert.equal(result.status, 73, result.stderr);
+  assert.deepEqual(await readdir(control), ["writer.lock"]);
 });
