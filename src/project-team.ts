@@ -1,4 +1,5 @@
 import type { ProjectSource } from "./project-sources.js";
+import type { ResultFile } from "./projects.js";
 import { appendPost, type PostContent } from "./project-timeline.js";
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
@@ -44,7 +45,7 @@ export class ProjectTeam {
     private options: {
       harness: () => Harness;
       runner: Runner;
-      notify: () => void;
+      notify: (id: string) => void;
       redact: (s: string) => string;
       fatal: () => void;
     },
@@ -75,7 +76,7 @@ export class ProjectTeam {
       p.updatedAt = Date.now();
       return result;
     }, ctx);
-    this.options.notify();
+    this.options.notify(owner.id);
     return result;
   }
   private async dispatch(
@@ -110,6 +111,7 @@ export class ProjectTeam {
     records: ProjectSource[],
     signal: AbortSignal,
     generate: Generate,
+    outputs: ResultFile[] = [],
   ) {
     if (!input.evidence)
       throw new AppError(
@@ -117,6 +119,11 @@ export class ProjectTeam {
         "完了報告には、結果をどう確かめたかを書いてください",
       );
     const p = await this.read(owner);
+    const files = new Map(outputs.map((file) => [file.path, file]));
+    for (const member of p.members)
+      if (member.file)
+        files.set(member.file, member.patch ?? { path: member.file });
+    const results = [...files.values()];
     const deliverable =
       input.deliverable && this.options.redact(input.deliverable);
     await this.update(
@@ -138,17 +145,18 @@ export class ProjectTeam {
         text: "完了報告の確認を始めました。",
       },
     );
+    const primary = records.filter(
+      (r) =>
+        r.tool !== "user input" ||
+        !(r.output === p.instruction || r.output === p.brief),
+    );
     const prompt = JSON.stringify({
       source: {
         directive: p.brief,
         ...(p.instruction !== p.brief
           ? { latestInstruction: p.instruction }
           : {}),
-        records: records.filter(
-          (r) =>
-            r.tool !== "user input" ||
-            !(r.output === p.instruction || r.output === p.brief),
-        ),
+        records: primary,
         checks: p.members
           .filter((m) => m.check)
           .map((m) => ({ role: m.role, ...m.check, file: m.file })),
@@ -157,6 +165,7 @@ export class ProjectTeam {
         summary: input.summary,
         evidence: input.evidence,
         deliverable,
+        ...(results.length && { files: results }),
       },
     });
     const instructions =
@@ -210,30 +219,53 @@ export class ProjectTeam {
       });
       throw error;
     }
-    const sources: { label: string; quote: string }[] = [];
+    const sources: NonNullable<PostContent["review"]>["sources"] = [];
     if (deliverable && verdict.verdict === "accept") {
-      const references = [
-        { label: "依頼", text: p.brief },
+      const references: {
+        label: string;
+        text: string;
+        entryId?: number;
+        postId?: number;
+      }[] = [
+        { label: "依頼", text: p.brief, postId: p.requestPost },
         { label: "指示と回答", text: p.instruction },
-        ...records.map((r) => ({
+        ...primary.map((r) => ({
           label: `${r.tool === "user input" ? "依頼者の発言" : r.tool} #${r.entryId}`,
           text: r.output,
+          entryId: r.entryId,
         })),
         ...p.members
           .filter((m) => m.check)
           .map((m) => ({
             label: m.role + "のテスト出力",
             text: m.check!.output,
+            postId: m.checkPost,
           })),
       ];
       for (const excerpt of new Set(verdict.quotes)) {
         const quote = this.options.redact(excerpt);
-        const source = references.find((r) => r.text.includes(quote));
+        const matches = references.filter((r) => r.text.includes(quote));
+        const source = matches[0];
         if (!source) {
           sources.length = 0;
           break;
         }
-        sources.push({ label: source.label, quote });
+        // A quote can recur across workers or inputs. Do not link to an arbitrary record.
+        const ambiguous = matches.some(
+          (r) =>
+            (r.entryId || r.postId) &&
+            (r.entryId !== source.entryId || r.postId !== source.postId),
+        );
+        sources.push(
+          ambiguous
+            ? { label: "複数の記録に一致", quote }
+            : {
+                label: source.label,
+                quote,
+                ...(source.entryId && { entryId: source.entryId }),
+                ...(source.postId && { postId: source.postId }),
+              },
+        );
       }
       if (!sources.length)
         verdict = {
@@ -250,13 +282,16 @@ export class ProjectTeam {
         state.assessment = {
           verdict: verdict.verdict,
           reason,
-          ...(sources.length && { sources }),
+          ...(sources.length && {
+            sources: sources.map(({ label, quote }) => ({ label, quote })),
+          }),
         };
         if (verdict.verdict === "accept") {
           state.summary = this.options.redact(input.summary);
           state.evidence = this.options.redact(input.evidence!);
           delete state.nextStep;
           state.delivered = true;
+          state.files = results;
         }
       },
       verdict.verdict === "accept"
@@ -265,6 +300,7 @@ export class ProjectTeam {
             actor: "lead",
             text: this.options.redact(input.summary),
             ...(deliverable ? { deliverable } : {}),
+            ...(results.length && { files: results }),
             review: {
               evidence: this.options.redact(input.evidence!),
               reason,
@@ -347,13 +383,17 @@ export class ProjectTeam {
       owner,
       input.revision,
       (p) => {
-        p.members.find((m) => m.id === input.member)!.file = path;
+        const member = p.members.find((m) => m.id === input.member)!;
+        member.file = path;
+        member.patch = { path, sha256, base: item.base };
       },
       {
         kind: "artifact",
         actor: "lead",
         text: "変更案を採用しました。",
         file: path,
+        memberId: input.member,
+        files: [{ path, sha256, base: item.base }],
         detail: item.tree,
       },
     );
@@ -596,6 +636,7 @@ export class ProjectTeam {
                   throw new AppError(409, "指示が更新されました");
                 const m = p.members.find((m) => m.id === member.id)!;
                 m.check = check;
+                m.checkPost = (p.lastPost?.id ?? 0) + 1;
                 await appendPost(tx, owner.piId, p, {
                   kind: check.passed ? "passed" : "failed",
                   actor: "member",
@@ -617,7 +658,7 @@ export class ProjectTeam {
                   patch: c.patch,
                 };
               }, ctx);
-              this.options.notify();
+              this.options.notify(owner.id);
               const result = JSON.stringify({ ...check, edits: data.edits });
               history.push({
                 action: "check",

@@ -24,6 +24,7 @@ export type Conversation = {
   title: string;
   status: string;
   detail: string;
+  interruption?: import("../src/state.js").Interruption;
   skillNotice?: string;
   updatedAt: number;
   modelConfigId?: string;
@@ -41,6 +42,7 @@ export type View = {
   project?: import("../src/projects.js").ProjectRow & {
     brief: string;
     currentInstruction?: string;
+    currentRequest?: string;
   };
   work?: import("../src/parallel-work.js").WorkView[];
   conversation: Conversation;
@@ -191,7 +193,12 @@ async function upload(id: string, file: File, key: string): Promise<string> {
   return result.path;
 }
 // Keep the original key for the first occurrence so pending single-file sends survive updates.
-export async function sendMessage(id: string, text: string, files: File[]) {
+export async function sendMessage(
+  id: string,
+  text: string,
+  files: File[],
+  project?: import("../src/projects.js").ProjectInput,
+) {
   const keys = new Set<string>();
   const paths: string[] = [];
   for (const [index, file] of files.entries()) {
@@ -200,9 +207,10 @@ export async function sendMessage(id: string, text: string, files: File[]) {
     keys.add(key);
     paths.push(await upload(id, file, key));
   }
-  const body = paths.length
+  const content = paths.length
     ? { text: `${text}\n\n添付：\n${paths.join("\n")}`, attachments: paths }
     : { text };
+  const body = project ? { ...content, project } : content;
   const key = `message-${id}`;
   await api(`/api/conversations/${id}/messages`, "POST", {
     requestId: await requestId(key, body),

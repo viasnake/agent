@@ -4,7 +4,8 @@ import {
   CompletionDetails,
   ProjectAnswer,
   ProjectDeliverable,
-  ProjectPatches,
+  ProjectFiles,
+  interruptionText,
 } from "./project-response.js";
 import {
   Fragment,
@@ -45,7 +46,7 @@ const currentHeading = {
   interrupted: "作業を中断しました",
   working: "作業中です",
   draft: "何を依頼しますか？",
-  waiting: "作業は完了していません",
+  waiting: "次の指示を待っています",
   decision: "回答待ち",
 };
 const time = new Intl.DateTimeFormat("ja-JP", {
@@ -58,6 +59,11 @@ const date = new Intl.DateTimeFormat("ja-JP", {
   day: "numeric",
   weekday: "short",
 });
+function displayText(post: ProjectPost) {
+  return post.kind === "decision"
+    ? post.text.replace(/^(選択|回答)：/, "")
+    : post.text;
+}
 function Post({
   post,
   session,
@@ -71,10 +77,43 @@ function Post({
   related?: ProjectPost;
   task?: string;
 }) {
+  const [neighbor, setNeighbor] = useState<ProjectPost>();
+  const [failed, setFailed] = useState(false);
+  // Questions end the run. Only an answer to this exact question can follow it.
+  async function loadRelated() {
+    if (!post.questionId || related || neighbor) return;
+    const expected = post.kind === "decision" ? "question" : "decision";
+    const id = post.id + (expected === "question" ? -1 : 1);
+    if (id < 1) return;
+    setFailed(false);
+    try {
+      const page = await api<TimelinePage>(
+        "/api/conversations/" +
+          session +
+          "/timeline?before=" +
+          (id + 1) +
+          "&limit=1",
+      );
+      const row = page.posts[0];
+      if (
+        row?.id === id &&
+        row.kind === expected &&
+        row.questionId === post.questionId
+      )
+        setNeighbor(row);
+    } catch {
+      setFailed(true);
+    }
+  }
+  related ??= neighbor;
   const label =
-    post.kind === "directive" && post.revision > 1
-      ? "追加の指示"
-      : kindLabel[post.kind];
+    post.intent === "supplement"
+      ? "補足"
+      : post.intent === "change"
+        ? "依頼の変更"
+        : post.kind === "directive" && post.revision > 1 && !post.intent
+          ? "追加の指示"
+          : kindLabel[post.kind];
   // Tasks, user input and project reports are written for the reader. Worker
   // messages and generated events retain their original wording inside the row.
   const publicText =
@@ -84,7 +123,7 @@ function Post({
     post.kind === "decision" ||
     post.kind === "delivery" ||
     (post.kind === "progress" && post.actor === "lead");
-  const preview = publicText ? post.text : undefined;
+  const preview = publicText ? displayText(post) : undefined;
   const detailLabel =
     post.kind === "passed" || post.kind === "failed"
       ? "実行コマンドと出力"
@@ -108,7 +147,12 @@ function Post({
           <Icon name="right" />
         </ProjectLink>
       )}
-      <details className="history-record">
+      <details
+        className="history-record"
+        onToggle={(e) => {
+          if (e.currentTarget.open) void loadRelated();
+        }}
+      >
         <summary>
           <time
             dateTime={new Date(post.at).toISOString()}
@@ -152,14 +196,29 @@ function Post({
               )}
             </div>
           )}
+          {failed && !related && (
+            <button
+              className="btn-text theme-primary btn-sm"
+              onClick={() => void loadRelated()}
+            >
+              質問と回答を再読み込み
+            </button>
+          )}
           {related && (
             <div className="history-related">
               <strong>{kindLabel[related.kind]}</strong>
-              <p>{related.text}</p>
+              <p>{displayText(related)}</p>
+              {related.kind === "question" && related.detail && (
+                <p>{related.detail}</p>
+              )}
             </div>
           )}
           {post.kind === "delivery" && !post.deliverable && (
-            <CompletionDetails detail={post.detail} review={post.review} />
+            <CompletionDetails
+              session={session}
+              detail={post.detail}
+              review={post.review}
+            />
           )}
           {post.detail && post.kind !== "delivery" && (
             <div className="history-evidence">
@@ -183,7 +242,8 @@ function Post({
               review={post.review}
             />
           )}
-          {post.file && (
+          <ProjectFiles session={session} files={post.files} />
+          {post.file && !post.files?.length && (
             <a
               className="post-file"
               href={`/api/conversations/${session}/download?path=${encodeURIComponent(post.file)}`}
@@ -279,12 +339,13 @@ export function ProjectTimeline({
       }),
     );
   }
+  const [category, setCategory] = useState("all");
   const revised = project.revision > 1;
   const directive = rows.findLast(
     (post) => post.revision === project.revision && post.kind === "directive",
   );
   const request = revised
-    ? directive?.text || project.currentInstruction
+    ? project.currentInstruction || directive?.text
     : project.brief;
   const tasks = new Map(
     project.members.map((member) => [member.id, member.task]),
@@ -303,7 +364,7 @@ export function ProjectTimeline({
   const pending = question && project.status === "decision";
   const inProgress =
     project.status === "working" || project.status === "waiting";
-  const update = inProgress || complete ? project.summary : "";
+  const update = inProgress || complete || stopped ? project.summary : "";
   const next = inProgress && project.nextStep !== update && project.nextStep;
   const viewport = useRef<HTMLDivElement>(null),
     following = useRef(true),
@@ -367,16 +428,45 @@ export function ProjectTimeline({
                 key={question.entryId}
                 session={session}
                 question={question}
+                progress={project.summary}
                 busy={disabled}
                 onAnswer={(value) => onChoice(question.entryId, value)}
               />
             </div>
           ) : (
             <div className="project-current-status">
-              <h2 className={update || next ? "visually-hidden" : undefined}>
-                {currentHeading[project.status]}
+              <h2
+                className={
+                  !stopped && !project.stopping && (update || next)
+                    ? "visually-hidden"
+                    : undefined
+                }
+              >
+                {project.stopping
+                  ? "作業を停止しています"
+                  : stopped
+                    ? interruptionText(project.interruption)
+                    : currentHeading[project.status]}
               </h2>
-              {update && <p className="project-current-update">{update}</p>}
+              {update && (
+                <p
+                  className={
+                    stopped ? "project-next-task" : "project-current-update"
+                  }
+                >
+                  {stopped && <b>ここまでの結果</b>}
+                  {update}
+                </p>
+              )}
+              {(project.status === "waiting" ||
+                (stopped && project.interruption === "stalled")) && (
+                <button
+                  className="btn-outline theme-primary btn-sm mb-2"
+                  onClick={() => document.getElementById("message")?.focus()}
+                >
+                  指示を書く
+                </button>
+              )}
               {next && (
                 <p className="project-next-task">
                   <b>次の作業</b>
@@ -390,7 +480,16 @@ export function ProjectTimeline({
                   postId={project.deliveryPost}
                 />
               )}
-              <ProjectPatches project={project} />
+              {complete && (
+                <ProjectFiles session={session} files={project.files} />
+              )}
+              {complete && project.resultPost && (
+                <DeliveryHistory
+                  session={session}
+                  postId={project.resultPost}
+                  requestPost={project.requestPost}
+                />
+              )}
               {!rows.length && !active && project.status !== "draft" && (
                 <button
                   className="btn-text theme-secondary"
@@ -412,22 +511,25 @@ export function ProjectTimeline({
               </details>
             )}
             {request && (
-              <details className="current-request">
+              <details
+                className="current-request"
+                open={
+                  (stopped && project.interruption === "stalled") || undefined
+                }
+              >
                 <summary>
-                  {revised
-                    ? directive
-                      ? "追加の指示"
-                      : "現在の指示と回答"
-                    : "最初の依頼"}
+                  {revised ? "現在の依頼" : "最初の依頼"}
                   <Icon name="chevron" />
                 </summary>
                 <p>{request}</p>
-                {revised && project.brief && (
-                  <>
-                    <strong>最初の依頼</strong>
-                    <p>{project.brief}</p>
-                  </>
-                )}
+                {revised &&
+                  project.brief &&
+                  !request.includes(project.brief) && (
+                    <>
+                      <strong>最初の依頼</strong>
+                      <p>{project.brief}</p>
+                    </>
+                  )}
               </details>
             )}
             {rows.length ? (
@@ -451,6 +553,17 @@ export function ProjectTimeline({
       {historyOpen && (
         <header className="history-heading">
           <h2>作業履歴</h2>
+          <select
+            aria-label="履歴を絞り込む"
+            className="form-select form-select-sm w-auto"
+            value={category}
+            onChange={(e) => setCategory(e.currentTarget.value)}
+          >
+            <option value="all">すべて</option>
+            <option value="requests">依頼</option>
+            <option value="decisions">判断</option>
+            <option value="results">成果</option>
+          </select>
           <button
             type="button"
             className="btn-text theme-secondary btn-sm"
@@ -480,36 +593,51 @@ export function ProjectTimeline({
       >
         <div className="timeline-stream">
           {error && <p role="alert">{error}</p>}
-          {rows.map((post, i) => (
-            <Fragment key={post.id}>
-              {post.id > (rows[i - 1]?.id ?? 0) + 1 && (
-                <button
-                  className="load-posts btn-text theme-secondary btn-sm"
-                  disabled={busy}
-                  onClick={() => void earlier(post.id)}
-                >
-                  {busy ? "読み込み中…" : "以前の履歴を読み込む"}
-                </button>
-              )}
-              {(!i ||
-                date.format(post.at) !== date.format(rows[i - 1]!.at)) && (
-                <div className="post-date">{date.format(post.at)}</div>
-              )}
-              <Post
-                post={post}
-                session={session}
-                task={post.memberId ? tasks.get(post.memberId) : undefined}
-                related={
-                  post.questionId
-                    ? (post.kind === "decision" ? questions : answers).get(
-                        post.questionId,
-                      )
-                    : undefined
-                }
-              />
-            </Fragment>
-          ))}
-          {historyOpen && (
+          {historyOpen && category !== "all" && (
+            <FilteredPosts
+              key={category + project.postCount}
+              category={category}
+              session={session}
+              end={project.postCount}
+            />
+          )}
+          {category === "all" &&
+            rows.map((post, i) => (
+              <Fragment key={post.id}>
+                {post.id > (rows[i - 1]?.id ?? 0) + 1 && (
+                  <button
+                    className="load-posts btn-text theme-secondary btn-sm"
+                    disabled={busy}
+                    onClick={() => void earlier(post.id)}
+                  >
+                    {busy ? "読み込み中…" : "以前の履歴を読み込む"}
+                  </button>
+                )}
+                {(!i ||
+                  date.format(post.at) !== date.format(rows[i - 1]!.at)) && (
+                  <div className="post-date">{date.format(post.at)}</div>
+                )}
+                {post.kind === "directive" && post.id === post.requestPost && (
+                  <h3 className="h6 mt-3">
+                    {post.id === 1 ? "最初の依頼" : "新しい依頼"}{" "}
+                    <small className="fg-2">{time.format(post.at)}</small>
+                  </h3>
+                )}
+                <Post
+                  post={post}
+                  session={session}
+                  task={post.memberId ? tasks.get(post.memberId) : undefined}
+                  related={
+                    post.questionId
+                      ? (post.kind === "decision" ? questions : answers).get(
+                          post.questionId,
+                        )
+                      : undefined
+                  }
+                />
+              </Fragment>
+            ))}
+          {historyOpen && category === "all" && (
             <ProjectTeamStatus project={project} showSummary={false} />
           )}
         </div>
@@ -532,5 +660,117 @@ export function ProjectTimeline({
         </button>
       )}
     </div>
+  );
+}
+function FilteredPosts({
+  session,
+  category,
+  requestPost,
+  end,
+}: {
+  session: string;
+  category: string;
+  requestPost?: number;
+  end: number;
+}) {
+  const [rows, setRows] = useState<ProjectPost[]>([]);
+  const [cursor, setCursor] = useState(end + 1);
+  const [before, setBefore] = useState<number | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState(false);
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    const abort = new AbortController();
+    setBusy(true);
+    setError(false);
+    const query = new URLSearchParams({ category, before: String(cursor) });
+    if (requestPost) query.set("requestPost", String(requestPost));
+    void api<TimelinePage>(
+      "/api/conversations/" + session + "/timeline?" + query,
+      "GET",
+      undefined,
+      abort.signal,
+    )
+      .then((page) => {
+        if (abort.signal.aborted) return;
+        setRows((previous) => combine(previous, page.posts));
+        setBefore(page.before);
+      })
+      .catch(() => {
+        if (!abort.signal.aborted) setError(true);
+      })
+      .finally(() => {
+        if (!abort.signal.aborted) setBusy(false);
+      });
+    return () => abort.abort();
+  }, [session, cursor, category, requestPost, attempt]);
+  const pairs = new Map(
+    rows
+      .filter((row) => row.questionId)
+      .map((row) => [row.kind + row.questionId, row]),
+  );
+  return (
+    <div className="filtered-records">
+      {busy ? (
+        <p role="status">履歴を読み込み中…</p>
+      ) : error ? (
+        <button
+          className="btn-text theme-primary"
+          onClick={() => retry((n) => n + 1)}
+        >
+          履歴を再読み込み
+        </button>
+      ) : before ? (
+        <button
+          className="btn-text theme-primary"
+          onClick={() => setCursor(before)}
+        >
+          以前の履歴を読み込む
+        </button>
+      ) : (
+        !rows.length && <p>該当する記録はありません。</p>
+      )}
+      {rows.map((post) => {
+        const other = post.questionId
+          ? pairs.get(
+              (post.kind === "decision" ? "question" : "decision") +
+                post.questionId,
+            )
+          : undefined;
+        return (
+          <Post key={post.id} post={post} session={session} related={other} />
+        );
+      })}
+    </div>
+  );
+}
+
+export function DeliveryHistory({
+  session,
+  postId,
+  requestPost,
+}: {
+  session: string;
+  postId: number;
+  requestPost?: number;
+}) {
+  const [open, setOpen] = useState(false);
+  if (!requestPost) return null;
+  return (
+    <details
+      className="mt-3 small"
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
+      <summary>経緯を見る</summary>
+      {open && (
+        <FilteredPosts
+          key={postId}
+          category="trail"
+          session={session}
+          requestPost={requestPost}
+          end={postId}
+        />
+      )}
+    </details>
   );
 }

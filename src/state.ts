@@ -3,7 +3,17 @@ import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { defineDoc, defineDocFamily } from "@earendil-works/pi-durable";
 import type { ConversationId } from "@earendil-works/pi-durable";
 
+export type Interruption =
+  | "manual"
+  | "restart"
+  | "model"
+  | "provider"
+  | "timeout"
+  | "limit"
+  | "stalled"
+  | "unknown";
 export type Conversation = {
+  interruption?: Interruption;
   id: string;
   piId: ConversationId;
   title: string;

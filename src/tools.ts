@@ -131,7 +131,7 @@ export function agentTools(service: AgentService) {
       {
         name: questionTool,
         description:
-          "Ask one blocking question the user needs to decide. Name the decision and offer 2–5 distinct, neutrally worded choices. Use a short label when it is self-explanatory. When the consequences differ, give the choice a label and a description explaining what choosing it changes. Add context only when the user needs a fact to decide. Avoid invented trade-offs, generic approvals and an extra “other” option. Call this tool alone. It ends the current response. The user can select a choice or write a custom answer in the question form; neither is submitted until they confirm.",
+          "Ask one blocking question the user needs to decide. Name the decision and offer 2–5 distinct, neutrally worded choices. Use a short label when it is self-explanatory. When the consequences differ, give the choice a label and a description explaining what choosing it changes. Give the relevant known finding in context. Only recommend a choice when supported by specific evidence, with its zero-based index and a short reason. Omit recommendations for permissions, consent or publishing decisions. Avoid invented trade-offs, generic approvals and an extra “other” option. Call this tool alone. It ends the current response. The user can select a choice or write a custom answer in the question form; neither is submitted until they confirm.",
         parameters: z.toJSONSchema(questionInput),
         replay: "unsafe",
         execute: async (value, api) => {

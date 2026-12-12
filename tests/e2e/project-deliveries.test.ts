@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { createServer as portProbe } from "node:net";
 import { resolve } from "node:path";
 import { test } from "node:test";
@@ -11,8 +11,11 @@ import { answer, call, fixture, until } from "../support.js";
 
 test("a project keeps the original Markdown and its evidence available after a follow-up directive", async (t) => {
   const body = "### 問い合わせ窓口\n請求番号と発行日を添えてください。";
+  const path = "outputs/contacts.csv";
   const f = await fixture([
+    call("write", { path, content: "invoice,date" }),
     call("project_report", {
+      files: [path],
       revision: 1,
       stage: "delivered",
       summary: "問い合わせ案内",
@@ -49,7 +52,9 @@ test("a project keeps the original Markdown and its evidence available after a f
       options: ["今日", "明日"],
     }),
   ]);
-  await f.service.send(id, randomUUID(), "次の案内の対象日を相談");
+  await f.service.send(id, randomUUID(), "次の案内の対象日を相談", false, [], {
+    project: { intent: "new", revision: 1 },
+  });
   await until(
     async () => (await f.service.projects())[0]?.status === "decision",
   );
@@ -75,7 +80,7 @@ test("a project keeps the original Markdown and its evidence available after a f
     });
     await page.goto(origin + "/?project=" + id);
     await page.getByRole("tab", { name: "ファイル", exact: true }).click();
-    const history = page.getByRole("region", { name: "納品文書" });
+    const history = page.getByRole("region", { name: "作成した文書" });
     const disclosure = history
       .locator("summary")
       .filter({ hasText: "問い合わせ案内" });
@@ -107,7 +112,7 @@ test("a project keeps the original Markdown and its evidence available after a f
     await page.keyboard.press("Enter");
     await history
       .getByRole("alert")
-      .filter({ hasText: "納品文書の本文を読み込めませんでした。" })
+      .filter({ hasText: "文書の本文を読み込めませんでした。" })
       .waitFor();
     await history.getByRole("button", { name: "再試行" }).click();
     await history.getByRole("heading", { name: "問い合わせ窓口" }).waitFor();
@@ -139,6 +144,20 @@ test("a project keeps the original Markdown and its evidence available after a f
       await history.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
     );
 
+    await history.getByText("経緯を見る", { exact: true }).click();
+    await history.locator(".post-directive").waitFor();
+    assert.doesNotMatch(await history.innerText(), /次の案内の対象日/);
+    const save = history.getByRole("button", { name: "保存", exact: true });
+    const download = page.waitForEvent("download");
+    await save.click();
+    assert.equal((await download).suggestedFilename(), "contacts.csv");
+    const local = resolve(f.root, "work/conversations", id, path);
+    await writeFile(local, "different");
+    await save.click();
+    await history.getByText("作成後にファイルが更新されています。").waitFor();
+    await rm(local);
+    await save.click();
+    await history.getByText("ファイルが見つかりません。").waitFor();
     useLegacyRecord = true;
     await page.reload();
     await page.getByRole("tab", { name: "ファイル", exact: true }).click();

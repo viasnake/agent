@@ -20,6 +20,13 @@ export const questionInput = z
     question: z.string().trim().min(1).max(1000),
     context: z.string().trim().min(1).max(600).optional(),
     options: z.array(option).min(2).max(5),
+    recommendation: z
+      .object({
+        index: z.number().int(),
+        reason: z.string().trim().max(300).optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict()
   .refine(
@@ -32,7 +39,18 @@ export const choiceInput = z.union([
 ]);
 export type Choice = z.infer<typeof choiceInput>;
 export function presentQuestion(input: z.infer<typeof questionInput>) {
+  const suggestion = input.recommendation;
   return {
+    ...(suggestion?.reason &&
+    suggestion.index >= 0 &&
+    suggestion.index < input.options.length
+      ? {
+          recommendation: {
+            index: suggestion.index,
+            reason: suggestion.reason,
+          },
+        }
+      : {}),
     question: input.question,
     ...(input.context && { context: input.context }),
     options: input.options.map(labelOf),
@@ -50,6 +68,14 @@ export function questionDetails(question: Question) {
     const description = question.optionDetails?.[i];
     return i + 1 + ". " + label + (description ? " — " + description : "");
   });
+  const suggestion = question.recommendation;
+  if (suggestion)
+    options.push(
+      "おすすめは「" +
+        question.options[suggestion.index] +
+        "」です。" +
+        suggestion.reason,
+    );
   return [...(question.context ? [question.context] : []), ...options].join(
     "\n",
   );

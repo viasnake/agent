@@ -140,22 +140,12 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
     await page
       .getByRole("button", { name: "プロジェクト", exact: true })
       .click();
-    await page
-      .getByText("原因調査と回帰テストの設計を並行して進めています。", {
-        exact: true,
-      })
-      .first()
-      .waitFor();
+    await page.getByRole("button", { name: "進行中の1件を見る" }).waitFor();
     await page
       .getByRole("radio", { name: "全ユーザー", exact: true })
       .waitFor();
     const dash = page.locator(".project-dashboard");
-    await dash
-      .getByText("一覧が更新されるタイミングを再現テストで確かめます。", {
-        exact: false,
-      })
-      .first()
-      .waitFor();
+    assert.doesNotMatch(await dash.innerText(), /一覧が更新されるタイミング/);
     const questionCard = dash.getByRole("article").filter({
       has: page.getByRole("heading", {
         name: "先行案内はどの利用者に届けますか？",
@@ -175,14 +165,14 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
         .isVisible(),
       false,
     );
-    await dash.getByText("納品文書を読む", { exact: true }).click();
+    await dash.getByText("文書を読む", { exact: true }).click();
     await dash.getByRole("heading", { name: "お問い合わせの際に" }).waitFor();
     const proof = dash.locator(".delivered-proof");
     const consultedRequest = proof.getByText("請求番号と発行日を添えて", {
       exact: true,
     });
     assert.equal(await consultedRequest.isVisible(), false);
-    await proof.locator("summary").focus();
+    await proof.locator(":scope > summary").focus();
     await page.keyboard.press("Enter");
     await consultedRequest.waitFor();
     await proof
@@ -231,7 +221,7 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
     const search = dash.getByRole("searchbox", { name: "プロジェクトを検索" });
     await search.fill("再現テスト");
     await projectList
-      .getByText("一覧が更新されるタイミングを再現テストで確かめます。")
+      .getByText("原因調査と回帰テストの設計を並行して進めています。")
       .waitFor();
     assert.equal(await projectList.locator("tbody tr").count(), 1);
     await dash.getByRole("button", { name: /^完了 0$/ }).click();
@@ -263,7 +253,7 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
     });
     await deliveredLink.click();
     const intro = page.getByLabel("プロジェクトの概要");
-    await intro.getByText("納品文書を読む", { exact: true }).click();
+    await intro.getByText("文書を読む", { exact: true }).click();
     await intro.getByRole("heading", { name: "お問い合わせの際に" }).waitFor();
     await page.goBack();
     await deliveredLink.waitFor();
@@ -293,14 +283,17 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
     await dash.getByRole("button", { name: /^アーカイブ以外 3$/ }).click();
     await page.getByRole("link", { name: "活動履歴", exact: true }).click();
     let portfolioRequests = 0;
-    await page.route("**/api/project-dashboard", async (route) => {
-      portfolioRequests++;
-      await route.abort();
-    });
+    await page.route(
+      "**/api/project-dashboard?view=summary*",
+      async (route) => {
+        portfolioRequests++;
+        await route.abort();
+      },
+    );
     await page.reload();
     await dash.locator(".recent-posts .post-question").waitFor();
     assert.equal(portfolioRequests, 0);
-    await page.unroute("**/api/project-dashboard");
+    await page.unroute("**/api/project-dashboard?view=summary*");
     await dash.locator(".recent-posts .post-start").first().waitFor();
     await page.getByRole("link", { name: "概要", exact: true }).click();
     for (const width of [1320, 390]) {
@@ -357,7 +350,7 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
     await page.getByRole("button", { name: "作業履歴を見る" }).click();
     await stream
       .locator(".post-decision summary")
-      .getByText("回答：既存ユーザーのうち試用中の方に先行案内してください", {
+      .getByText("既存ユーザーのうち試用中の方に先行案内してください", {
         exact: true,
       })
       .waitFor();
@@ -446,6 +439,10 @@ test("project timeline retains the reader's place, accepts a decision inline and
     call("request_user_input", {
       question: "既に発行した重複分はどう扱いますか？",
       options: ["確認用に一覧を作る", "新規分のみ対応する"],
+      recommendation: {
+        index: 0,
+        reason: "一覧で影響を受けた請求を確認できます。",
+      },
     }),
   ]);
   const origin = "http://127.0.0.1:3886";
@@ -468,7 +465,7 @@ test("project timeline retains the reader's place, accepts a decision inline and
       viewport: { width: 1320, height: 900 },
       colorScheme: "light",
     });
-    await page.goto(origin);
+    await page.goto(origin + "/?projects=list");
     await page.getByRole("link", { name: "活動履歴", exact: true }).click();
     const entry = page.locator(
       `.recent-posts [data-post-id="${memberProgress.id}"]`,
@@ -560,6 +557,15 @@ test("project timeline retains the reader's place, accepts a decision inline and
       exact: true,
     });
     await decide.waitFor();
+    await overview.getByText("おすすめ", { exact: true }).waitFor();
+    await overview
+      .getByText("一覧で影響を受けた請求を確認できます。", { exact: true })
+      .waitFor();
+    assert.equal(await decide.isChecked(), false);
+    assert.equal(
+      await overview.getByRole("button", { name: "回答を送信" }).isDisabled(),
+      true,
+    );
     assert.equal(await decide.count(), 1);
     await page
       .locator("#state")
@@ -594,8 +600,21 @@ test("project timeline retains the reader's place, accepts a decision inline and
         exact: true,
       })
       .waitFor();
+    await overview.getByText("経緯を見る", { exact: true }).click();
+    const decision = overview.locator(".post-decision");
+    await decision.locator("summary").press("Enter");
+    assert.match(
+      await decision.innerText(),
+      /既に発行した重複分はどう扱いますか/,
+    );
+    assert.match(await decision.innerText(), /新規分のみ対応する/);
     await page.getByRole("button", { name: "作業履歴を見る" }).click();
     await stream.locator(".post-delivery").waitFor();
+    const filter = page.getByLabel("履歴を絞り込む");
+    await filter.selectOption("requests");
+    await stream.locator(".post-directive").waitFor();
+    assert.equal(await stream.locator(".post-progress").count(), 0);
+    await filter.selectOption("all");
     assert.equal(await stream.locator(".post-decision").count(), 1);
     await page.reload();
     assert.equal(new URL(page.url()).searchParams.get("project"), id);
@@ -757,7 +776,7 @@ test("mobile project questions keep their explanations, errors and unsent answer
     );
     assert.equal(await currentReply.inputValue(), response);
     const additional = page.getByRole("button", {
-      name: "追加の指示を書く",
+      name: "依頼を変更する",
       exact: true,
     });
     assert.equal(await page.locator("#message").isVisible(), false);
@@ -823,10 +842,82 @@ test("mobile project questions keep their explanations, errors and unsent answer
     await decision.getByText("あなた", { exact: true }).waitFor();
     const original = archive.locator(".post-question");
     await original.locator("summary").click();
-    await original.getByText("回答：" + response, { exact: true }).waitFor();
+    await original.getByText(response, { exact: true }).waitFor();
     assert.ok((await original.innerText()).includes(description));
   } finally {
     await browser.close();
     await app.close();
   }
+});
+
+test("a project directive survives a lost acknowledgement, reload and a stale edit without duplicate admission", async (t) => {
+  const ask = () =>
+    call("request_user_input", { question: "対象は？", options: ["西", "東"] });
+  const f = await fixture([ask()]);
+  const { id } = await f.service.create(
+    randomUUID(),
+    "集計",
+    undefined,
+    undefined,
+    true,
+  );
+  const origin = "http://127.0.0.1:3889";
+  f.config.server.origins = [origin];
+  const app = await createServer(f.service, resolve("dist/web") + "/");
+  await app.listen({ host: "127.0.0.1", port: 3889 });
+  t.after(() => app.close());
+  const browser = await chromium.launch({ args: ["--no-sandbox"] });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(8000);
+  await page.goto(origin + "/?project=" + id);
+  const input = page.locator("#message");
+  const send = page.locator("#send");
+  const ids: string[] = [];
+  await page.route("**/messages", async (route) => {
+    ids.push(route.request().postDataJSON().requestId);
+    if (ids.length === 1) {
+      await route.fetch();
+      await route.abort();
+    } else await route.continue();
+  });
+  const text = "東西の結果をまとめる";
+  await input.fill(text);
+  await send.click();
+  const first = async () => (await f.service.view(id)).question;
+  await until(async () => !!(await first()));
+  await until(async () => (await input.inputValue()) === text);
+  await page.reload();
+  await input.waitFor();
+  assert.equal(await input.inputValue(), text);
+  await send.click();
+  await until(async () => ids.length === 2);
+  assert.equal(ids[0], ids[1]);
+  assert.equal((await f.service.view(id)).project?.revision, 1);
+  await page.getByRole("button", { name: "依頼を変更する" }).click();
+  const kind = page.getByLabel("送信内容の種類");
+  assert.equal(await kind.inputValue(), "change");
+  await input.fill("集計の条件を変更");
+  f.faux.setResponses([ask()]);
+  const q = (await first())!;
+  await f.service.send(id, randomUUID(), "別の条件を指定", false, [], {
+    project: { intent: "change", revision: 1, questionId: q.entryId },
+  });
+  await until(async () => !!(await first()));
+  await page.getByText("現在の依頼に合わせる").waitFor();
+  await send.click();
+  await page
+    .getByText(
+      "依頼の状況が変わりました。内容を確認してから送信してください。",
+      { exact: true },
+    )
+    .first()
+    .waitFor();
+  assert.equal(await input.inputValue(), "集計の条件を変更");
+  assert.equal((await f.service.view(id)).project?.revision, 2);
+  assert.equal(
+    (await f.service.timeline(id)).posts.filter((p) => p.kind === "directive")
+      .length,
+    2,
+  );
 });

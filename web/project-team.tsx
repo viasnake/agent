@@ -1,6 +1,6 @@
 import type { ProjectRow } from "../src/projects.js";
 import { Icon } from "./icons.js";
-import { ReportNotes } from "./project-response.js";
+import { ProjectFiles, ReportNotes } from "./project-response.js";
 
 const memberLabels = {
   queued: "待機中",
@@ -34,6 +34,7 @@ export function ProjectTeamStatus({
     <div className="team-report">
       {summary && <p>{summary}</p>}
       <ReportNotes
+        session={p.id}
         evidence={p.evidence}
         reason={review?.reason}
         sources={sources}
@@ -87,11 +88,10 @@ export function ProjectTeamStatus({
                     </details>
                   )}
                   {m.file && (
-                    <a
-                      href={`/api/conversations/${p.id}/download?path=${encodeURIComponent(m.file)}`}
-                    >
-                      パッチを保存
-                    </a>
+                    <ProjectFiles
+                      session={p.id}
+                      files={[m.patch ?? { path: m.file }]}
+                    />
                   )}
                 </div>
               </details>

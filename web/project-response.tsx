@@ -2,7 +2,9 @@ import { api, ApiError } from "./api.js";
 import { Icon } from "./icons.js";
 import { useNotify } from "./notifications.js";
 import type { ProjectPost, TimelinePage } from "../src/project-timeline.js";
-import type { ProjectRow } from "../src/projects.js";
+import type { ResultFile } from "../src/projects.js";
+import type { Interruption } from "../src/state.js";
+import { GitPatch } from "./git-patch.js";
 import {
   useEffect,
   useId,
@@ -41,11 +43,13 @@ export function clearAnswerDraft(session: string, entryId?: number) {
 export function ProjectAnswer({
   session,
   question,
+  progress,
   busy,
   onAnswer,
 }: {
   session: string;
   question: PendingQuestion;
+  progress?: string;
   busy: boolean;
   onAnswer: (value: number | string) => Promise<void>;
 }) {
@@ -72,9 +76,7 @@ export function ProjectAnswer({
     return next;
   }
   const value = selected === "custom" ? answer.trim() : selected;
-  const customLabel = question.options.includes("自由回答")
-    ? "自分で回答を入力"
-    : "自由回答";
+  const customLabel = "自由回答";
   useEffect(() => {
     if (
       error &&
@@ -117,11 +119,22 @@ export function ProjectAnswer({
             {question.context}
           </p>
         )}
+        {!question.context && progress && progress !== question.question && (
+          <details className="mb-3 small">
+            <summary>ここまでの結果</summary>
+            <p className="mt-2 text-break">{progress}</p>
+          </details>
+        )}
         <div className="answer-options">
           {[...question.options, customLabel].map((label, index) => {
             const option = index < question.options.length ? index : "custom";
+            if (option !== "custom" && label === customLabel) return null;
             const detail =
               option !== "custom" && question.optionDetails?.[index];
+            const recommendation =
+              question.recommendation?.index === index
+                ? question.recommendation.reason
+                : undefined;
             const id = group + "-" + index;
             return (
               <label key={index} className="answer-option">
@@ -131,12 +144,24 @@ export function ProjectAnswer({
                   name={group}
                   checked={selected === option}
                   aria-labelledby={id}
-                  aria-describedby={detail ? id + "-detail" : undefined}
+                  aria-describedby={
+                    detail || recommendation ? id + "-detail" : undefined
+                  }
                   onChange={() => updateDraft({ selected: option })}
                 />
                 <span>
                   <span id={id}>{label}</span>
-                  {detail && <small id={id + "-detail"}>{detail}</small>}
+                  {recommendation && (
+                    <span className="answer-recommendation">おすすめ</span>
+                  )}
+                  {(detail || recommendation) && (
+                    <small id={id + "-detail"}>
+                      {detail}
+                      {recommendation && recommendation !== detail && (
+                        <span className="d-block">{recommendation}</span>
+                      )}
+                    </small>
+                  )}
                 </span>
               </label>
             );
@@ -177,7 +202,11 @@ export function ReportNotes({
   reason,
   sources,
   reasonLabel,
-}: Partial<NonNullable<ProjectPost["review"]>> & { reasonLabel: string }) {
+  session,
+}: Partial<NonNullable<ProjectPost["review"]>> & {
+  reasonLabel: string;
+  session?: string;
+}) {
   return (
     <div className="completion-details">
       {evidence && (
@@ -195,10 +224,17 @@ export function ReportNotes({
       {!!sources?.length && (
         <div>
           <strong>参照した記録</strong>
-          {sources.map(({ label, quote }, index) => (
+          {sources.map(({ label, quote, entryId, postId }, index) => (
             <blockquote className="work-source" key={index}>
               <strong>{label}</strong>
               <p>{quote}</p>
+              {session && (entryId || postId) && (
+                <SourceRecord
+                  session={session}
+                  entryId={entryId}
+                  postId={postId}
+                />
+              )}
             </blockquote>
           ))}
         </div>
@@ -210,13 +246,18 @@ export function ReportNotes({
 export function CompletionDetails({
   detail,
   review,
-}: Pick<ProjectPost, "detail" | "review">) {
+  session,
+}: Pick<ProjectPost, "detail" | "review"> & { session?: string }) {
   if (!detail && !review) return null;
   return (
     <details className="delivered-proof">
       <summary>完了報告の詳細</summary>
       {review ? (
-        <ReportNotes {...review} reasonLabel="完了と判断した理由" />
+        <ReportNotes
+          session={session}
+          {...review}
+          reasonLabel="完了と判断した理由"
+        />
       ) : (
         <div>
           <strong>当時の記録（原文）</strong>
@@ -233,7 +274,8 @@ export function ProjectDeliverable({
   detail,
   review,
   postId,
-  summary = "納品文書を読む",
+  children,
+  summary = "文書を読む",
 }: {
   session: string;
   text?: string;
@@ -241,6 +283,7 @@ export function ProjectDeliverable({
   review?: ProjectPost["review"];
   postId?: number;
   summary?: ReactNode;
+  children?: (post: ProjectPost) => ReactNode;
 }) {
   const notify = useNotify();
   const [open, setOpen] = useState(false),
@@ -262,11 +305,11 @@ export function ProjectDeliverable({
         if (abort.signal.aborted) return;
         if (post?.id === postId && post.kind === "delivery" && post.deliverable)
           setLoaded(post);
-        else setError("納品文書の本文を確認できませんでした。");
+        else setError("文書の本文を確認できませんでした。");
       })
       .catch(() => {
         if (!abort.signal.aborted)
-          setError("納品文書の本文を読み込めませんでした。");
+          setError("文書の本文を読み込めませんでした。");
       });
     return () => abort.abort();
   }, [open, text, loaded, session, postId, attempt]);
@@ -303,8 +346,10 @@ export function ProjectDeliverable({
             </ConversationId.Provider>
             <CompletionDetails
               detail={detail ?? loaded?.detail}
+              session={session}
               review={review ?? loaded?.review}
             />
+            {loaded && children?.(loaded)}
           </div>
         ) : (
           <p role={error ? "alert" : "status"}>
@@ -324,31 +369,178 @@ export function ProjectDeliverable({
   );
 }
 
-export function ProjectPatches({ project }: { project: ProjectRow }) {
-  if (project.status !== "delivered") return null;
-  const patches = project.members.flatMap(({ id, task, file }) =>
-    file ? [{ id, task, file }] : [],
-  );
-  if (!patches.length) return null;
-  const links = patches.map(({ id, task, file }) => (
-    <a
-      key={id}
-      className="work-file"
-      href={`/api/conversations/${project.id}/download?path=${encodeURIComponent(file)}`}
-    >
-      <Icon name="file" />
-      {patches.length === 1 ? "パッチを保存" : task + "（パッチを保存）"}
-    </a>
-  ));
-  if (links.length === 1) return links[0];
+export function interruptionText(cause?: Interruption) {
+  const descriptions: Record<Interruption, string> = {
+    manual: "作業を停止しました。",
+    model: "選択したモデルは現在利用できません。",
+    restart: "サービスの再起動で作業が中断しました。",
+    provider: "モデルからの応答を取得できませんでした。",
+    timeout: "実行時間の上限に達しました。",
+    limit: "実行時間またはモデルの呼び出し回数が上限に達しました。",
+    stalled: "作業を続けても、新しい結果が得られませんでした。",
+    unknown: "作業が中断しました。",
+  };
+  return descriptions[cause ?? "unknown"];
+}
+
+function OutputFile({ session, file }: { session: string; file: ResultFile }) {
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
+  const [patch, setPatch] = useState<string>();
+  const query = new URLSearchParams({ path: file.path });
+  if (file.sha256) query.set("sha256", file.sha256);
+  const url = "/api/conversations/" + session + "/download?" + query;
+  const name = file.path.split("/").at(-1)!;
+  async function read(preview: boolean) {
+    setError("");
+    setPending(true);
+    try {
+      const response = await fetch(url);
+      if (!response.ok) {
+        setError(
+          response.status === 409
+            ? "作成後にファイルが更新されています。"
+            : response.status === 404
+              ? "ファイルが見つかりません。"
+              : "ファイルを取得できませんでした。もう一度お試しください。",
+        );
+        return;
+      }
+      if (preview) setPatch(await response.text());
+      else {
+        const link = document.createElement("a");
+        link.download = name;
+        link.href = URL.createObjectURL(await response.blob());
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+      }
+    } catch {
+      setError("ファイルを読み込めませんでした。接続を確認してください。");
+    } finally {
+      setPending(false);
+    }
+  }
   return (
-    <details className="project-deliverable">
-      <summary>
-        <Icon name="file" />
-        変更パッチ（{links.length}件）
-        <Icon name="chevron" />
-      </summary>
-      {links}
+    <div className="result-file">
+      <div className="d-flex flex-wrap align-items-center gap-2">
+        <span className="text-break">{name}</span>
+        {file.base && (
+          <button
+            type="button"
+            className="btn-text theme-primary btn-sm"
+            disabled={pending}
+            aria-expanded={patch !== undefined}
+            onClick={() =>
+              patch !== undefined ? setPatch(undefined) : void read(true)
+            }
+          >
+            {patch === undefined ? "差分を見る" : "差分を閉じる"}
+          </button>
+        )}
+        <button
+          type="button"
+          className="btn-outline theme-secondary btn-sm"
+          disabled={pending}
+          onClick={() => void read(false)}
+        >
+          {file.base ? "パッチを保存" : "保存"}
+        </button>
+      </div>
+      {error && <p role="alert">{error}</p>}
+      {patch !== undefined && (
+        <div className="overflow-auto mt-2">
+          <small>
+            元のコミット <code>{file.base}</code>
+          </small>
+          <GitPatch text={patch} showFiles />
+        </div>
+      )}
+    </div>
+  );
+}
+export function ProjectFiles({
+  session,
+  files,
+}: {
+  session: string;
+  files?: ResultFile[];
+}) {
+  if (!files?.length) return null;
+  return (
+    <div>
+      <OutputFile session={session} file={files[0]!} key={files[0]!.path} />
+      {files.length > 1 && (
+        <details className="mt-2">
+          <summary>ほかの成果（{files.length - 1}件）</summary>
+          {files.slice(1).map((file) => (
+            <OutputFile key={file.path} session={session} file={file} />
+          ))}
+        </details>
+      )}
+    </div>
+  );
+}
+
+function SourceRecord({
+  session,
+  entryId,
+  postId,
+}: {
+  session: string;
+  entryId?: number;
+  postId?: number;
+}) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [offset, setOffset] = useState<number | undefined>(0);
+  async function read() {
+    setBusy(true);
+    setError(false);
+    const base = "/api/conversations/" + session;
+    try {
+      if (postId) {
+        const page = await api<TimelinePage>(
+          base + "/timeline?before=" + (postId + 1) + "&limit=1",
+        );
+        const post = page.posts[0];
+        if (!post || post.id !== postId) throw new Error("Missing post");
+        setText([post.text, post.detail].filter(Boolean).join("\n"));
+        setOffset(undefined);
+      } else {
+        const data = await api<{
+          records: { output: string; nextOffset?: number }[];
+        }>(base + "/project-source?entryId=" + entryId + "&offset=" + offset);
+        setText((old) => old + data.records.map((r) => r.output).join("\n"));
+        setOffset(data.records.find((r) => r.nextOffset)?.nextOffset);
+      }
+    } catch {
+      setError(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <details
+      onToggle={(e) => {
+        if (e.currentTarget.open && !text && !busy) void read();
+      }}
+    >
+      <summary>元の記録を見る</summary>
+      {text && <pre className="overflow-auto">{text}</pre>}
+      {busy ? (
+        <span role="status">読み込み中…</span>
+      ) : (
+        offset !== undefined && (
+          <button
+            type="button"
+            className="btn-text theme-primary btn-sm"
+            onClick={() => void read()}
+          >
+            {error ? "再読み込み" : "続きを見る"}
+          </button>
+        )
+      )}
     </details>
   );
 }

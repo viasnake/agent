@@ -5,7 +5,7 @@ import {
   type Harness,
 } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import type { Project } from "./projects.js";
+import type { Project, ProjectInput, ResultFile } from "./projects.js";
 
 export type PostKind =
   | "directive"
@@ -25,6 +25,9 @@ export type PostKind =
   | "resume";
 export type PostContent = {
   kind: PostKind;
+  requestPost?: number;
+  intent?: ProjectInput["intent"];
+  files?: ResultFile[];
   actor: "user" | "lead" | "member" | "reviewer" | "system";
   text: string;
   name?: string;
@@ -34,7 +37,12 @@ export type PostContent = {
   review?: {
     evidence: string;
     reason: string;
-    sources: { label: string; quote: string }[];
+    sources: {
+      label: string;
+      quote: string;
+      entryId?: number;
+      postId?: number;
+    }[];
   };
   file?: string;
   questionId?: number;
@@ -54,6 +62,7 @@ export type PortfolioPost = {
   title: string;
   post: ProjectPost;
 };
+export type HistoryFilter = "requests" | "decisions" | "results" | "trail";
 export const timelinePageSize = 24;
 const TimelineDoc = defineDocFamily<{ posts: ProjectPost[] }, null>({
   kind: "agent.project-timeline",
@@ -77,8 +86,22 @@ export async function appendPost(
   const id = (p.lastPost?.id ?? 0) + 1,
     at = Math.max(Date.now(), p.lastPost?.at ?? 0);
   const page = await tx.doc(TimelineDoc, piId, pageKey(id), null);
-  page.posts.push({ ...content, id, at, revision: p.revision });
+  if (
+    content.kind === "directive" &&
+    (content.intent === "new" ||
+      (!p.requestPost && id === 1 && p.revision <= 1))
+  )
+    p.requestPost = id;
+  page.posts.push({
+    ...content,
+    ...(p.requestPost && { requestPost: p.requestPost }),
+    id,
+    at,
+    revision: p.revision,
+  });
   if (content.kind === "delivery") {
+    p.completedAt = at;
+    p.resultPost = id;
     if (content.deliverable) p.deliveryPost = id;
     else delete p.deliveryPost;
   }
@@ -142,4 +165,46 @@ export async function readDeliveries(
     end -= ((end - 1) % timelinePageSize) + 1;
   }
   return { deliveries, before: end > 0 ? end + 1 : null };
+}
+
+// Bound the number of storage pages even for a sparse filter.
+export async function filteredPosts(
+  harness: Harness,
+  piId: ConversationId,
+  count: number,
+  category: HistoryFilter,
+  before = count + 1,
+  requestPost?: number,
+): Promise<TimelinePage> {
+  const posts: ProjectPost[] = [];
+  let end = Math.min(count, before - 1);
+  const first = requestPost ?? 1;
+  for (let pages = 0; pages < 8 && end >= first; pages++) {
+    const page = await harness.snapshot(TimelineDoc, piId, pageKey(end), ctx);
+    if (!page) throw new Error("Missing project timeline page");
+    for (let i = page.posts.length - 1; i >= 0; i--) {
+      const post = page.posts[i]!;
+      if (
+        post.id > end ||
+        post.id < first ||
+        (requestPost && post.requestPost !== requestPost)
+      )
+        continue;
+      const decision = post.kind === "decision" || post.kind === "question";
+      const request = post.kind === "directive";
+      const result = post.kind === "delivery" || post.kind === "artifact";
+      if (
+        (category === "requests" && request) ||
+        (category === "decisions" && decision) ||
+        (category === "results" && result) ||
+        (category === "trail" && (request || decision))
+      ) {
+        posts.unshift(post);
+        if (posts.length === timelinePageSize)
+          return { posts, before: post.id > first ? post.id : null };
+      }
+    }
+    end -= ((end - 1) % timelinePageSize) + 1;
+  }
+  return { posts, before: end >= first ? end + 1 : null };
 }

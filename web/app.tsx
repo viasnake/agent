@@ -19,7 +19,14 @@ import { GitReview } from "./git-review.js";
 import { MessageActions, MessageActionDialog } from "./message-actions.js";
 import { SelectionToolbar, SessionBranches } from "./message-controls.js";
 import type { MessageAction } from "./message-actions.js";
-import { readDraft, saveDraft } from "./drafts.js";
+import type { ProjectInput } from "../src/projects.js";
+import { interruptionText } from "./project-response.js";
+import {
+  readDraft,
+  saveDraft,
+  readDraftAction,
+  saveDraftAction,
+} from "./drafts.js";
 import { ConversationSearch } from "./search.js";
 import type { MemoryDraft, MemorySource } from "./memory.js";
 import type { MouseEvent, ReactNode } from "react";
@@ -66,6 +73,11 @@ import {
 } from "./messages.js";
 import { Icon } from "./icons.js";
 
+const projectActions = {
+  supplement: "補足を送る",
+  change: "依頼を変更",
+  new: "新しい依頼",
+} as const;
 type ThreadProps = {
   projectDraft: boolean;
   timelineVisible: boolean;
@@ -83,14 +95,16 @@ type ThreadProps = {
   waitingForModel: boolean;
   attachments: File[];
   setAttachments: (files: File[]) => void;
-  onSend: (message: AppendMessage) => Promise<void>;
+  onSend: (message: AppendMessage, project?: ProjectInput) => Promise<void>;
   onChoice: (entryId: number, option: number | string) => Promise<void>;
   onEarlier: () => Promise<void>;
 };
 function SendButton({
   sending,
   waitingForModel,
+  label = "送る",
 }: {
+  label?: string;
   sending: boolean;
   waitingForModel: boolean;
 }) {
@@ -102,8 +116,8 @@ function SendButton({
       id="send"
       type="button"
       className="btn-solid theme-primary btn-sm ms-auto icon-button send-button"
-      aria-label={sending ? "送信中…" : "送る"}
-      title="送信（Ctrl / ⌘ + Enter）"
+      aria-label={sending ? "送信中…" : label}
+      title={label + "（Ctrl / ⌘ + Enter）"}
       aria-busy={sending}
       disabled={!canSend || sending || waitingForModel}
       onClick={() => aui.composer().send()}
@@ -141,6 +155,34 @@ function Chat({
     () => conversationThread(entries, view),
     [entries, view],
   );
+  const project = view?.project;
+  const pendingDirective = project?.question?.entryId;
+  const [chosen, setChosen] = useState<ProjectInput | undefined>(() =>
+    draftId && readDraft(draftId) ? readDraftAction(draftId) : undefined,
+  );
+  const defaultIntent = pendingDirective
+    ? "change"
+    : project?.status === "delivered"
+      ? "new"
+      : "supplement";
+  function actionFor(intent: ProjectInput["intent"]): ProjectInput {
+    return {
+      intent,
+      revision: project?.revision ?? 0,
+      ...(pendingDirective && { questionId: pendingDirective }),
+    };
+  }
+  const directive =
+    chosen ??
+    (project?.revision
+      ? actionFor(defaultIntent)
+      : project || projectDraft
+        ? actionFor("new")
+        : undefined);
+  function rememberAction(value?: ProjectInput) {
+    if (draftId) saveDraftAction(draftId, value);
+    setChosen(value);
+  }
   const runtime = useExternalStoreRuntime({
     messages,
     convertMessage: (message) => message,
@@ -149,7 +191,10 @@ function Chat({
       sending || waitingForModel || view?.conversation.status === "stopping",
     onNew: async (message) => {
       try {
-        await onSend(message);
+        await onSend(message, directive);
+        rememberAction();
+        if (pendingDirective)
+          setDirectiveEditor({ question: pendingDirective, open: false });
       } catch {
         // A transport failure may follow durable admission. Restore only for an explicit
         // retry with the saved request ID; never classify it as an unexecuted operation.
@@ -169,7 +214,7 @@ function Chat({
   const [dragging, setDragging] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const questionHeading = useRef<HTMLHeadingElement>(null);
-  const pendingDirective = view?.project ? view.question?.entryId : undefined;
+
   const [directiveEditor, setDirectiveEditor] = useState<{
     question: number;
     open: boolean;
@@ -185,9 +230,13 @@ function Chat({
             document.activeElement?.id === "message",
         ));
 
+  const onDraftChange = useEffectEvent((text: string) => {
+    if (text && !chosen && directive) rememberAction(directive);
+  });
   useEffect(() => {
     runtime.thread.composer.setText(readDraft(draftId));
     return runtime.thread.composer.subscribe(() => {
+      onDraftChange(runtime.thread.composer.getState().text);
       if (
         !saveDraft(draftId, runtime.thread.composer.getState().text) &&
         !draftFailure.current
@@ -358,7 +407,9 @@ function Chat({
               {view?.conversation.status === "interrupted" && (
                 <div id="detail" className="conversation-notice">
                   <p className="mb-0" role="status">
-                    作業を続けるには「再開」を選んでください。
+                    {view.project || view.conversation.interruption === "model"
+                      ? interruptionText(view.conversation.interruption)
+                      : "作業を続けるには「再開」を選んでください。"}
                   </p>
                   {view.conversation.detail && (
                     <details className="activity-details">
@@ -404,8 +455,64 @@ function Chat({
                 }}
               >
                 <Icon name={composerOpen ? "chevron" : "edit"} />
-                {composerOpen ? "追加の指示を閉じる" : "追加の指示を書く"}
+                {composerOpen ? "入力欄を閉じる" : "依頼を変更する"}
               </button>
+            )}
+            {directive && !!project?.revision && composerOpen && (
+              <div className="project-intent d-flex align-items-center gap-2 flex-wrap mb-2">
+                <select
+                  className="form-control form-control-sm w-auto"
+                  aria-label="送信内容の種類"
+                  disabled={sending}
+                  value={directive.intent}
+                  onChange={(event) =>
+                    rememberAction(
+                      actionFor(
+                        event.currentTarget.value as ProjectInput["intent"],
+                      ),
+                    )
+                  }
+                >
+                  {Object.entries(projectActions).map(([value, label]) => (
+                    <option
+                      key={value}
+                      value={value}
+                      disabled={
+                        value === "supplement" &&
+                        (pendingDirective !== undefined ||
+                          project?.status === "delivered")
+                      }
+                    >
+                      {label}
+                    </option>
+                  ))}
+                </select>
+                {directive.revision !== project?.revision ||
+                directive.questionId !== pendingDirective ||
+                (directive.intent === "supplement" &&
+                  project?.status === "delivered") ? (
+                  <button
+                    type="button"
+                    className="btn-text theme-primary btn-sm"
+                    onClick={() => rememberAction(actionFor(defaultIntent))}
+                  >
+                    現在の依頼に合わせる
+                  </button>
+                ) : pendingDirective ? (
+                  <small className="fg-2">
+                    送信すると回答待ちの質問を閉じます。
+                  </small>
+                ) : directive.intent === "change" ? (
+                  <small className="fg-2">
+                    変更後の条件で作業結果を再確認します。
+                  </small>
+                ) : directive.intent === "new" &&
+                  project?.status !== "delivered" ? (
+                  <small className="fg-2">
+                    現在の作業を終えて、別の依頼を始めます。
+                  </small>
+                ) : null}
+              </div>
             )}
             <ComposerPrimitive.Root
               hidden={!composerOpen}
@@ -432,12 +539,15 @@ function Chat({
               <ComposerPrimitive.Input
                 id="message"
                 placeholder={
-                  timelineVisible ||
-                  (view?.project && pendingDirective !== undefined)
-                    ? "追加の指示を入力…"
-                    : projectDraft
+                  directive
+                    ? !project?.revision
                       ? "依頼内容を入力…"
-                      : "メッセージを入力…"
+                      : directive.intent === "new"
+                        ? "次の依頼を入力…"
+                        : directive.intent === "change"
+                          ? "変更後の依頼内容を入力…"
+                          : "補足したい情報を入力…"
+                    : "メッセージを入力…"
                 }
                 className="composer-input"
                 rows={2}
@@ -526,6 +636,15 @@ function Chat({
                       : ""}
                 </span>
                 <SendButton
+                  label={
+                    directive
+                      ? !project?.revision
+                        ? "依頼を送る"
+                        : directive.intent === "new"
+                          ? "新しい依頼を送る"
+                          : projectActions[directive.intent]
+                      : undefined
+                  }
                   sending={sending}
                   waitingForModel={waitingForModel}
                 />
@@ -582,12 +701,6 @@ function workspaceSearch(): string {
 const portfolioLinks = [
   { mode: "home", label: "概要", icon: "overview", search: "?projects" },
   { mode: "list", label: "一覧", icon: "list", search: "?projects=list" },
-  {
-    mode: "activity",
-    label: "活動履歴",
-    icon: "timeline",
-    search: "?projects=activity",
-  },
 ] as const;
 function followLink(event: MouseEvent<HTMLAnchorElement>, visit: () => void) {
   if (
@@ -1119,6 +1232,9 @@ function App() {
               modelOptions.models.find((m) => m.id === connectionId)?.model,
           )
         : initialModel;
+  const openModelFor = useRef<string | null>(null);
+  const resumeLabel =
+    view?.conversation.interruption === "model" ? "モデルを変更" : "再開";
   const modelDisabled =
     sending ||
     deleting ||
@@ -1126,6 +1242,19 @@ function App() {
     (selected !== null && !view) ||
     currentStatus === "running" ||
     currentStatus === "stopping";
+  useEffect(() => {
+    if (
+      !modelDisabled &&
+      view &&
+      openModelFor.current === view.conversation.id
+    ) {
+      openModelFor.current = null;
+      if (view.conversation.interruption === "model")
+        document
+          .querySelector<HTMLButtonElement>("#message-form .model-trigger")
+          ?.click();
+    }
+  }, [modelDisabled, view]);
   useEffect(() => {
     if (!ready || !selected) return;
     void list().catch(notice);
@@ -1170,7 +1299,7 @@ function App() {
     }
   }
 
-  async function send(message: AppendMessage) {
+  async function send(message: AppendMessage, project?: ProjectInput) {
     const text = message.content
       .filter((part) => part.type === "text")
       .map((part) => part.text)
@@ -1209,6 +1338,7 @@ function App() {
         id = created.id;
         setDraftAuto(false);
         saveDraft(newProject ? "new-project" : null, "");
+        if (newProject) saveDraftAction("new-project");
         if (newProject) setNewProject(false);
         else lastChat.current = id;
         writeLocation((newProject ? "?project=" : "?chat=") + id, true, {
@@ -1220,13 +1350,24 @@ function App() {
         selectedRef.current = id;
         setSelected(id);
       }
-      await sendMessage(id, text, attached);
+      if (project) saveDraftAction(id, project);
+      await sendMessage(id, text, attached, project);
       forget("create");
       saveDraft(id, "");
+      saveDraftAction(id);
       setAttachments([]);
       await api<View>(`/api/conversations/${id}`).then(merge).catch(notice);
       await list().catch(notice);
     } catch (error) {
+      if (
+        project &&
+        selectedRef.current &&
+        error instanceof ApiError &&
+        error.status === 409
+      )
+        await api<View>("/api/conversations/" + selectedRef.current)
+          .then(merge)
+          .catch(notice);
       if (error instanceof ApiError && error.status === 410) forget("create");
       notice(error);
       throw error;
@@ -1264,6 +1405,18 @@ function App() {
   async function action() {
     if (!selected || !view) return;
     const id = selected;
+    if (
+      view.conversation.status === "interrupted" &&
+      view.conversation.interruption === "model"
+    ) {
+      setTab(view.project ? "timeline" : "chat");
+      requestAnimationFrame(() =>
+        document
+          .querySelector<HTMLButtonElement>("#message-form .model-trigger")
+          ?.click(),
+      );
+      return;
+    }
     setActing(true);
     try {
       const resume = view.conversation.status === "interrupted";
@@ -1296,6 +1449,7 @@ function App() {
       if (selectedRef.current === id) forget("create");
       saveDraft(id, "");
       clearAnswerDraft(id);
+      saveDraftAction(id);
       if (lastChat.current === id) lastChat.current = null;
       if (selectedRef.current === id) {
         select(null, !!session.managedProject, "restore");
@@ -1697,7 +1851,10 @@ function App() {
                     aria-label={label}
                     title={label}
                     aria-current={
-                      dashboard && !settingsOpen && currentMode === mode
+                      dashboard &&
+                      !settingsOpen &&
+                      (currentMode === "activity" ? "list" : currentMode) ===
+                        mode
                         ? "page"
                         : undefined
                     }
@@ -1812,7 +1969,8 @@ function App() {
             search={dashboardSearch}
             focusProject={focusProject}
             onNavigate={navigateDashboard}
-            onOpen={(id) => {
+            onOpen={(id, changeModel) => {
+              openModelFor.current = changeModel ? id : null;
               select(id, true);
               setTab("timeline");
             }}
@@ -1892,7 +2050,9 @@ function App() {
                   className={`badge badge-subtle ${currentStatus === "running" ? "theme-primary" : "theme-secondary"}`}
                 >
                   {view.project
-                    ? projectStatusLabels[view.project.status]
+                    ? view.project.stopping
+                      ? "停止中"
+                      : projectStatusLabels[view.project.status]
                     : (statuses[currentStatus!] ?? currentStatus)}
                 </span>
               )}
@@ -1931,15 +2091,17 @@ function App() {
                         ? "btn-solid theme-primary btn-sm text-nowrap"
                         : "btn-outline theme-secondary btn-sm icon-button"
                     }
-                    aria-label={currentStatus === "running" ? "停止" : "再開"}
-                    title={currentStatus === "running" ? "停止" : "再開"}
+                    aria-label={
+                      currentStatus === "running" ? "停止" : resumeLabel
+                    }
+                    title={currentStatus === "running" ? "停止" : resumeLabel}
                     disabled={acting || deleting}
                     onClick={() => void action()}
                   >
                     <Icon
                       name={currentStatus === "running" ? "stop" : "retry"}
                     />
-                    {currentStatus === "interrupted" && " 再開"}
+                    {currentStatus === "interrupted" && resumeLabel}
                   </button>
                 )}
               </div>

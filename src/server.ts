@@ -1,6 +1,7 @@
-import { timelinePageSize } from "./project-timeline.js";
+import { timelinePageSize, filteredPosts } from "./project-timeline.js";
 import { candidateKey, workControlInput } from "./parallel-work.js";
 import { autoModelId } from "./model-routing.js";
+import { projectInput } from "./projects.js";
 import { choiceInput } from "./choices.js";
 import Fastify from "fastify";
 import type { FastifyInstance, FastifyReply } from "fastify";
@@ -17,7 +18,7 @@ import {
   withAbortSignal,
 } from "@earendil-works/chord/context";
 import type { AgentService } from "./service.js";
-import { AppError } from "./security.js";
+import { AppError, byteHash } from "./security.js";
 import { DeploymentGate } from "./deploy.js";
 import { destinationSettings, destinationUpdate } from "./destinations.js";
 import {
@@ -515,13 +516,48 @@ export async function createServer(
       await service.deliveries(identifier.parse(request.params).id, before),
     );
   });
+  app.get("/api/conversations/:id/project-source", async (request) => {
+    const { entryId, offset } = z
+      .object({
+        entryId: z.coerce.number().int().positive(),
+        offset: z.coerce.number().int().nonnegative().default(0),
+      })
+      .parse(request.query);
+    return safe(
+      await service.projectReference(
+        identifier.parse(request.params).id,
+        entryId,
+        offset,
+      ),
+    );
+  });
   app.get("/api/conversations/:id/timeline", async (request) => {
-    const { before, limit } = z
+    const { before, limit, category, requestPost } = z
       .object({
         before: z.coerce.number().int().positive().optional(),
         limit: z.coerce.number().int().min(1).max(timelinePageSize).optional(),
+        category: z
+          .enum(["requests", "decisions", "results", "trail"])
+          .optional(),
+        requestPost: z.coerce.number().int().positive().optional(),
       })
       .parse(request.query);
+    if (category) {
+      const owner = await service.conversation(
+        identifier.parse(request.params).id,
+      );
+      const project = await service.team.read(owner);
+      return safe(
+        await filteredPosts(
+          service.harness,
+          owner.piId,
+          project.lastPost?.id ?? 0,
+          category,
+          before,
+          requestPost,
+        ),
+      );
+    }
     return safe(
       await service.timeline(
         identifier.parse(request.params).id,
@@ -530,9 +566,19 @@ export async function createServer(
       ),
     );
   });
-  app.get("/api/project-dashboard", async () =>
-    safe({ projects: await service.projects() }),
-  );
+  app.get("/api/project-dashboard", async (request) => {
+    const { view, since } = z
+      .object({
+        view: z.literal("summary").optional(),
+        since: z.string().max(80).optional(),
+      })
+      .parse(request.query);
+    return safe(
+      view
+        ? await service.dashboard(since)
+        : { projects: await service.projects() },
+    );
+  });
   app.get("/api/conversations", async () =>
     safe({ conversations: (await service.list()).reverse() }),
   );
@@ -638,6 +684,7 @@ export async function createServer(
         .object({
           requestId,
           text: z.string().min(1).max(64000),
+          project: projectInput.optional(),
           attachments: z.array(z.string().max(240)).max(20).default([]),
           source: z
             .object({
@@ -658,7 +705,7 @@ export async function createServer(
           body.text,
           false,
           body.attachments,
-          { source: body.source },
+          { source: body.source, project: body.project },
         ),
       );
   });
@@ -819,14 +866,23 @@ export async function createServer(
   });
   app.get("/api/conversations/:id/download", async (request, reply) => {
     const { id } = identifier.parse(request.params),
-      { path } = fileQuery.parse(request.query);
-    const bytes = await service.download(id, path),
-      name = path.startsWith("attachments/")
-        ? path
-            .split("/")
-            .at(-1)!
-            .replace(/^[0-9a-f-]{36}-/i, "")
-        : path.split("/").at(-1)!;
+      { path, sha256 } = fileQuery
+        .extend({
+          sha256: z
+            .string()
+            .regex(/^[a-f0-9]{64}$/)
+            .optional(),
+        })
+        .parse(request.query);
+    const bytes = await service.download(id, path);
+    if (sha256 && byteHash(bytes) !== sha256)
+      throw new AppError(409, "作成後にファイルが更新されています。");
+    const name = path.startsWith("attachments/")
+      ? path
+          .split("/")
+          .at(-1)!
+          .replace(/^[0-9a-f-]{36}-/i, "")
+      : path.split("/").at(-1)!;
     return reply
       .header("Content-Type", "application/octet-stream")
       .header(

@@ -15,7 +15,12 @@ import {
   ProjectDoc,
   ProjectEvidenceDoc,
   projectRow,
+  dashboardRow,
+  type DashboardRow,
   type TeamInput,
+  type ProjectInput,
+  type Project,
+  type ResultFile,
   type adoptInput,
   type projectReportInput,
 } from "./projects.js";
@@ -90,7 +95,7 @@ import type { AutoModelConfig, McpConfig, ModelConfig } from "./settings.js";
 import { RemoteMcp } from "./mcp.js";
 import type { McpStatus, RemoteOptions } from "./mcp.js";
 import { ConversationsDoc, promoteRecentModel, ReceiptDoc } from "./state.js";
-import type { Conversation, ModelSelection } from "./state.js";
+import type { Conversation, ModelSelection, Interruption } from "./state.js";
 import { AppError, byteHash, hash, safeRelative } from "./security.js";
 import { WorkerCleanupError, WorkerClient } from "./execution/client.js";
 import { maxLongCommandSeconds } from "./execution/protocol.js";
@@ -146,7 +151,21 @@ export type ServiceOptions = {
   modelCatalog?: (model: ModelConfig, signal: AbortSignal) => Promise<string[]>;
   classifyRoute?: typeof matchAutoRule;
 };
+function checkProjectInput(current: Readonly<Project>, input: ProjectInput) {
+  if (
+    current.revision !== input.revision ||
+    current.question?.entryId !== input.questionId ||
+    (input.intent === "supplement" &&
+      (current.delivered || current.question || !current.revision))
+  )
+    throw new AppError(
+      409,
+      "依頼の状況が変わりました。内容を確認してから送信してください。",
+    );
+}
+
 type SendOptions = {
+  project?: ProjectInput;
   continuing?: boolean;
   source?: { sessionId: string; entryId: number };
   choice?: Choice;
@@ -251,7 +270,7 @@ export class AgentService {
     this.team = new ProjectTeam({
       harness: () => this.harness,
       runner: this.runner,
-      notify: () => this.notify(),
+      notify: (id) => this.notify(id),
       fatal: () => this.fail(),
       redact: (text) => this.redact(text),
     });
@@ -348,15 +367,18 @@ export class AgentService {
           "dispatchSequence",
         ])
           Reflect.deleteProperty(conversation, field);
-        if (!conversation.deletedAt && conversation.status !== "idle") {
+        if (
+          !conversation.deletedAt &&
+          conversation.status !== "idle" &&
+          conversation.status !== "interrupted"
+        ) {
           if (conversation.managedProject) {
             const p = await tx.doc(ProjectDoc, conversation.piId);
-            if (conversation.status !== "interrupted")
-              await appendPost(tx, conversation.piId, p, {
-                kind: "interrupted",
-                actor: "system",
-                text: "サービスの再起動で作業を中断しました。",
-              });
+            await appendPost(tx, conversation.piId, p, {
+              kind: "interrupted",
+              actor: "system",
+              text: "サービスの再起動で作業を中断しました。",
+            });
             for (const m of p.members)
               if (m.status === "running" || m.status === "queued") {
                 m.status = "interrupted";
@@ -364,7 +386,8 @@ export class AgentService {
               }
           }
           conversation.status = "interrupted";
-          conversation.detail = "応答が中断されました";
+          conversation.detail = "サービスの再起動で作業が中断しました。";
+          conversation.interruption = "restart";
         }
       }
     }, ctx);
@@ -1084,7 +1107,21 @@ export class AgentService {
       "$1$2[REDACTED]",
     );
   }
-  private notify(): void {
+  // A process restart or an expired cursor forces a full resync. Keep no project content here.
+  private readonly dashboardEpoch = randomUUID();
+  private dashboardVersion = 0;
+  private readonly dashboardChanges = new Map<string, number>();
+  private dashboardFloor = 0;
+  private notify(id?: string): void {
+    if (id) {
+      this.dashboardChanges.delete(id);
+      this.dashboardChanges.set(id, ++this.dashboardVersion);
+      if (this.dashboardChanges.size > 1024) {
+        const [oldest, version] = this.dashboardChanges.entries().next().value!;
+        this.dashboardChanges.delete(oldest);
+        this.dashboardFloor = version;
+      }
+    }
     for (const listener of this.notifications) listener();
   }
   get busy() {
@@ -1386,7 +1423,7 @@ export class AgentService {
         await tx.doc(ReceiptDoc, requestId, { hash: digest, id });
         return { id };
       }, ctx);
-      this.notify();
+      this.notify(result.id);
       return result;
     });
   }
@@ -1413,7 +1450,7 @@ export class AgentService {
         if (change.pinned !== undefined) record.pinned = change.pinned;
         if (change.archived !== undefined) record.archived = change.archived;
       }, ctx);
-      this.notify();
+      this.notify(id);
       return this.conversation(id);
     });
   }
@@ -1588,7 +1625,7 @@ export class AgentService {
       } finally {
         this.reopening = false;
       }
-      this.notify();
+      this.notify(id);
       return { id };
     });
   }
@@ -1793,6 +1830,7 @@ export class AgentService {
       const recentModels = await this.harness.commit(async (tx) => {
         const state = await tx.doc(ConversationsDoc);
         const record = state.conversations.find((c) => c.id === id)!;
+        if (record.interruption === "model") delete record.interruption;
         record.modelConfigId = modelId;
         if (modelId === autoModelId) delete record.model;
         else if (selectedModel) record.model = selectedModel;
@@ -1809,7 +1847,7 @@ export class AgentService {
             })
           : undefined;
       }, ctx);
-      this.notify();
+      this.notify(id);
       return { ...(await this.view(id)), recentModels };
     });
   }
@@ -1909,6 +1947,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
         ...(options.continuing ? { continuing: true } : {}),
         ...(options.source ? { source: options.source } : {}),
         ...(options.choice ? { choice: options.choice } : {}),
+        ...(options.project && { project: options.project }),
         ...(attachments.length ? { attachments } : {}),
       });
       const previous = await this.receipt(requestId);
@@ -1919,6 +1958,16 @@ ${this.config.instructions}${this.redact(catalog)}`;
       }
       let active = this.runs.get(id);
       const starting = !active;
+      if (options.project) {
+        if (
+          !conversation.managedProject ||
+          options.choice ||
+          resume ||
+          options.continuing
+        )
+          throw new AppError(400, "プロジェクトの依頼を指定してください");
+        checkProjectInput(await this.team.read(conversation), options.project);
+      }
       if (options.choice) {
         if (!starting || conversation.status !== "idle")
           throw new AppError(409, "この質問には回答できません");
@@ -2211,9 +2260,11 @@ ${this.config.instructions}${this.redact(catalog)}`;
             deadlineAt: Date.now() + limits.runSeconds * 1000,
             controller,
             timer: setTimeout(() => {
-              void this.stop(id, "実行時間の上限に達しました").catch(() => {
-                this.fail();
-              });
+              void this.stop(id, "実行時間の上限に達しました", "timeout").catch(
+                () => {
+                  this.fail();
+                },
+              );
             }, limits.runSeconds * 1000),
           };
           this.runs.set(id, active);
@@ -2221,6 +2272,12 @@ ${this.config.instructions}${this.redact(catalog)}`;
         await this.harness.commit(async (tx) => {
           const state = await tx.doc(ConversationsDoc),
             record = state.conversations.find((item) => item.id === id)!;
+          // A running team can finish its review while attachments are being read.
+          if (options.project)
+            checkProjectInput(
+              await tx.doc(ProjectDoc, record.piId),
+              options.project,
+            );
           await pi.submit(
             tx,
             options.continuing
@@ -2248,18 +2305,50 @@ ${this.config.instructions}${this.redact(catalog)}`;
                 this.redact(text)
               ).slice(-64000);
             } else if (!resume && !options.continuing) {
+              const intent = options.project?.intent;
+              const supplement = intent === "supplement";
+              if (supplement) {
+                const reports = p.members.map(
+                  ({ id, task, status, report }) => ({
+                    id,
+                    task,
+                    status:
+                      status === "running" || status === "queued"
+                        ? ("interrupted" as const)
+                        : status,
+                    ...(report && { report }),
+                  }),
+                );
+                if (reports.length) p.previousWork = reports;
+              } else delete p.previousWork;
+              if (
+                p.members.some(
+                  (m) => m.status === "running" || m.status === "queued",
+                )
+              )
+                await appendPost(tx, record.piId, p, {
+                  kind: "interrupted",
+                  actor: "system",
+                  text: "新しい指示を受け取り、進行中の作業を止めました。",
+                });
               p.revision++;
               const directive = this.redact(text).slice(0, 64000);
               await appendPost(tx, record.piId, p, {
                 kind: "directive",
+                ...(intent && { intent }),
                 actor: "user",
                 text: directive,
               });
-              if (!p.brief) p.brief = directive;
-              p.instruction = directive;
+              if (!p.brief || intent === "new") p.brief = directive;
+              p.instruction = supplement
+                ? (p.instruction + "\n" + directive).slice(-64000)
+                : directive;
+              delete p.resultPost;
+              delete p.completedAt;
+              delete p.files;
               p.members = [];
               delete p.assessment;
-              p.summary = "";
+              if (!supplement) p.summary = "";
               delete p.deliveryPost;
               delete p.nextStep;
               p.delivered = false;
@@ -2277,6 +2366,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
           record.status = "running";
           record.archived = false;
           record.detail = "";
+          delete record.interruption;
           record.updatedAt = Date.now();
           if (starting) {
             delete record.skillNotice;
@@ -2316,7 +2406,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
         void monitor.finally(() => this.monitors.delete(monitor));
       }
       this.harness.resume();
-      this.notify();
+      this.notify(id);
       return { id };
     });
   }
@@ -2412,6 +2502,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
                 return new Set([...(prior ?? []), ...evidence]);
               }
               conversation.status = "interrupted";
+              conversation.interruption = withinBudget ? "stalled" : "limit";
               conversation.detail = withinBudget
                 ? "自動で続行しましたが、新しい作業結果や完了報告を取得できませんでした"
                 : "実行時間またはモデル呼び出しの上限に達しました";
@@ -2440,6 +2531,17 @@ ${this.config.instructions}${this.redact(catalog)}`;
               }
           }
           conversation.status = live?.runFailure ? "interrupted" : "idle";
+          if (live?.runFailure) {
+            const reason = live.runFailure.reason;
+            conversation.interruption =
+              reason === "no_model"
+                ? "model"
+                : reason === "model_error"
+                  ? "provider"
+                  : reason === "turn_limit"
+                    ? "limit"
+                    : "unknown";
+          }
           conversation.detail = live?.runFailure
             ? live.runFailure.reason === "no_model"
               ? "モデルを選び直してください"
@@ -2472,7 +2574,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
         if (!live?.runFailure && draft) this.skillWrites.set(active.id, draft);
         this.releaseRun(active.id, active.model.provider, active.extensions);
         await this.publishSkillWrites();
-        this.notify();
+        this.notify(active.id);
         return true;
       });
       if (settled) return;
@@ -2511,12 +2613,18 @@ ${this.config.instructions}${this.redact(catalog)}`;
   async stop(
     id: string,
     detail = "応答を停止しました",
+    cause: Interruption = "manual",
   ): Promise<{ id: string }> {
     return this.exclusive(async () => {
       this.assertHealthy();
       const conversation = await this.conversation(id);
       const active = this.runs.get(id);
-      if (!active && conversation.status === "idle") return { id };
+      if (
+        !active &&
+        (conversation.status === "idle" ||
+          conversation.status === "interrupted")
+      )
+        return { id };
       await this.harness.commit(async (tx) => {
         const value = (await tx.doc(ConversationsDoc)).conversations.find(
           (item) => item.id === id,
@@ -2525,7 +2633,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
         value.detail = "停止を確認しています";
       }, ctx);
       if (active) clearTimeout(active.timer);
-      this.notify();
+      this.notify(id);
       active?.controller.abort();
       for (const signer of active?.signers ?? []) await signer.close();
       await this.abortRetainingInput(await this.pi(conversation));
@@ -2559,11 +2667,12 @@ ${this.config.instructions}${this.redact(catalog)}`;
         }
         value.status = "interrupted";
         value.detail = detail;
+        value.interruption = cause;
         value.updatedAt = Date.now();
       }, ctx);
       if (active) this.releaseRun(id, active.model.provider, active.extensions);
       await this.publishSkillWrites();
-      this.notify();
+      this.notify(id);
       return { id };
     });
   }
@@ -2622,6 +2731,35 @@ ${this.config.instructions}${this.redact(catalog)}`;
       throw new AppError(400, "プロジェクトを指定してください");
     return c;
   }
+  async dashboard(cursor?: string) {
+    this.assertHealthy();
+    const version = this.dashboardVersion;
+    const since = Number(cursor?.split("/")[1]);
+    const reset =
+      !cursor ||
+      cursor !== this.dashboardEpoch + "/" + since ||
+      !Number.isSafeInteger(since) ||
+      since < this.dashboardFloor ||
+      since > version;
+    const changed = new Set<string>();
+    if (!reset)
+      for (const [id, at] of this.dashboardChanges)
+        if (at > since) changed.add(id);
+    const projects: DashboardRow[] = [];
+    if (reset || changed.size) {
+      for (const c of await this.list()) {
+        if (!c.managedProject || (!reset && !changed.has(c.id))) continue;
+        projects.push(dashboardRow(c, await this.team.read(c)));
+        changed.delete(c.id);
+      }
+    }
+    return {
+      reset,
+      projects,
+      removed: [...changed],
+      cursor: this.dashboardEpoch + "/" + version,
+    };
+  }
   async projects() {
     const projects = [];
     for (const c of await this.list())
@@ -2633,6 +2771,16 @@ ${this.config.instructions}${this.redact(catalog)}`;
     const c = await this.conversation(id),
       p = await this.team.read(c);
     return readPosts(this.harness, c.piId, p.lastPost?.id ?? 0, before, limit);
+  }
+  async projectReference(id: string, entryId: number, offset: number) {
+    const conversation = await this.conversation(id);
+    if (!conversation.managedProject)
+      throw new AppError(404, "プロジェクトがありません");
+    return browseProjectSources(
+      await this.pi(conversation),
+      { entryId, offset },
+      (text) => this.redact(text),
+    );
   }
   async deliveries(id: string, before?: number) {
     const c = await this.conversation(id),
@@ -2743,12 +2891,24 @@ ${this.config.instructions}${this.redact(catalog)}`;
           input.sources ?? [],
           (s) => this.redact(s),
         );
+        const files: ResultFile[] = [];
+        for (const path of new Set(input.files ?? [])) {
+          if (!path.startsWith("outputs/") || this.redact(path) !== path)
+            throw new AppError(
+              400,
+              "この依頼で作成した出力ファイルを指定してください",
+            );
+          bounded.throwIfAborted();
+          const bytes = await this.download(owner.id, path);
+          files.push({ path, sha256: byteHash(bytes) });
+        }
         return this.team.assess(
           owner,
           input,
           records,
           bounded,
           active.model.specialist,
+          files,
         );
       },
     );
@@ -3247,7 +3407,12 @@ ${this.config.instructions}${this.redact(catalog)}`;
     try {
       await this.exclusive(() => this.work.close());
       for (const active of this.runs.values()) {
-        if (!this.fatal) await this.stop(active.id);
+        if (!this.fatal)
+          await this.stop(
+            active.id,
+            "サービスの終了で作業が中断しました。",
+            "restart",
+          );
         active.controller.abort();
         clearTimeout(active.timer);
         for (const signer of active.signers) await signer.close();

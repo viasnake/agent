@@ -16,6 +16,8 @@ import {
   projectReviewSources,
   type ProjectSource,
 } from "../src/project-sources.js";
+import { appendPost, filteredPosts } from "../src/project-timeline.js";
+import { presentQuestion, questionInput } from "../src/choices.js";
 import { ProjectDoc, type Member } from "../src/projects.js";
 
 test("the lead delegates competing solutions, specialists investigate and repair against one pinned file and only the selected passing bytes ship", async (t) => {
@@ -157,6 +159,9 @@ test("the lead delegates competing solutions, specialists investigate and repair
   assert.equal(p.members.filter((m) => m.check?.passed).length, 2);
   assert.notEqual(p.members[0]!.check!.tree, p.members[1]!.check!.tree);
   assert.equal(p.members.filter((m) => m.file).length, 1);
+  assert.deepEqual(posts.at(-1)?.files, [p.members.find((m) => m.file)!.patch]);
+  assert.match(posts.at(-1)!.files![0]!.sha256!, /^[a-f0-9]{64}$/);
+  assert.match(posts.at(-1)!.files![0]!.base!, /^[a-f0-9]{40}$/);
   const patch = await readFile(
     join(f.repo, "..", p.members.find((m) => m.file)!.file!),
     "utf8",
@@ -600,6 +605,7 @@ test("new specialist evidence continues an unfinished project; repeated status a
   );
   const stopped = await f.service.conversation(stalled);
   assert.equal(stopped.status, "interrupted");
+  assert.equal(stopped.interruption, "stalled");
   assert.match(stopped.detail, /新しい作業結果/);
   assert.equal(
     (await f.service.timeline(stalled)).posts.at(-1)?.kind,
@@ -783,7 +789,178 @@ test("a delivery can cite the tail of an older project record outside the recent
   assert.deepEqual(delivery?.review, {
     evidence: "Rollback log",
     reason: "Found the original test result.",
-    sources: [{ label: `read #${entryId}`, quote }],
+    sources: [{ label: `read #${entryId}`, quote, entryId }],
   });
   assert.ok(delivery?.detail?.includes(quote));
+});
+
+test("recommendations need a valid index and a reason", () => {
+  const ask = (recommendation: unknown) =>
+    presentQuestion(
+      questionInput.parse({
+        question: "対象は？",
+        options: ["今月", "前月"],
+        recommendation,
+      }),
+    );
+  for (const recommendation of [
+    { index: 2, reason: "対象外" },
+    { index: -1, reason: "対象外" },
+    { index: 0 },
+    { index: 1, reason: "  " },
+  ])
+    assert.equal(ask(recommendation).recommendation, undefined);
+  const suggestion = { index: 1, reason: "前月分は集計済みです。" };
+  assert.deepEqual(ask(suggestion).recommendation, suggestion);
+});
+
+test("supplements preserve prior findings but require fresh proposals and versioned directives", async (t) => {
+  const f = await fixture();
+  const s = f.service;
+  t.after(() => s.close());
+  const { id } = await s.create(
+    randomUUID(),
+    "検討",
+    undefined,
+    undefined,
+    true,
+  );
+  const owner = await s.conversation(id);
+  const wait = () =>
+    until(async () => (await s.conversation(id)).status !== "running");
+  const ask = () =>
+    call("request_user_input", {
+      question: "どちらの地域ですか？",
+      options: ["東", "西"],
+    });
+  f.faux.setResponses([
+    call("project_team", {
+      revision: 1,
+      assignments: [
+        { role: "集計", task: "件数の確認" },
+        { role: "集計", task: "金額の確認" },
+      ],
+    }),
+    answer('{"action":"report","summary":"合計12件"}'),
+    answer('{"action":"report","summary":"合計1200円"}'),
+    call("project_report", {
+      stage: "working",
+      revision: 1,
+      summary: "集計が完了しました。",
+    }),
+    answer("Working"),
+    answer("Working"),
+  ]);
+  await s.send(id, randomUUID(), "集計してください。", false, [], {
+    project: { intent: "new", revision: 0 },
+  });
+  await wait();
+  const initial = await s.dashboard();
+  assert.equal(initial.reset, true);
+  assert.equal(initial.projects[0]?.summary, "集計が完了しました。");
+  assert.equal(initial.projects[0]?.interruption, "stalled");
+  assert.ok(!("members" in initial.projects[0]!));
+  assert.deepEqual((await s.dashboard(initial.cursor)).projects, []);
+  const key = randomUUID();
+  const supplement = () =>
+    s.send(id, key, "税込みです。", false, [], {
+      project: { intent: "supplement", revision: 1 },
+    });
+  f.faux.setResponses([ask()]);
+  await supplement();
+  await wait();
+  await supplement();
+  const p = await s.team.read(owner);
+  assert.equal(p.revision, 2);
+  assert.equal(p.previousWork?.length, 2);
+  assert.equal(p.members.length, 0);
+  assert.equal(p.requestPost, 1);
+  assert.equal(p.summary, initial.projects[0]?.summary);
+  assert.match(p.instruction, /集計してください。\n税込みです。/);
+  assert.ok(p.question);
+  const change = (revision: number, questionId?: number) =>
+    s.send(id, randomUUID(), "国内だけを集計", false, [], {
+      project: { intent: "change", revision, questionId },
+    });
+  await assert.rejects(change(1), { statusCode: 409 });
+  await assert.rejects(change(2), { statusCode: 409 });
+  f.faux.setResponses([ask()]);
+  await change(2, p.question.entryId);
+  await wait();
+  const changed = await s.dashboard(initial.cursor);
+  assert.equal(changed.reset, false);
+  assert.equal(changed.projects.length, 1);
+  assert.equal(changed.projects[0]?.requestPost, 1);
+  assert.equal(changed.projects[0]?.summary, "");
+  assert.equal(changed.projects[0]?.revision, 3);
+  const questionId = changed.projects[0]!.question!.entryId;
+  assert.notEqual(questionId, p.question.entryId);
+  f.faux.setResponses([ask()]);
+  await s.send(id, randomUUID(), "別の調査", false, [], {
+    project: { intent: "new", revision: 3, questionId },
+  });
+  await wait();
+  const state = await s.team.read(owner);
+  assert.equal(state.brief, "別の調査");
+  assert.ok(state.requestPost! > 1);
+  const history = await filteredPosts(
+    s.harness,
+    owner.piId,
+    state.lastPost!.id,
+    "requests",
+    undefined,
+    1,
+  );
+  assert.deepEqual(
+    history.posts.map((row) => row.intent),
+    ["new", "supplement", "change"],
+  );
+  assert.equal((await s.dashboard("expired/0")).reset, true);
+  await s.updateConversation(id, { archived: true });
+  assert.equal((await s.dashboard(changed.cursor)).projects[0]?.archived, true);
+});
+
+test("filtered history crosses an empty scan window without mixing requests", async (t) => {
+  const f = await fixture();
+  t.after(() => f.service.close());
+  const s = f.service;
+  const { id } = await s.create(
+    randomUUID(),
+    "記録",
+    undefined,
+    undefined,
+    true,
+  );
+  const { piId } = await s.conversation(id);
+  await s.harness.commit(async (tx) => {
+    const p = await tx.doc(ProjectDoc, piId);
+    p.revision = 1;
+    await appendPost(tx, piId, p, {
+      kind: "directive",
+      actor: "user",
+      text: "開始",
+      intent: "new",
+    });
+    for (let n = 0; n < 220; n++)
+      await appendPost(tx, piId, p, {
+        kind: "progress",
+        actor: "lead",
+        text: String(n),
+      });
+  }, ctx);
+  const empty = await filteredPosts(s.harness, piId, 221, "requests");
+  assert.equal(empty.posts.length, 0);
+  assert.ok(empty.before);
+  const earlier = await filteredPosts(
+    s.harness,
+    piId,
+    221,
+    "requests",
+    empty.before,
+  );
+  assert.deepEqual(
+    earlier.posts.map((row) => row.id),
+    [1],
+  );
+  assert.equal(earlier.before, null);
 });

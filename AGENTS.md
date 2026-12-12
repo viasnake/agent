@@ -43,7 +43,10 @@ work/conversations/. The previous state.sqlite and work/jobs/ remain untouched.
 Retired management and Markdown documents are inert stored data. Remove their
 source-derived content when rebuilding storage for session deletion.
 
-The Projects area contains the overview, project list and activity. A project's
+The Projects sidebar offers the overview and project list. Open activity from the list.
+Summary updates omit tool output. Keep request identity separate from the revision used
+to invalidate stale proposals, and only link evidence and files to their recorded sources.
+A project's
 progress, conversation and files belong to its detail page. The Chats sidebar
 contains ordinary chats. On the progress tab, show the pending decision, current work,
 interruption or reviewed result first. Keep individual contributions and evidence in expandable work history.

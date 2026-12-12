@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import type { DeliveryPage } from "../src/project-timeline.js";
 import { api } from "./api.js";
-import { ProjectDeliverable } from "./project-response.js";
+import { DeliveryHistory } from "./project-timeline.js";
+import { ProjectDeliverable, ProjectFiles } from "./project-response.js";
 
 const deliveredAt = new Intl.DateTimeFormat("ja-JP", {
   dateStyle: "medium",
@@ -39,14 +40,14 @@ export function ProjectDeliveries({
       })
       .catch(() => {
         if (!abort.signal.aborted)
-          setError("納品文書の一覧を読み込めませんでした。");
+          setError("文書の一覧を読み込めませんでした。");
       });
     return () => abort.abort();
   }, [session, latestDelivery, before, attempt]);
   return (
-    <section className="project-delivery-history" aria-label="納品文書">
+    <section className="project-delivery-history" aria-label="作成した文書">
       <div className="files-section-heading">
-        <h2 className="h5 m-0">納品文書</h2>
+        <h2 className="h5 m-0">作成した文書</h2>
       </div>
       {error && (
         <div role="alert">
@@ -60,12 +61,12 @@ export function ProjectDeliveries({
           </button>
         </div>
       )}
-      {!page && !error && <p role="status">納品文書の一覧を読み込み中…</p>}
+      {!page && !error && <p role="status">文書の一覧を読み込み中…</p>}
       {page && !page.deliveries.length && (
         <p className="files-empty">
           {page.before || before
-            ? "この期間の納品文書はありません。"
-            : "納品文書はまだありません。"}
+            ? "この期間に作成した文書はありません。"
+            : "作成した文書はまだありません。"}
         </p>
       )}
       {page?.deliveries.map((post) => (
@@ -77,20 +78,31 @@ export function ProjectDeliveries({
             <span className="delivery-summary text-break">
               <span className="d-block">{post.text}</span>
               <small className="d-block">
-                {post.revision > 1
-                  ? `${post.revision}回目の依頼`
-                  : "最初の依頼"}{" "}
-                ·{" "}
+                {post.revision > 1 ? "完了報告" : "最初の依頼"} ·{" "}
                 <time dateTime={new Date(post.at).toISOString()}>
                   {deliveredAt.format(post.at)}
                 </time>
               </small>
             </span>
           }
-        />
+        >
+          {(record) => (
+            <>
+              <ProjectFiles session={session} files={record.files} />
+              <DeliveryHistory
+                session={session}
+                postId={record.id}
+                requestPost={record.requestPost}
+              />
+            </>
+          )}
+        </ProjectDeliverable>
       ))}
       {(before || page?.before) && (
-        <nav aria-label="納品文書のページ" className="d-flex flex-wrap gap-2">
+        <nav
+          aria-label="作成した文書のページ"
+          className="d-flex flex-wrap gap-2"
+        >
           <button
             type="button"
             className="btn-outline theme-secondary btn-sm"
