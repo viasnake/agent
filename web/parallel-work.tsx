@@ -212,7 +212,7 @@ export function ParallelWork({
             <label>
               修正対象
               <select
-                className="form-select"
+                className="form-control"
                 required
                 value={repairPath}
                 onChange={(e) => setRepairPath(e.target.value)}

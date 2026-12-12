@@ -1,7 +1,8 @@
-import { ProjectLink } from "./project-link.js";
+import { ProjectLink, followLink } from "./project-link.js";
 import { SessionSearchResults } from "./search.js";
 import type { MemorySource } from "./memory.js";
 import {
+  Disclosure,
   ProjectAnswer,
   ProjectDeliverable,
   ProjectFiles,
@@ -10,6 +11,7 @@ import {
 import { RecentPosts, DeliveryHistory } from "./project-timeline.js";
 import type { PortfolioPost } from "../src/project-timeline.js";
 import {
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -20,25 +22,53 @@ import type { DashboardRow as ProjectRow } from "../src/projects.js";
 import { api, forget, requestId } from "./api.js";
 import { Icon } from "./icons.js";
 
-export const projectStatusLabels = {
-  decision: "回答待ち",
-  working: "進行中",
-  delivered: "完了",
-  waiting: "指示待ち",
-  interrupted: "中断",
-  draft: "依頼前",
-};
-function StateLabel({
-  status,
-  stopping,
-}: Pick<ProjectRow, "status" | "stopping">) {
+const projectStates = {
+  decision: ["回答待ち", "primary"],
+  working: ["進行中", "primary"],
+  delivered: ["完了", "success"],
+  waiting: ["指示待ち", "warning"],
+  interrupted: ["中断", "warning"],
+  draft: ["依頼前", "secondary"],
+  stopping: ["停止中", "secondary"],
+} as const;
+export function ProjectStatus({
+  project,
+  id,
+}: {
+  project: Pick<ProjectRow, "status" | "stopping">;
+  id?: string;
+}) {
+  const [label, theme] =
+    projectStates[project.stopping ? "stopping" : project.status];
   return (
-    <span className={"project-state state-" + status}>
-      <i />
-      {stopping ? "停止中" : projectStatusLabels[status]}
+    <span
+      id={id}
+      className={`badge badge-subtle theme-${theme} fg-emphasis-${theme}`}
+    >
+      {label}
     </span>
   );
 }
+function ProjectSection({
+  title,
+  count,
+  children,
+}: {
+  title: string;
+  count?: number;
+  children: ReactNode;
+}) {
+  return (
+    <section aria-label={title}>
+      <h2 className="text-md fw-semibold d-flex align-items-center gap-3 mb-4">
+        {title}
+        {count !== undefined && <span className="badge">{count}</span>}
+      </h2>
+      <div className="list-group">{children}</div>
+    </section>
+  );
+}
+
 const updatedTime = new Intl.DateTimeFormat("ja-JP", {
   month: "short",
   day: "numeric",
@@ -78,8 +108,12 @@ function ProjectList({
       returnLink.current?.focus();
   }, [focusProject]);
   return (
-    <table ref={table} className="project-list" aria-label="プロジェクト一覧">
-      <thead>
+    <table
+      ref={table}
+      className="project-list table table-hover align-middle mb-0"
+      aria-label="プロジェクト一覧"
+    >
+      <thead className="text-xs fg-2 text-nowrap">
         <tr>
           <th scope="col">プロジェクト名</th>
           <th scope="col">状態</th>
@@ -90,9 +124,10 @@ function ProjectList({
         {rows.map((p) => {
           const excerpt = projectExcerpt(p);
           return (
-            <tr key={p.id}>
-              <th scope="row">
+            <tr key={p.id} className="position-relative">
+              <th scope="row" className="fw-normal">
                 <ProjectLink
+                  className="stretched-link fw-semibold text-md fg-body text-decoration-none text-break"
                   ref={p.id === focusProject ? returnLink : undefined}
                   id={p.id}
                   onOpen={(id) => {
@@ -112,7 +147,7 @@ function ProjectList({
                 </ProjectLink>
                 {p.pinned && (
                   <span
-                    className="project-pin"
+                    className="ms-2 fg-2"
                     role="img"
                     aria-label="ピン留め済み"
                     title="ピン留め済み"
@@ -120,13 +155,18 @@ function ProjectList({
                     <Icon name="pin" />
                   </span>
                 )}
-                {excerpt && excerpt !== p.title && <p>{excerpt}</p>}
+                {excerpt && excerpt !== p.title && (
+                  <p className="mb-0 mt-2 fg-2 text-break">{excerpt}</p>
+                )}
               </th>
               <td>
-                <StateLabel status={p.status} stopping={p.stopping} />
+                <ProjectStatus project={p} />
               </td>
               <td>
-                <time dateTime={new Date(p.updatedAt).toISOString()}>
+                <time
+                  className="fg-2 text-sm text-nowrap"
+                  dateTime={new Date(p.updatedAt).toISOString()}
+                >
                   {updatedTime.format(p.updatedAt)}
                 </time>
               </td>
@@ -141,23 +181,27 @@ function ProjectList({
 function ProjectCard({
   project: p,
   onOpen,
-  showStatus,
 }: {
-  showStatus: boolean;
   project: ProjectRow;
   onOpen: (id: string, changeModel?: boolean) => void;
 }) {
+  const blocked = p.status === "waiting" || p.status === "interrupted";
   const preview = projectExcerpt(p);
   const updated = new Date(p.completedAt ?? p.updatedAt);
   return (
-    <article className="work-card">
-      <div className="card-heading">
-        <h3>
-          <ProjectLink className="project-link" id={p.id} onOpen={onOpen}>
+    <article className="list-group-item p-5 text-break">
+      <div className="d-flex align-items-baseline gap-3">
+        <h3 className="text-md fw-semibold mb-0 me-auto">
+          <ProjectLink
+            className="fg-body text-decoration-none"
+            id={p.id}
+            onOpen={onOpen}
+          >
             {p.title}
           </ProjectLink>
         </h3>
         <time
+          className="fg-2 text-xs text-nowrap"
           dateTime={updated.toISOString()}
           title={updatedTime.format(updated)}
         >
@@ -169,16 +213,16 @@ function ProjectCard({
             : updatedTime.format(updated)}
         </time>
       </div>
-      {showStatus && <StateLabel status={p.status} stopping={p.stopping} />}
       {preview && preview !== p.title && (
-        <p className="portfolio-summary">{preview}</p>
+        <p className="mt-2 mb-0 fg-2 lh-lg">{preview}</p>
       )}
-      {showStatus && (
+      {blocked && (
         <ProjectLink
-          className="d-inline-block mt-2"
+          className="btn-outline theme-secondary btn-sm mt-4"
           id={p.id}
           onOpen={(id) => onOpen(id, p.interruption === "model")}
         >
+          <Icon name={p.interruption === "model" ? "agent" : "right"} />
           {p.interruption === "model"
             ? "モデルを変更"
             : p.status === "waiting" || p.interruption === "stalled"
@@ -243,31 +287,50 @@ function DecisionRequest({
       await onRefresh();
     }
   }
+  const form = (
+    <ProjectAnswer
+      session={project.id}
+      question={question}
+      progress={project.summary}
+      busy={false}
+      onAnswer={answer}
+    />
+  );
+  const heading = (
+    <h3 className="text-lg fw-semibold text-pretty my-0">
+      {question.question}
+    </h3>
+  );
   return (
-    <article className="decision-request" ref={article}>
-      <ProjectLink className="project-link" id={project.id} onOpen={onOpen}>
+    <article
+      className="list-group-item p-5 text-break accordion accordion-sm accordion-flush"
+      ref={article}
+    >
+      <ProjectLink
+        className="d-inline-flex align-items-center gap-1 fg-2 text-decoration-none mb-3"
+        id={project.id}
+        onOpen={onOpen}
+      >
         {project.title} <Icon name="right" />
       </ProjectLink>
-      {!multiple && <h3>{question.question}</h3>}
-      <details
-        className="decision-panel"
-        open={!multiple || expanded}
-        onToggle={(event) => setExpanded(event.currentTarget.open)}
-      >
-        <summary hidden={!multiple}>
-          <h3>
-            {question.question}
-            <Icon name="chevron" />
-          </h3>
-        </summary>
-        <ProjectAnswer
-          session={project.id}
-          question={question}
-          progress={project.summary}
-          busy={false}
-          onAnswer={answer}
-        />
-      </details>
+      {multiple ? (
+        <details
+          className="accordion-item border-0"
+          open={expanded}
+          onToggle={(event) => setExpanded(event.currentTarget.open)}
+        >
+          <summary className="accordion-header gap-3 bg-transparent shadow-none p-0">
+            {heading}
+            <Icon name="chevron" className="accordion-icon" />
+          </summary>
+          {form}
+        </details>
+      ) : (
+        <>
+          {heading}
+          {form}
+        </>
+      )}
     </article>
   );
 }
@@ -288,15 +351,11 @@ const projectFilters = [
   ["delivered", "完了"],
   ["archived", "アーカイブ"],
 ] as const;
-type ProjectFilter = (typeof projectFilters)[number][0] | "active";
+type ProjectFilter = (typeof projectFilters)[number][0];
 
 export function dashboardMode(search: string): DashboardMode {
   const key = new URLSearchParams(search).get("projects");
-  return key === "list" || key === "board"
-    ? "list"
-    : key === "activity"
-      ? "activity"
-      : "home";
+  return key === "list" ? "list" : key === "activity" ? "activity" : "home";
 }
 
 export function ProjectDashboard({
@@ -322,14 +381,7 @@ export function ProjectDashboard({
   const searchInput = useRef<HTMLInputElement>(null);
   const params = new URLSearchParams(search);
   const key = params.get("filter");
-  const filter =
-    key === "active"
-      ? "active"
-      : (projectFilters.find(([value]) => value === key)?.[0] ?? "all");
-  const filters =
-    filter === "active"
-      ? [...projectFilters, ["active", "未完了すべて"] as const]
-      : projectFilters;
+  const filter = projectFilters.find(([value]) => value === key)?.[0] ?? "all";
   const query = params.get("q") ?? "";
   const [searchHistory, setSearchHistory] = useState(false);
   const [activity, setActivity] = useState<PortfolioPost[] | null>(null);
@@ -367,14 +419,16 @@ export function ProjectDashboard({
         );
         if (current()) setActivity(posts);
       } else {
-        const params = new URLSearchParams({ view: "summary" });
-        if (syncCursor.current) params.set("since", syncCursor.current);
+        const cursor = syncCursor.current;
         const page = await api<{
           projects: ProjectRow[];
           reset: boolean;
           removed: string[];
           cursor: string;
-        }>("/api/project-dashboard?" + params);
+        }>(
+          "/api/project-dashboard" +
+            (cursor ? "?since=" + encodeURIComponent(cursor) : ""),
+        );
         if (current()) {
           syncCursor.current = page.cursor;
           if (page.reset || page.removed.length || page.projects.length)
@@ -451,7 +505,6 @@ export function ProjectDashboard({
       interrupted: current.filter((p) => p.status === "interrupted"),
       waiting: current.filter((p) => p.status === "waiting"),
       draft: current.filter((p) => p.status === "draft"),
-      active: current.filter((p) => p.status !== "delivered"),
       delivered: current.filter((p) => p.status === "delivered"),
       archived: all.filter((p) => p.archived),
     };
@@ -489,20 +542,16 @@ export function ProjectDashboard({
     );
   }
   function card(p: ProjectRow) {
-    return (
-      <ProjectCard
-        key={p.id}
-        project={p}
-        onOpen={onOpen}
-        showStatus={p.status === "waiting" || p.status === "interrupted"}
-      />
-    );
+    return <ProjectCard key={p.id} project={p} onOpen={onOpen} />;
   }
 
   return (
-    <main className="project-dashboard" aria-labelledby="projects-heading">
-      <div className="project-body">
-        <header className="projects-header">
+    <main
+      className="project-dashboard overflow-auto min-w-0"
+      aria-labelledby="projects-heading"
+    >
+      <div className="project-body mx-auto d-flex flex-column gap-7">
+        <header className="d-flex align-items-center gap-3">
           <button
             className="mobile-only btn-text theme-secondary btn-sm"
             onClick={onMenu}
@@ -512,13 +561,14 @@ export function ProjectDashboard({
           >
             <Icon name="menu" />
           </button>
-          <h1 id="projects-heading">{dashboardTitles[mode]}</h1>
+          <h1 id="projects-heading" className="text-xl fw-bold me-auto mb-0">
+            {dashboardTitles[mode]}
+          </h1>
           <button
             className={
-              "project-create " +
-              (mode === "home" && current.length
-                ? "btn-outline theme-secondary"
-                : "btn-solid theme-primary")
+              current.length
+                ? "btn-outline theme-secondary text-nowrap"
+                : "btn-solid theme-primary text-nowrap"
             }
             onClick={onNew}
             aria-label="新しいプロジェクトを作成"
@@ -542,7 +592,7 @@ export function ProjectDashboard({
         {mode === "home" && answerReceipt && (
           <p
             role="status"
-            className="portfolio-receipt"
+            className="d-flex align-items-center gap-3 fg-success text-break m-0"
             tabIndex={-1}
             ref={receiptMessage}
           >
@@ -555,14 +605,7 @@ export function ProjectDashboard({
         {mode === "home" && rows && (
           <>
             {decisions.length > 0 && (
-              <section
-                className="work-decisions"
-                aria-labelledby="decisions-heading"
-              >
-                <h2 id="decisions-heading">
-                  <Icon name="chat" />
-                  回答待ち <span>{decisions.length}</span>
-                </h2>
+              <ProjectSection title="回答待ち" count={decisions.length}>
                 {decisions.map(
                   (p, index) =>
                     p.question && (
@@ -580,23 +623,17 @@ export function ProjectDashboard({
                       />
                     ),
                 )}
-              </section>
+              </ProjectSection>
             )}
             {stopped.length > 0 && (
-              <section
-                className="work-column work-blocked"
-                aria-labelledby="work-blocked-heading"
-              >
-                <h2 id="work-blocked-heading">
-                  対応が必要 <span>{stopped.length}</span>
-                </h2>
+              <ProjectSection title="対応が必要" count={stopped.length}>
                 {stopped.map(card)}
-              </section>
+              </ProjectSection>
             )}
             {current.length === 0 && (
-              <section className="work-blank">
+              <section className="d-flex flex-column gap-5 align-items-center text-center py-10 fg-2">
                 <Icon name="folder" />
-                <h2>
+                <h2 className="text-lg fw-semibold mb-0">
                   {rows.length
                     ? "すべてのプロジェクトがアーカイブされています"
                     : "プロジェクトはまだありません"}
@@ -612,15 +649,18 @@ export function ProjectDashboard({
               </section>
             )}
             {recent.length > 0 && (
-              <section
-                aria-labelledby="work-results-heading"
-                className="work-column"
-              >
-                <h2 id="work-results-heading">最近の完了</h2>
+              <ProjectSection title="最近の完了">
                 {recent.map(card)}
+              </ProjectSection>
+            )}
+            {!!current.length && (
+              <nav
+                aria-label="ほかのプロジェクト"
+                className="d-flex gap-3 flex-wrap"
+              >
                 {groups.delivered.length > 4 && (
                   <button
-                    className="btn-text theme-primary"
+                    className="btn-text theme-secondary btn-sm"
                     onClick={() =>
                       onNavigate("?projects=list&filter=delivered")
                     }
@@ -628,26 +668,19 @@ export function ProjectDashboard({
                     完了したプロジェクトをすべて見る
                   </button>
                 )}
-              </section>
-            )}
-            {!!current.length && (
-              <nav
-                aria-label="ほかのプロジェクト"
-                className="d-flex gap-3 flex-wrap mt-3"
-              >
                 {groups.working.length > 0 && (
                   <button
-                    className="btn-text theme-primary"
+                    className="btn-subtle theme-primary fg-emphasis-primary btn-sm"
                     onClick={() => onNavigate("?projects=list&filter=working")}
                   >
                     進行中の{groups.working.length}件を見る
                   </button>
                 )}
                 <button
-                  className="btn-text theme-secondary"
+                  className="btn-text theme-secondary btn-sm"
                   onClick={() => onNavigate("?projects=list")}
                 >
-                  一覧を開く
+                  一覧を開く <Icon name="right" />
                 </button>
               </nav>
             )}
@@ -664,70 +697,69 @@ export function ProjectDashboard({
         )}
         {mode === "list" && rows && (
           <section aria-label="プロジェクトの検索と一覧">
-            <div className="d-flex justify-content-end mb-2">
-              <a
-                className="small"
-                href="?projects=activity"
-                onClick={(event) => {
-                  if (
-                    event.button === 0 &&
-                    !event.metaKey &&
-                    !event.ctrlKey &&
-                    !event.shiftKey &&
-                    !event.altKey
-                  ) {
-                    event.preventDefault();
-                    onNavigate("?projects=activity");
+            <div className="d-flex flex-column gap-4 mb-4">
+              <div className="project-search d-grid gap-3 align-items-center">
+                <div
+                  className="input-group min-w-0"
+                  role="search"
+                  aria-label="プロジェクトの検索"
+                >
+                  <span className="input-group-text">
+                    <Icon name="search" />
+                  </span>
+                  <input
+                    type="search"
+                    className="form-control"
+                    aria-label="プロジェクトを検索"
+                    ref={searchInput}
+                    title="プロジェクト名・依頼の冒頭・進捗から検索"
+                    placeholder="名前・依頼・進捗で検索"
+                    value={query}
+                    onChange={(event) => filterList(filter, event.target.value)}
+                  />
+                </div>
+                <select
+                  className="form-control form-control-sm project-filter-select"
+                  aria-label="表示対象"
+                  value={filter}
+                  onChange={(event) =>
+                    filterList(event.target.value as ProjectFilter, query)
                   }
-                }}
-              >
-                活動履歴
-              </a>
-            </div>
-            <div className="project-list-toolbar">
-              <div
-                className="project-list-search"
-                role="search"
-                aria-label="プロジェクトの検索"
-              >
-                <Icon name="search" />
-                <input
-                  type="search"
-                  className="form-control"
-                  aria-label="プロジェクトを検索"
-                  ref={searchInput}
-                  title="プロジェクト名・依頼の冒頭・進捗から検索"
-                  placeholder="名前・依頼・進捗で検索"
-                  value={query}
-                  onChange={(event) => filterList(filter, event.target.value)}
-                />
+                >
+                  {projectFilters.map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label} ({groups[value].length})
+                    </option>
+                  ))}
+                </select>
+                <a
+                  className="btn-text theme-secondary btn-sm text-nowrap px-2"
+                  href="?projects=activity"
+                  onClick={(event) =>
+                    followLink(event, () => onNavigate("?projects=activity"))
+                  }
+                >
+                  <Icon name="timeline" /> 活動履歴
+                </a>
               </div>
-              <select
-                className="form-control project-filter-select"
-                aria-label="表示対象"
-                value={filter}
-                onChange={(event) =>
-                  filterList(event.target.value as ProjectFilter, query)
-                }
-              >
-                {filters.map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label} ({groups[value].length})
-                  </option>
-                ))}
-              </select>
               <div
-                className="portfolio-filter"
+                className="portfolio-filter d-flex flex-wrap gap-2"
                 role="group"
                 aria-label="表示対象"
               >
-                {filters.map(([value, label]) => (
+                {projectFilters.map(([value, label]) => (
                   <button
                     key={value}
+                    className={
+                      filter === value
+                        ? "btn-subtle theme-primary btn-sm"
+                        : "btn-text theme-secondary btn-sm"
+                    }
                     aria-pressed={filter === value}
                     onClick={() => filterList(value, query)}
                   >
-                    {label} <span>{groups[value].length}</span>
+                    {label}{" "}
+                    <span className="text-xs">{groups[value].length}</span>
                   </button>
                 ))}
               </div>
@@ -741,7 +773,7 @@ export function ProjectDashboard({
                 onOpen={onOpen}
               />
             ) : (
-              <div className="work-empty" role="status">
+              <div className="py-6 mb-0 text-center fg-2" role="status">
                 {terms.length ? (
                   <>
                     検索条件に一致するプロジェクトはありません。{" "}
@@ -761,27 +793,28 @@ export function ProjectDashboard({
               </div>
             )}
             {query.trim().length > 200 ? (
-              <p className="work-empty">
+              <p className="py-6 mb-0 text-center fg-2">
                 会話本文を検索するには、検索語を200文字以内にしてください。
               </p>
             ) : (
               query.trim() && (
-                <details
-                  className="project-history-search"
-                  open={searchHistory}
-                  onToggle={(event) =>
-                    setSearchHistory(event.currentTarget.open)
-                  }
-                >
-                  <summary>すべてのプロジェクトの会話本文を検索</summary>
-                  {searchHistory && (
-                    <SessionSearchResults
-                      query={query}
-                      scope="project"
-                      onSelect={onOpenSource}
-                    />
-                  )}
-                </details>
+                <div className="accordion accordion-sm mt-5">
+                  <Disclosure
+                    label="すべてのプロジェクトの会話本文を検索"
+                    open={searchHistory}
+                    onToggle={(event) =>
+                      setSearchHistory(event.currentTarget.open)
+                    }
+                  >
+                    {searchHistory && (
+                      <SessionSearchResults
+                        query={query}
+                        scope="project"
+                        onSelect={onOpenSource}
+                      />
+                    )}
+                  </Disclosure>
+                </div>
               )
             )}
           </section>

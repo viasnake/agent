@@ -36,14 +36,14 @@ test("written delivery history uses stable exclusive cursors across sparse timel
         kind: "delivery",
         text: "納品 " + i,
         deliverable: "本文 " + i,
-        detail: "検証 " + i,
+        review: { evidence: "確認 " + i, reason: "OK", sources: [] },
       });
     }
     await appendPost(tx, owner.piId, project, {
       actor: "lead",
       kind: "delivery",
       text: "ファイルのみ",
-      file: "example.txt",
+      files: [{ path: "example.txt" }],
     });
     for (let i = 0; i < timelinePageSize * 4; i++)
       await appendPost(tx, owner.piId, project, {
@@ -95,5 +95,5 @@ test("written delivery history uses stable exclusive cursors across sparse timel
   assert.equal(older.before, null);
   const original = await service.timeline(id, 2, 1);
   assert.equal(original.posts[0]?.deliverable, "本文 1");
-  assert.equal(original.posts[0]?.detail, "検証 1");
+  assert.equal(original.posts[0]?.review?.evidence, "確認 1");
 });

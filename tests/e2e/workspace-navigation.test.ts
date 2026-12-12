@@ -35,7 +35,8 @@ test("projects and chats have separate navigation, management, search and drafts
     "見積資料から移行計画を作成して",
   );
   await until(
-    async () => (await f.service.projects())[0]?.status === "decision",
+    async () =>
+      (await f.service.dashboard()).projects[0]?.status === "decision",
   );
 
   const probe = portProbe();

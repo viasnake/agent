@@ -150,22 +150,20 @@ test("the lead delegates competing solutions, specialists investigate and repair
   );
   assert.ok(posts.some((row) => row.kind === "failed" && row.name === "A"));
   assert.equal(posts.filter((row) => row.kind === "passed").length, 2);
-  assert.equal(
-    posts.find((row) => row.kind === "artifact")?.file,
-    p.members.find((m) => m.file)?.file,
+  const adopted = p.members.flatMap((m) => m.patch ?? []);
+  assert.equal(adopted.length, 1);
+  assert.deepEqual(
+    posts.find((row) => row.kind === "artifact")?.files,
+    adopted,
   );
   assert.equal(posts.at(-1)?.kind, "delivery");
   assert.deepEqual([...actual].sort(), ["false", "true"]);
   assert.equal(p.members.filter((m) => m.check?.passed).length, 2);
   assert.notEqual(p.members[0]!.check!.tree, p.members[1]!.check!.tree);
-  assert.equal(p.members.filter((m) => m.file).length, 1);
-  assert.deepEqual(posts.at(-1)?.files, [p.members.find((m) => m.file)!.patch]);
+  assert.deepEqual(posts.at(-1)?.files, adopted);
   assert.match(posts.at(-1)!.files![0]!.sha256!, /^[a-f0-9]{64}$/);
   assert.match(posts.at(-1)!.files![0]!.base!, /^[a-f0-9]{40}$/);
-  const patch = await readFile(
-    join(f.repo, "..", p.members.find((m) => m.file)!.file!),
-    "utf8",
-  );
+  const patch = await readFile(join(f.repo, "..", adopted[0]!.path), "utf8");
   assert.match(patch, /\+A\n/);
   assert.doesNotMatch(patch, /\+B\n/);
   assert.equal((await f.service.conversation(f.id)).requests, 16);
@@ -192,7 +190,7 @@ test("the lead delegates competing solutions, specialists investigate and repair
   await until(
     async () => (await f.service.conversation(f.id)).status === "idle",
   );
-  assert.equal((await f.service.projects())[0]!.revision, 2);
+  assert.equal((await f.service.dashboard()).projects[0]!.revision, 2);
   const revised = (await f.service.view(f.id)).project!;
   assert.equal(revised.brief, "Find and fix the incorrect value");
   assert.equal(revised.currentInstruction, "仕様変更です");
@@ -231,15 +229,16 @@ test("project decisions resume with existing specialist reports and dashboard st
     ]);
     await service.send(id, randomUUID(), "移行の準備を進めて");
     await until(
-      async () => (await service.projects())[0]?.status === "decision",
+      async () =>
+        (await service.dashboard()).projects[0]?.status === "decision",
     );
-    const [row] = await service.projects();
-    assert.equal((await service.projects()).length, 1);
+    const row = (await service.view(id)).project;
+    assert.equal((await service.dashboard()).projects.length, 1);
     assert.equal(row!.members[0]!.status, "reported");
     await service.close();
     const reopened = await fixture([], { root: f.root });
     service = reopened.service;
-    const question = (await service.projects())[0]!.question!;
+    const question = (await service.dashboard()).projects[0]!.question!;
     assert.equal(
       (await service.timeline(id)).posts.at(-1)?.questionId,
       question.entryId,
@@ -259,9 +258,13 @@ test("project decisions resume with existing specialist reports and dashboard st
       choice: { entryId: question.entryId, option: 0 },
     });
     await until(
-      async () => (await service.projects())[0]?.status === "delivered",
+      async () =>
+        (await service.dashboard()).projects[0]?.status === "delivered",
     );
-    assert.equal((await service.projects())[0]!.members[0]!.status, "reported");
+    assert.equal(
+      (await service.view(id)).project!.members[0]!.status,
+      "reported",
+    );
     const posts = (await service.timeline(id)).posts;
     assert.ok(
       posts.some(
@@ -325,7 +328,7 @@ test("steering a running team dismisses obsolete work and finishes the new direc
   await until(
     async () => (await f.service.conversation(id)).status !== "running",
   );
-  const [row] = await f.service.projects();
+  const row = (await f.service.view(id)).project;
   assert.equal(row!.revision, 2);
   assert.equal(row!.status, "delivered", JSON.stringify(row));
   assert.equal(row!.members.length, 0);
@@ -370,7 +373,7 @@ test("an unsupported release claim returns to the lead and is corrected before d
   const accepted: FauxResponseFactory = async (context) => {
     const args = JSON.parse(String(context.messages.at(-1)!.content));
     assert.equal(args.proposal.deliverable, corrected);
-    const [pending] = await f.service.projects();
+    const pending = (await f.service.view(id)).project;
     assert.equal(pending!.status, "working");
     assert.equal(pending!.assessment!.verdict, "checking");
     return fauxAssistantMessage(
@@ -388,7 +391,7 @@ test("an unsupported release claim returns to the lead and is corrected before d
         result?.role === "toolResult" && result.content[0]?.type === "text",
       );
       assert.match(result.content[0].text, /revision_requested/);
-      const [row] = await f.service.projects();
+      const row = (await f.service.view(id)).project;
       assert.equal(row!.assessment!.verdict, "revise");
       assert.notEqual(row!.status, "delivered");
       return fauxAssistantMessage(
@@ -414,7 +417,7 @@ test("an unsupported release claim returns to the lead and is corrected before d
   await until(
     async () => (await f.service.conversation(id)).status !== "running",
   );
-  const [p] = await f.service.projects();
+  const p = (await f.service.view(id)).project;
   assert.ok(p!.deliveryPost);
   const deliveries = (await f.service.timeline(id)).posts.filter(
     (p) => p.kind === "delivery",
@@ -457,7 +460,8 @@ test("project posts survive paging, retry, steering and reopening; the portfolio
     ]);
     await service.send(id, key, directive);
     await until(
-      async () => (await service.projects())[0]?.status === "decision",
+      async () =>
+        (await service.dashboard()).projects[0]?.status === "decision",
     );
     await service.send(id, key, directive);
     const owner = await service.conversation(id);
@@ -791,7 +795,7 @@ test("a delivery can cite the tail of an older project record outside the recent
     reason: "Found the original test result.",
     sources: [{ label: `read #${entryId}`, quote, entryId }],
   });
-  assert.ok(delivery?.detail?.includes(quote));
+  assert.equal(delivery?.detail, undefined);
 });
 
 test("recommendations need a valid index and a reason", () => {

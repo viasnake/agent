@@ -2467,8 +2467,8 @@ ${this.config.instructions}${this.redact(catalog)}`;
                       m.check.output,
                     ]),
                   );
-                if (m.file)
-                  evidence.add(hash(["adopt", m.check?.tree ?? m.file]));
+                if (m.patch)
+                  evidence.add(hash(["adopt", m.check?.tree ?? m.patch.path]));
               }
               if (p.assessment?.verdict === "revise")
                 evidence.add(hash(["review", p.assessment.reason]));
@@ -2759,13 +2759,6 @@ ${this.config.instructions}${this.redact(catalog)}`;
       removed: [...changed],
       cursor: this.dashboardEpoch + "/" + version,
     };
-  }
-  async projects() {
-    const projects = [];
-    for (const c of await this.list())
-      if (c.managedProject)
-        projects.push(projectRow(c, await this.team.read(c)));
-    return projects.sort((a, b) => b.updatedAt - a.updatedAt);
   }
   async timeline(id: string, before?: number, limit?: number) {
     const c = await this.conversation(id),

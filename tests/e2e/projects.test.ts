@@ -47,7 +47,8 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
     "公開範囲の選択肢も用意してください",
   );
   await until(
-    async () => (await f.service.projects())[0]?.status === "decision",
+    async () =>
+      (await f.service.dashboard()).projects[0]?.status === "decision",
   );
   const complete = await f.service.create(
     randomUUID(),
@@ -76,7 +77,7 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
     "請求番号と発行日を添えて問い合わせるよう案内文を書いて",
   );
   await until(async () =>
-    (await f.service.projects()).some(
+    (await f.service.dashboard()).projects.some(
       (p) => p.id === complete.id && p.status === "delivered",
     ),
   );
@@ -196,13 +197,13 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
       await projectList.getByRole("columnheader").allTextContents(),
       ["プロジェクト名", "状態", "最終更新"],
     );
-    const legacyList = new URL(page.url());
-    legacyList.search = new URLSearchParams({
-      projects: "board",
+    const filteredList = new URL(page.url());
+    filteredList.search = new URLSearchParams({
+      projects: "list",
       filter: "decision",
       q: "告知",
     }).toString();
-    await page.goto(legacyList.href);
+    await page.goto(filteredList.href);
     await projectList
       .getByRole("link", { name: "次回リリースの告知を準備" })
       .waitFor();
@@ -231,9 +232,9 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
       .waitFor();
     assert.equal(await projectList.locator("tbody tr").count(), 1);
     await dash.getByRole("button", { name: /^アーカイブ以外 3$/ }).click();
-    for (const width of [390, 1320]) {
+    for (const width of [320, 390, 1320]) {
       await page.setViewportSize({ width, height: 900 });
-      if (width === 390) {
+      if (width < 768) {
         const states = dash.getByRole("combobox", { name: "表示対象" });
         await states.selectOption("decision");
         assert.equal(await projectList.locator("tbody tr").count(), 1);
@@ -251,7 +252,7 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
     const deliveredLink = projectList.getByRole("link", {
       name: "障害後の問い合わせ案内",
     });
-    await deliveredLink.click();
+    await projectList.locator("tbody tr").click();
     const intro = page.getByLabel("プロジェクトの概要");
     await intro.getByText("文書を読む", { exact: true }).click();
     await intro.getByRole("heading", { name: "お問い合わせの際に" }).waitFor();
@@ -283,17 +284,16 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
     await dash.getByRole("button", { name: /^アーカイブ以外 3$/ }).click();
     await page.getByRole("link", { name: "活動履歴", exact: true }).click();
     let portfolioRequests = 0;
-    await page.route(
-      "**/api/project-dashboard?view=summary*",
-      async (route) => {
-        portfolioRequests++;
-        await route.abort();
-      },
-    );
+    const dashboardRequests = (url: URL) =>
+      url.pathname === "/api/project-dashboard";
+    await page.route(dashboardRequests, async (route) => {
+      portfolioRequests++;
+      await route.abort();
+    });
     await page.reload();
     await dash.locator(".recent-posts .post-question").waitFor();
     assert.equal(portfolioRequests, 0);
-    await page.unroute("**/api/project-dashboard?view=summary*");
+    await page.unroute(dashboardRequests);
     await dash.locator(".recent-posts .post-start").first().waitFor();
     await page.getByRole("link", { name: "概要", exact: true }).click();
     for (const width of [1320, 390]) {
@@ -306,8 +306,9 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
     release();
     await until(
       async () =>
-        (await f.service.projects()).filter((p) => p.status === "delivered")
-          .length === 2,
+        (await f.service.dashboard()).projects.filter(
+          (p) => p.status === "delivered",
+        ).length === 2,
     );
     f.faux.setResponses([
       call("project_report", {
@@ -330,7 +331,9 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
       .fill("既存ユーザーのうち試用中の方に先行案内してください");
     await waiting.getByRole("button", { name: "回答を送信" }).click();
     await until(async () =>
-      (await f.service.projects()).every((p) => p.status === "delivered"),
+      (await f.service.dashboard()).projects.every(
+        (p) => p.status === "delivered",
+      ),
     );
     await page.getByRole("link", { name: "一覧", exact: true }).click();
     await page.getByRole("button", { name: /完了 3/ }).click();
@@ -506,6 +509,7 @@ test("project timeline retains the reader's place, accepts a decision inline and
     await report.getByText(trace, { exact: true }).waitFor();
     assert.match(await report.innerText(), /実装担当/);
     await report.locator("summary").press("Enter");
+    await report.getByText(trace, { exact: true }).waitFor({ state: "hidden" });
     assert.ok(!(await stream.innerText()).includes(trace));
     assert.equal(
       await page
@@ -531,7 +535,7 @@ test("project timeline retains the reader's place, accepts a decision inline and
     const directive = stream.locator(".post-directive");
     await directive
       .locator("summary")
-      .getByText("依頼", { exact: true })
+      .getByText("最初の依頼", { exact: true })
       .waitFor({ state: "attached" });
     assert.equal(await stream.getByRole("alert").count(), 0);
     const before = await stream.evaluate((el) => el.scrollTop);
@@ -541,7 +545,8 @@ test("project timeline retains the reader's place, accepts a decision inline and
     const jump = page.getByRole("button", { name: "最新へ" });
     await jump.waitFor();
     await until(
-      async () => (await f.service.projects())[0]?.status === "decision",
+      async () =>
+        (await f.service.dashboard()).projects[0]?.status === "decision",
     );
     assert.ok(
       Math.abs((await stream.evaluate((el) => el.scrollTop)) - before) < 5,
@@ -571,8 +576,14 @@ test("project timeline retains the reader's place, accepts a decision inline and
       .locator("#state")
       .getByText("回答待ち", { exact: true })
       .waitFor();
-    for (const width of [390, 1320]) {
+    for (const width of [320, 390, 1320]) {
       await page.setViewportSize({ width, height: 900 });
+      assert.ok(
+        await page
+          .getByRole("tablist", { name: "プロジェクトの内容" })
+          .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+        "All project tabs fit the viewport",
+      );
       assert.ok(
         await overview.evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
       );
@@ -602,11 +613,12 @@ test("project timeline retains the reader's place, accepts a decision inline and
       .waitFor();
     await overview.getByText("経緯を見る", { exact: true }).click();
     const decision = overview.locator(".post-decision");
-    await decision.locator("summary").press("Enter");
-    assert.match(
-      await decision.innerText(),
-      /既に発行した重複分はどう扱いますか/,
-    );
+    const decisionToggle = decision.locator("summary");
+    await decisionToggle.waitFor();
+    await decisionToggle.press("Enter");
+    await decision
+      .getByText("既に発行した重複分はどう扱いますか？", { exact: true })
+      .waitFor();
     assert.match(await decision.innerText(), /新規分のみ対応する/);
     await page.getByRole("button", { name: "作業履歴を見る" }).click();
     await stream.locator(".post-delivery").waitFor();
@@ -711,6 +723,7 @@ test("mobile project questions keep their explanations, errors and unsent answer
         hasText: /更新をいつ配信しますか？|どの環境で検証しますか？/,
       });
       if (await collapsed.count()) await collapsed.press("Enter");
+      await freeAnswers.nth(1).waitFor();
       assert.equal(await freeAnswers.count(), 2);
     }
     const option = distribution.getByRole("radio", {
@@ -781,7 +794,18 @@ test("mobile project questions keep their explanations, errors and unsent answer
     });
     assert.equal(await page.locator("#message").isVisible(), false);
     await additional.click();
-    await page.locator("#message").fill("配信の手順も添えてください");
+    const message = page.locator("#message");
+    await message.fill("配信の手順も添えてください");
+    assert.ok(
+      await message.evaluate((input) => {
+        const form = input.closest("form")!;
+        return (
+          form.scrollWidth <= form.clientWidth &&
+          input.clientWidth >= form.clientWidth * 0.9
+        );
+      }),
+      "The mobile composer keeps its full width with a project action and model picker",
+    );
     assert.equal(await currentReply.inputValue(), response);
     await page.goBack();
     await expandQuestions();

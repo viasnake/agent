@@ -121,8 +121,7 @@ export class ProjectTeam {
     const p = await this.read(owner);
     const files = new Map(outputs.map((file) => [file.path, file]));
     for (const member of p.members)
-      if (member.file)
-        files.set(member.file, member.patch ?? { path: member.file });
+      if (member.patch) files.set(member.patch.path, member.patch);
     const results = [...files.values()];
     const deliverable =
       input.deliverable && this.options.redact(input.deliverable);
@@ -159,7 +158,7 @@ export class ProjectTeam {
         records: primary,
         checks: p.members
           .filter((m) => m.check)
-          .map((m) => ({ role: m.role, ...m.check, file: m.file })),
+          .map((m) => ({ role: m.role, ...m.check, file: m.patch?.path })),
       },
       proposal: {
         summary: input.summary,
@@ -379,21 +378,20 @@ export class ProjectTeam {
       signal,
     );
     if (!path) throw new Error("Missing exported file");
+    const patch = { path, sha256, base: item.base };
     await this.update(
       owner,
       input.revision,
       (p) => {
         const member = p.members.find((m) => m.id === input.member)!;
-        member.file = path;
-        member.patch = { path, sha256, base: item.base };
+        member.patch = patch;
       },
       {
         kind: "artifact",
         actor: "lead",
         text: "変更案を採用しました。",
-        file: path,
         memberId: input.member,
-        files: [{ path, sha256, base: item.base }],
+        files: [patch],
         detail: item.tree,
       },
     );

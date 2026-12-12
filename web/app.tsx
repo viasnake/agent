@@ -6,7 +6,7 @@ import {
   ProjectDashboard,
   dashboardMode,
   dashboardTitles,
-  projectStatusLabels,
+  ProjectStatus,
 } from "./projects.js";
 import { ParallelWork } from "./parallel-work.js";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./tabs.js";
@@ -29,7 +29,8 @@ import {
 } from "./drafts.js";
 import { ConversationSearch } from "./search.js";
 import type { MemoryDraft, MemorySource } from "./memory.js";
-import type { MouseEvent, ReactNode } from "react";
+import type { ReactNode } from "react";
+import { followLink } from "./project-link.js";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { Settings, confirmSettingsExit } from "./settings.js";
 import {
@@ -46,7 +47,6 @@ import {
   ComposerPrimitive,
   ThreadPrimitive,
   useExternalStoreRuntime,
-  useAui,
   useAuiState,
 } from "@assistant-ui/react";
 import type { AppendMessage } from "@assistant-ui/react";
@@ -108,19 +108,16 @@ function SendButton({
   sending: boolean;
   waitingForModel: boolean;
 }) {
-  const aui = useAui();
   const canSend = useAuiState((state) => state.composer.canSend);
-  // Pi already accepts steering in its durable inbox; do not introduce a browser queue.
   return (
     <button
       id="send"
-      type="button"
-      className="btn-solid theme-primary btn-sm ms-auto icon-button send-button"
+      type="submit"
+      className="btn-solid theme-primary btn-icon rounded-circle ms-auto flex-shrink-0 send-button"
       aria-label={sending ? "送信中…" : label}
       title={label + "（Ctrl / ⌘ + Enter）"}
       aria-busy={sending}
       disabled={!canSend || sending || waitingForModel}
-      onClick={() => aui.composer().send()}
     >
       <Icon name={sending ? "retry" : "send"} />
     </button>
@@ -183,10 +180,11 @@ function Chat({
     if (draftId) saveDraftAction(draftId, value);
     setChosen(value);
   }
+  const running = view?.conversation.status === "running";
   const runtime = useExternalStoreRuntime({
     messages,
     convertMessage: (message) => message,
-    isRunning: view?.conversation.status === "running",
+    isRunning: running,
     isSendDisabled:
       sending || waitingForModel || view?.conversation.status === "stopping",
     onNew: async (message) => {
@@ -431,7 +429,7 @@ function Chat({
           <div className="composer-dock">
             {!timelineVisible && (
               <ThreadPrimitive.ScrollToBottom
-                className="scroll-bottom btn-outline theme-secondary btn-sm"
+                className="scroll-bottom btn-outline theme-secondary btn-icon rounded-circle shadow-sm"
                 aria-label="最新のメッセージへ"
               >
                 <Icon name="down" />
@@ -440,7 +438,7 @@ function Chat({
             {pendingDirective !== undefined && (
               <button
                 type="button"
-                className="btn-text theme-secondary btn-sm directive-toggle"
+                className="btn-text theme-secondary btn-sm py-4"
                 aria-controls="message-form"
                 aria-expanded={composerOpen}
                 onClick={() => {
@@ -458,62 +456,6 @@ function Chat({
                 {composerOpen ? "入力欄を閉じる" : "依頼を変更する"}
               </button>
             )}
-            {directive && !!project?.revision && composerOpen && (
-              <div className="project-intent d-flex align-items-center gap-2 flex-wrap mb-2">
-                <select
-                  className="form-control form-control-sm w-auto"
-                  aria-label="送信内容の種類"
-                  disabled={sending}
-                  value={directive.intent}
-                  onChange={(event) =>
-                    rememberAction(
-                      actionFor(
-                        event.currentTarget.value as ProjectInput["intent"],
-                      ),
-                    )
-                  }
-                >
-                  {Object.entries(projectActions).map(([value, label]) => (
-                    <option
-                      key={value}
-                      value={value}
-                      disabled={
-                        value === "supplement" &&
-                        (pendingDirective !== undefined ||
-                          project?.status === "delivered")
-                      }
-                    >
-                      {label}
-                    </option>
-                  ))}
-                </select>
-                {directive.revision !== project?.revision ||
-                directive.questionId !== pendingDirective ||
-                (directive.intent === "supplement" &&
-                  project?.status === "delivered") ? (
-                  <button
-                    type="button"
-                    className="btn-text theme-primary btn-sm"
-                    onClick={() => rememberAction(actionFor(defaultIntent))}
-                  >
-                    現在の依頼に合わせる
-                  </button>
-                ) : pendingDirective ? (
-                  <small className="fg-2">
-                    送信すると回答待ちの質問を閉じます。
-                  </small>
-                ) : directive.intent === "change" ? (
-                  <small className="fg-2">
-                    変更後の条件で作業結果を再確認します。
-                  </small>
-                ) : directive.intent === "new" &&
-                  project?.status !== "delivered" ? (
-                  <small className="fg-2">
-                    現在の作業を終えて、別の依頼を始めます。
-                  </small>
-                ) : null}
-              </div>
-            )}
             <ComposerPrimitive.Root
               hidden={!composerOpen}
               onFocusCapture={() => {
@@ -527,12 +469,73 @@ function Chat({
                   });
               }}
               id="message-form"
-              className="composer"
-              onSubmit={(event) => {
-                event.preventDefault();
-                runtime.thread.composer.send();
-              }}
+              className="form-control flex-column rounded-9 p-0 shadow-sm"
+              // During a run, send additional instructions to Pi's inbox without a client queue.
+              onSubmit={
+                running
+                  ? (event) => {
+                      event.preventDefault();
+                      runtime.thread.composer.send();
+                    }
+                  : undefined
+              }
             >
+              {directive && !!project?.revision && composerOpen && (
+                <div className="d-flex align-items-center gap-3 flex-wrap px-4 pt-4 text-sm">
+                  <select
+                    className="form-control form-control-sm w-auto"
+                    aria-label="送信内容の種類"
+                    disabled={sending}
+                    value={directive.intent}
+                    onChange={(event) =>
+                      rememberAction(
+                        actionFor(
+                          event.currentTarget.value as ProjectInput["intent"],
+                        ),
+                      )
+                    }
+                  >
+                    {Object.entries(projectActions).map(([value, label]) => (
+                      <option
+                        key={value}
+                        value={value}
+                        disabled={
+                          value === "supplement" &&
+                          (pendingDirective !== undefined ||
+                            project?.status === "delivered")
+                        }
+                      >
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                  {directive.revision !== project?.revision ||
+                  directive.questionId !== pendingDirective ||
+                  (directive.intent === "supplement" &&
+                    project?.status === "delivered") ? (
+                    <button
+                      type="button"
+                      className="btn-text theme-primary btn-sm"
+                      onClick={() => rememberAction(actionFor(defaultIntent))}
+                    >
+                      現在の依頼に合わせる
+                    </button>
+                  ) : pendingDirective ? (
+                    <small className="fg-2">
+                      送信すると回答待ちの質問を閉じます。
+                    </small>
+                  ) : directive.intent === "change" ? (
+                    <small className="fg-2">
+                      変更後の条件で作業結果を再確認します。
+                    </small>
+                  ) : directive.intent === "new" &&
+                    project?.status !== "delivered" ? (
+                    <small className="fg-2">
+                      現在の作業を終えて、別の依頼を始めます。
+                    </small>
+                  ) : null}
+                </div>
+              )}
               <label htmlFor="message" className="visually-hidden">
                 メッセージ
               </label>
@@ -549,7 +552,7 @@ function Chat({
                           : "補足したい情報を入力…"
                     : "メッセージを入力…"
                 }
-                className="composer-input"
+                className="composer-input d-block w-100 px-5 pt-4 pb-3 border-0 bg-transparent fg-body"
                 rows={2}
                 maxRows={8}
                 maxLength={64000}
@@ -557,12 +560,14 @@ function Chat({
                 submitMode="ctrlEnter"
                 onKeyDown={(event) => {
                   if (
+                    running &&
                     (event.ctrlKey || event.metaKey) &&
                     event.key === "Enter" &&
+                    !event.shiftKey &&
                     !event.nativeEvent.isComposing
                   ) {
                     event.preventDefault();
-                    runtime.thread.composer.send();
+                    event.currentTarget.form?.requestSubmit();
                   }
                 }}
                 addAttachmentOnPaste={false}
@@ -602,7 +607,7 @@ function Chat({
                   ))}
                 </div>
               )}
-              <div className="composer-toolbar">
+              <div className="composer-toolbar d-flex align-items-center gap-2 p-3">
                 <input
                   id="attachments"
                   type="file"
@@ -619,7 +624,7 @@ function Chat({
                 />
                 <button
                   type="button"
-                  className="btn-text theme-secondary btn-sm"
+                  className="btn-text theme-secondary btn-icon flex-shrink-0"
                   disabled={sending}
                   aria-label="添付"
                   title="添付"
@@ -650,7 +655,10 @@ function Chat({
                 />
               </div>
             </ComposerPrimitive.Root>
-            <div className="composer-shortcut" hidden={!composerOpen}>
+            <div
+              className="composer-shortcut text-end mt-3 text-xs fg-2"
+              hidden={!composerOpen}
+            >
               Ctrl / ⌘ + Enter
             </div>
           </div>
@@ -702,19 +710,6 @@ const portfolioLinks = [
   { mode: "home", label: "概要", icon: "overview", search: "?projects" },
   { mode: "list", label: "一覧", icon: "list", search: "?projects=list" },
 ] as const;
-function followLink(event: MouseEvent<HTMLAnchorElement>, visit: () => void) {
-  if (
-    event.button ||
-    event.metaKey ||
-    event.ctrlKey ||
-    event.altKey ||
-    event.shiftKey
-  )
-    return;
-  event.preventDefault();
-  visit();
-}
-
 function App() {
   const notify = useNotify();
   const [modelOptions, setModelOptions] = useState<ModelOptions>({
@@ -1263,7 +1258,10 @@ function App() {
   const [choiceFocus, setChoiceFocus] = useState<string | null>(null);
   useEffect(() => {
     if (sending || !choiceFocus) return;
-    if (selectedRef.current === choiceFocus) {
+    if (
+      selectedRef.current === choiceFocus &&
+      document.activeElement === document.body
+    ) {
       const target = window.matchMedia("(pointer: coarse)").matches
         ? "title"
         : "message";
@@ -1813,49 +1811,66 @@ function App() {
         role={sidebar ? "dialog" : undefined}
         aria-modal={sidebar || undefined}
         aria-label="ナビゲーション"
-        className={`sidebar ${sidebar ? "sidebar-open" : ""}`}
+        className={`sidebar d-flex flex-column min-w-0 min-h-0 p-4 bg-1 border-end border-muted ${sidebar ? "sidebar-open" : ""}`}
       >
-        <nav className="workspace-nav" aria-label="ワークスペース">
-          <button
-            className="btn-text theme-secondary"
-            aria-label="プロジェクト"
-            title="プロジェクト"
-            aria-pressed={projectFamily}
-            disabled={navigationBusy}
-            onClick={() => switchFamily(true)}
-          >
-            <Icon name="folder" />
-            <span className="sidebar-label-text">プロジェクト</span>
-          </button>
-          <button
-            className="btn-text theme-secondary"
-            aria-label="チャット"
-            title="チャット"
-            aria-pressed={!projectFamily}
-            disabled={navigationBusy}
-            onClick={() => switchFamily(false)}
-          >
-            <Icon name="chat" />
-            <span className="sidebar-label-text">チャット</span>
-          </button>
+        <nav
+          className="workspace-nav d-grid gap-2 p-2 mb-5 border border-muted rounded-7 bg-2 flex-shrink-0"
+          aria-label="ワークスペース"
+        >
+          {(
+            [
+              { label: "プロジェクト", icon: "folder", projects: true },
+              { label: "チャット", icon: "chat", projects: false },
+            ] as const
+          ).map(({ label, icon, projects }) => (
+            <button
+              key={label}
+              className={
+                "btn-text theme-secondary text-sm px-1 min-w-0 " +
+                (projectFamily === projects
+                  ? "bg-body shadow-xs fw-semibold fg-body"
+                  : "")
+              }
+              aria-label={label}
+              title={label}
+              aria-pressed={projectFamily === projects}
+              disabled={navigationBusy}
+              onClick={() => switchFamily(projects)}
+            >
+              <Icon name={icon} />
+              <span className="sidebar-label-text">{label}</span>
+            </button>
+          ))}
         </nav>
-        <div className="workspace-section">
+        <div className="d-flex flex-column flex-fill min-h-0">
           {projectFamily ? (
-            <nav className="sidebar-project-nav" aria-label="プロジェクト内">
+            <nav
+              className="sidebar-project-nav d-grid gap-2"
+              aria-label="プロジェクト内"
+            >
               {portfolioLinks.map(({ mode, label, icon, search }) => {
                 const href = search + portfolioSuffix;
+                const origin = dashboard ? currentMode : returnMode;
+                const active =
+                  !settingsOpen &&
+                  (origin === "activity" ? "list" : origin) === mode;
                 return (
                   <a
                     key={mode}
                     href={href}
+                    className={
+                      "justify-content-start text-sm border-0 px-4 gap-3 " +
+                      (active
+                        ? "btn-subtle theme-primary fg-emphasis-primary fw-semibold"
+                        : "btn-text theme-secondary")
+                    }
                     aria-label={label}
                     title={label}
                     aria-current={
-                      dashboard &&
-                      !settingsOpen &&
-                      (currentMode === "activity" ? "list" : currentMode) ===
-                        mode
-                        ? "page"
+                      active
+                        ? dashboard && currentMode === mode
+                          ? "page"
+                          : "location"
                         : undefined
                     }
                     onClick={(event) =>
@@ -1874,7 +1889,7 @@ function App() {
             <>
               <button
                 id="new-conversation"
-                className="btn-text theme-secondary new-conversation"
+                className="new-conversation btn-text theme-secondary text-sm justify-content-start flex-shrink-0 border-0 px-4 gap-3"
                 aria-label="新しいチャット"
                 title="新しいチャット"
                 disabled={navigationBusy}
@@ -1904,10 +1919,10 @@ function App() {
             </>
           )}
         </div>
-        <div className="sidebar-footer">
+        <div className="sidebar-footer d-grid align-items-center gap-2 border-top border-muted pt-4 mt-4 flex-shrink-0">
           <UsageStatistics />
           <a
-            className="sidebar-terminal btn-text theme-secondary btn-sm"
+            className="sidebar-terminal btn-text theme-secondary btn-sm justify-content-start border-0 px-4 gap-3"
             href="/terminal"
             target="_blank"
             rel="noopener"
@@ -1918,7 +1933,7 @@ function App() {
             <span className="sidebar-label-text">ターミナル</span>
           </a>
           <button
-            className="sidebar-settings btn-text theme-secondary btn-sm"
+            className="sidebar-settings btn-text theme-secondary btn-sm justify-content-start border-0 px-4 gap-3"
             aria-label="設定"
             title="設定"
             aria-pressed={settingsOpen}
@@ -1952,7 +1967,7 @@ function App() {
           {connection !== "接続中" && (
             <span
               id="connection"
-              className="small fg-2"
+              className="small fg-2 d-flex align-items-center gap-3"
               role="status"
               aria-label={`接続状態: ${connection}`}
               title={connection}
@@ -2003,7 +2018,7 @@ function App() {
             aria-hidden={settingsOpen || dashboard}
             inert={settingsOpen || dashboard}
           >
-            <header className="conversation-header">
+            <header className="conversation-header d-flex align-items-center flex-shrink-0 border-bottom border-muted">
               <button
                 className="mobile-only btn-text theme-secondary btn-sm"
                 aria-label="ナビゲーションを開く"
@@ -2013,10 +2028,10 @@ function App() {
               >
                 <Icon name="menu" />
               </button>
-              <div className="workspace-heading">
+              <div className="workspace-heading min-w-0">
                 {projectFamily && !dashboard && (
                   <a
-                    className="workspace-breadcrumb"
+                    className="workspace-breadcrumb d-inline-flex align-items-center gap-2 text-xs fg-2 text-nowrap text-decoration-none"
                     href={dashboardOrigin}
                     onClick={(event) =>
                       followLink(event, () => {
@@ -2030,7 +2045,11 @@ function App() {
                     {dashboardLabel}
                   </a>
                 )}
-                <h1 id="title" tabIndex={-1}>
+                <h1
+                  id="title"
+                  className="text-md fw-semibold text-truncate min-w-0 m-0"
+                  tabIndex={-1}
+                >
                   {detailTitle}
                 </h1>
               </div>
@@ -2044,19 +2063,27 @@ function App() {
                   <Icon name="fork" />
                 </button>
               )}
-              {view && (
-                <span
-                  id="state"
-                  className={`badge badge-subtle ${currentStatus === "running" ? "theme-primary" : "theme-secondary"}`}
-                >
-                  {view.project
-                    ? view.project.stopping
-                      ? "停止中"
-                      : projectStatusLabels[view.project.status]
-                    : (statuses[currentStatus!] ?? currentStatus)}
-                </span>
+              {view?.project ? (
+                <ProjectStatus id="state" project={view.project} />
+              ) : (
+                view && (
+                  <span
+                    id="state"
+                    className={
+                      "badge badge-subtle " +
+                      (currentStatus === "running"
+                        ? "theme-primary"
+                        : "theme-secondary")
+                    }
+                  >
+                    {statuses[currentStatus!] ?? currentStatus}
+                  </span>
+                )
               )}
-              <div id="actions" className="ms-auto">
+              <div
+                id="actions"
+                className="ms-auto d-flex align-items-center gap-3"
+              >
                 {!dashboard && !settingsOpen && view?.project && (
                   <SessionActions
                     key={view.conversation.id}

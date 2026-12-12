@@ -502,6 +502,9 @@ printf 'CSV verified'`,
     ]);
     assert.equal(steeringResponse.status(), 202);
     await until(async () => (await f.service.view(id)).pendingInputs === 1);
+    await page.locator("#message").fill("更新前のファイルも残してください");
+    await page.locator("#message").press("Control+Enter");
+    await until(async () => (await f.service.view(id)).pendingInputs === 2);
     await page.getByRole("button", { name: "停止", exact: true }).click();
     await page.getByRole("button", { name: "再開", exact: true }).waitFor();
     assert.equal(

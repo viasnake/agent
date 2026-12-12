@@ -83,11 +83,14 @@ export function SessionList({
     session.pinned ? "ピン留め" : group(session.updatedAt);
   return (
     <>
-      <div className="session-list-controls">
-        <label className="session-search">
-          <Icon name="search" />
+      <div className="session-list-controls d-flex align-items-center gap-2 mt-5">
+        <label className="input-group input-group-sm min-w-0">
+          <span className="input-group-text">
+            <Icon name="search" />
+          </span>
           <input
             type="search"
+            className="form-control"
             aria-label="チャットを検索"
             placeholder="チャットを検索"
             maxLength={200}
@@ -106,7 +109,11 @@ export function SessionList({
           <Icon name="archive" />
         </button>
       </div>
-      <nav id="conversations" aria-label="チャット一覧">
+      <nav
+        id="conversations"
+        className="flex-fill min-h-0 overflow-y-auto overflow-x-hidden"
+        aria-label="チャット一覧"
+      >
         {!!query.trim() && <h2 className="sidebar-label">チャット名</h2>}
         {visible.map((session, index) => (
           <div key={session.id}>
@@ -116,11 +123,11 @@ export function SessionList({
                 <h2 className="sidebar-label">{groupLabel(session)}</h2>
               )}
             <div
-              className={`session-row ${session.id === selected ? "selected" : ""}`}
+              className={`session-row d-flex align-items-center rounded-5 my-2 ${session.id === selected ? "selected bg-3 fg-body" : "fg-1"}`}
               data-session-id={session.id}
             >
               <button
-                className="conversation-item"
+                className="conversation-item btn-text theme-secondary text-sm bg-transparent border-0 gap-3 ps-4 pe-3 min-w-0 flex-fill justify-content-start"
                 aria-label={session.title}
                 aria-current={session.id === selected ? "true" : undefined}
                 title={session.title}
@@ -128,7 +135,7 @@ export function SessionList({
                 onClick={() => onSelect(session.id)}
               >
                 <Icon name={session.pinned ? "pin" : "chat"} />
-                <span>{session.title}</span>
+                <span className="text-truncate">{session.title}</span>
                 {session.status !== "idle" && (
                   <span
                     className={`status-dot ${session.status}`}

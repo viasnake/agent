@@ -106,7 +106,6 @@ export type Member = {
   activity: string;
   report?: string;
   check?: { tree: string; passed: boolean; output: string; command?: string };
-  file?: string;
   patch?: ResultFile;
   checkPost?: number;
 };
@@ -199,10 +198,7 @@ export function dashboardRow(c: Conversation, p: Readonly<Project>) {
     requestPost: p.requestPost,
     resultPost: p.delivered ? p.resultPost : undefined,
     completedAt: p.delivered ? p.completedAt : undefined,
-    files: p.delivered
-      ? (p.files ??
-        p.members.flatMap((m) => (m.file ? [m.patch ?? { path: m.file }] : [])))
-      : undefined,
+    files: p.delivered ? p.files : undefined,
     archived: !!c.archived,
     pinned: !!c.pinned,
     status,

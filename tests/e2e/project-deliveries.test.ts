@@ -5,7 +5,6 @@ import { createServer as portProbe } from "node:net";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { chromium, type Browser } from "playwright";
-import type { TimelinePage } from "../../src/project-timeline.js";
 import { createServer } from "../../src/server.js";
 import { answer, call, fixture, until } from "../support.js";
 
@@ -44,7 +43,8 @@ test("a project keeps the original Markdown and its evidence available after a f
     "請求番号と発行日を添えて問い合わせるよう案内文を書いて",
   );
   await until(
-    async () => (await f.service.projects())[0]?.status === "delivered",
+    async () =>
+      (await f.service.dashboard()).projects[0]?.status === "delivered",
   );
   f.faux.setResponses([
     call("request_user_input", {
@@ -56,9 +56,10 @@ test("a project keeps the original Markdown and its evidence available after a f
     project: { intent: "new", revision: 1 },
   });
   await until(
-    async () => (await f.service.projects())[0]?.status === "decision",
+    async () =>
+      (await f.service.dashboard()).projects[0]?.status === "decision",
   );
-  const project = (await f.service.projects())[0]!;
+  const project = (await f.service.dashboard()).projects[0]!;
   assert.equal(project.revision, 2);
   assert.equal(project.deliveryPost, undefined);
 
@@ -88,9 +89,6 @@ test("a project keeps the original Markdown and its evidence available after a f
     assert.match(await disclosure.innerText(), /最初の依頼/);
     const detailUrl = "**/timeline?before=*&limit=1";
     let reads = 0;
-    const legacyDetail =
-      "旧形式の検証記録\n確認手順 · 照合 #42\n原文の改行を保持";
-    let useLegacyRecord = false;
     await page.route(detailUrl, async (route) => {
       reads++;
       if (reads === 1)
@@ -99,14 +97,7 @@ test("a project keeps the original Markdown and its evidence available after a f
           contentType: "application/json",
           body: JSON.stringify({ error: "読み込みに失敗しました" }),
         });
-      else if (useLegacyRecord) {
-        const response = await route.fetch();
-        const result: TimelinePage = await response.json();
-        const post = result.posts[0]!;
-        delete post.review;
-        post.detail = legacyDetail;
-        await route.fulfill({ response, json: result });
-      } else await route.continue();
+      else await route.continue();
     });
     await disclosure.focus();
     await page.keyboard.press("Enter");
@@ -158,14 +149,15 @@ test("a project keeps the original Markdown and its evidence available after a f
     await rm(local);
     await save.click();
     await history.getByText("ファイルが見つかりません。").waitFor();
-    useLegacyRecord = true;
     await page.reload();
     await page.getByRole("tab", { name: "ファイル", exact: true }).click();
-    await disclosure.click();
+    await disclosure.press("Enter");
     await history.getByRole("heading", { name: "問い合わせ窓口" }).waitFor();
-    assert.ok(!(await history.innerText()).includes("照合 #42"));
-    await proof.locator("summary").press("Enter");
-    assert.equal(await proof.locator("p").textContent(), legacyDetail);
+    assert.equal(await observation.isVisible(), false);
+    await proof.getByText("完了報告の詳細", { exact: true }).press("Enter");
+    await citedSource.waitFor();
+    await proof.getByText("完了報告の詳細", { exact: true }).press("Space");
+    await citedSource.waitFor({ state: "hidden" });
   } finally {
     await browser?.close();
     await app.close();

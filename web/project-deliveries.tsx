@@ -45,7 +45,7 @@ export function ProjectDeliveries({
     return () => abort.abort();
   }, [session, latestDelivery, before, attempt]);
   return (
-    <section className="project-delivery-history" aria-label="作成した文書">
+    <section className="mb-9" aria-label="作成した文書">
       <div className="files-section-heading">
         <h2 className="h5 m-0">作成した文書</h2>
       </div>
@@ -75,9 +75,9 @@ export function ProjectDeliveries({
           session={session}
           postId={post.id}
           summary={
-            <span className="delivery-summary text-break">
+            <span className="flex-fill min-w-0 text-break">
               <span className="d-block">{post.text}</span>
-              <small className="d-block">
+              <small className="d-block fg-2 fw-normal">
                 {post.revision > 1 ? "完了報告" : "最初の依頼"} ·{" "}
                 <time dateTime={new Date(post.at).toISOString()}>
                   {deliveredAt.format(post.at)}

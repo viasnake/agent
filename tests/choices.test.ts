@@ -86,7 +86,8 @@ test("decision context and option effects survive in project history after an an
   );
   await f.service.send(id, randomUUID(), "移行の案内を準備してください");
   await until(
-    async () => (await f.service.projects())[0]?.status === "decision",
+    async () =>
+      (await f.service.dashboard()).projects[0]?.status === "decision",
   );
   const pending = (await f.service.view(id)).question!;
   assert.deepEqual(pending.options, ["今日送る", "金曜日に送る"]);
@@ -95,7 +96,10 @@ test("decision context and option effects survive in project history after an an
     "利用者は事前に移行手順を確認できます。",
     null,
   ]);
-  assert.deepEqual((await f.service.projects())[0]?.question, pending);
+  assert.deepEqual(
+    (await f.service.dashboard()).projects[0]?.question,
+    pending,
+  );
   f.faux.setResponses([call("request_user_input", question)]);
   await f.service.send(id, randomUUID(), "", false, [], {
     choice: { entryId: pending.entryId, option: 0 },

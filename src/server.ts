@@ -567,17 +567,10 @@ export async function createServer(
     );
   });
   app.get("/api/project-dashboard", async (request) => {
-    const { view, since } = z
-      .object({
-        view: z.literal("summary").optional(),
-        since: z.string().max(80).optional(),
-      })
+    const { since } = z
+      .object({ since: z.string().max(80).optional() })
       .parse(request.query);
-    return safe(
-      view
-        ? await service.dashboard(since)
-        : { projects: await service.projects() },
-    );
+    return safe(await service.dashboard(since));
   });
   app.get("/api/conversations", async () =>
     safe({ conversations: (await service.list()).reverse() }),

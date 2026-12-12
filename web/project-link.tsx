@@ -1,4 +1,20 @@
-import type { ComponentProps } from "react";
+import type { ComponentProps, MouseEvent } from "react";
+
+export function followLink(
+  event: MouseEvent<HTMLAnchorElement>,
+  visit: () => void,
+) {
+  if (
+    event.button ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    event.shiftKey
+  )
+    return;
+  event.preventDefault();
+  visit();
+}
 
 export function ProjectLink({
   id,
@@ -12,12 +28,7 @@ export function ProjectLink({
     <a
       {...link}
       href={"?project=" + encodeURIComponent(id)}
-      onClick={(event) => {
-        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)
-          return;
-        event.preventDefault();
-        onOpen(id);
-      }}
+      onClick={(event) => followLink(event, () => onOpen(id))}
     />
   );
 }

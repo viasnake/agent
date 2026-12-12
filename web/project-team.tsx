@@ -1,6 +1,6 @@
 import type { ProjectRow } from "../src/projects.js";
-import { Icon } from "./icons.js";
-import { ProjectFiles, ReportNotes } from "./project-response.js";
+
+import { Disclosure, ProjectFiles, ReportNotes } from "./project-response.js";
 
 const memberLabels = {
   queued: "待機中",
@@ -46,68 +46,69 @@ export function ProjectTeamStatus({
   );
   if (!p.members.length && !hasReport) return null;
   return (
-    <details className="project-team-detail">
-      <summary>
-        <span>
-          {p.members.length
-            ? `作業の内訳（${p.members.length}件）`
-            : reportLabel}
-        </span>
-        <Icon name="chevron" />
-      </summary>
-      {p.members.length > 0 && (
-        <ul>
-          {p.members.map((m) => (
-            <li key={m.id}>
-              <details className="team-task">
-                <summary>
-                  <strong>{m.task}</strong>{" "}
-                  <small>{memberLabels[m.status]}</small>
-                </summary>
-                <div className="team-task-content">
-                  <small className="work-contributor">担当：{m.role}</small>
-                  {m.activity && m.activity !== memberLabels[m.status] && (
-                    <p>{m.activity}</p>
-                  )}
-                  {m.report && (
-                    <div>
-                      <strong>報告の原文</strong>
-                      <p>{m.report}</p>
-                    </div>
-                  )}
-                  {m.check && (
-                    <details className="team-test">
-                      <summary>
-                        テスト{m.check.passed ? "成功" : "失敗"}
-                        （実行コマンドと出力）
-                      </summary>
-                      <pre>
-                        {m.check.command && "$ " + m.check.command + "\n"}
-                        {m.check.output || "出力なし"}
-                      </pre>
-                    </details>
-                  )}
-                  {m.file && (
-                    <ProjectFiles
-                      session={p.id}
-                      files={[m.patch ?? { path: m.file }]}
-                    />
-                  )}
-                </div>
-              </details>
-            </li>
+    <div className="accordion accordion-sm mt-4 project-team-detail">
+      <Disclosure
+        label={
+          p.members.length
+            ? "作業の内訳（" + p.members.length + "件）"
+            : reportLabel
+        }
+      >
+        {p.members.length > 0 && (
+          <ul className="list-unstyled accordion accordion-flush mb-0">
+            {p.members.map((m) => (
+              <li key={m.id}>
+                <Disclosure
+                  className="team-task"
+                  label={
+                    <>
+                      <strong>{m.task}</strong>{" "}
+                      <span className="badge">{memberLabels[m.status]}</span>
+                    </>
+                  }
+                >
+                  <div className="team-task-content">
+                    <small className="d-block fg-2 mb-3">担当：{m.role}</small>
+                    {m.activity && m.activity !== memberLabels[m.status] && (
+                      <p>{m.activity}</p>
+                    )}
+                    {m.report && (
+                      <div>
+                        <strong>報告の原文</strong>
+                        <p>{m.report}</p>
+                      </div>
+                    )}
+                    {m.check && (
+                      <Disclosure
+                        label={
+                          <>
+                            テスト{m.check.passed ? "成功" : "失敗"}
+                            （実行コマンドと出力）
+                          </>
+                        }
+                      >
+                        <pre>
+                          {m.check.command && "$ " + m.check.command + "\n"}
+                          {m.check.output || "出力なし"}
+                        </pre>
+                      </Disclosure>
+                    )}
+                    {m.patch && (
+                      <ProjectFiles session={p.id} files={[m.patch]} />
+                    )}
+                  </div>
+                </Disclosure>
+              </li>
+            ))}
+          </ul>
+        )}
+        {report &&
+          (p.members.length ? (
+            <Disclosure label={reportLabel}>{report}</Disclosure>
+          ) : (
+            report
           ))}
-        </ul>
-      )}
-      {report &&
-        (p.members.length ? (
-          <details className="team-report-detail">
-            <summary>{reportLabel}</summary>
-            {report}
-          </details>
-        ) : (
-          report
-        ))}
-    </details>
+      </Disclosure>
+    </div>
   );
 }

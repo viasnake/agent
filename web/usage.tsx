@@ -376,7 +376,7 @@ export function UsageStatistics() {
     <>
       <button
         type="button"
-        className="sidebar-statistics btn-text theme-secondary btn-sm"
+        className="sidebar-statistics btn-text theme-secondary btn-sm justify-content-start border-0 px-4 gap-3"
         aria-label="使用量の統計"
         title="使用量の統計"
         aria-haspopup="dialog"

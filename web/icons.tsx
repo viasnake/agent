@@ -38,16 +38,25 @@ const paths = {
   down: "M12 4v16m-6-6 6 6 6-6",
   terminal: "m4 6 6 6-6 6m9 0h7",
 };
-export function Icon({ name }: { name: keyof typeof paths }) {
+export function Icon({
+  name,
+  size = 16,
+  className,
+}: {
+  name: keyof typeof paths;
+  size?: number;
+  className?: string;
+}) {
   return (
     <svg
       aria-hidden="true"
-      width="20"
-      height="20"
+      className={className}
+      width={size}
+      height={size}
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.6"
+      strokeWidth={name === "more" ? 3.2 : 1.6}
       strokeLinecap="round"
       strokeLinejoin="round"
     >

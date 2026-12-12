@@ -360,7 +360,7 @@ export function GitReview({ id, running }: { id: string; running: boolean }) {
               <bdi className="text-break">{repositoryLabel(repo)}</bdi>
             ) : (
               <select
-                className="form-select form-select-sm"
+                className="form-control form-control-sm"
                 aria-label="リポジトリ"
                 value={repo}
                 onChange={(event) => {
