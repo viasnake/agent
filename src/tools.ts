@@ -62,20 +62,18 @@ export function agentTools(service: AgentService) {
       }),
     ],
     tools: [
-      ...createCodingTools().tools!.map(
-        (tool): ToolRegistration => ({
-          ...tool,
-          replay: "unsafe" as const,
-          execute: async (args, api, context) => {
-            return service.callTool(
-              api.conversationId,
-              tool.name,
-              args,
-              context.abortSignal,
-            );
-          },
-        }),
-      ),
+      ...createCodingTools().tools!.map((tool): ToolRegistration => ({
+        ...tool,
+        replay: "unsafe" as const,
+        execute: async (args, api, context) => {
+          return service.callTool(
+            api.conversationId,
+            tool.name,
+            args,
+            context.abortSignal,
+          );
+        },
+      })),
       {
         name: "bash_start",
         description:

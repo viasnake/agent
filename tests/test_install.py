@@ -42,7 +42,7 @@ class HotUpdateChecks(unittest.TestCase):
         (app / "install/agent.service").write_text("unchanged unit")
         (app / "package.json").write_text(json.dumps({"agentHotDeployEpoch": 1}))
         sdk = "node_modules/@earendil-works/pi-durable"
-        (app / "package-lock.json").write_text(json.dumps({"packages": {sdk: {"version": "1.6.0"}}}))
+        (app / "package-lock.json").write_text(json.dumps({"packages": {sdk: {"version": "1.10.0"}}}))
 
     def test_application_is_exchanged_only_after_confirmed_clean_stop(self):
         for responses in [b"timeout\n", b"drained\nstopping\n"]:
@@ -579,9 +579,9 @@ download_runtime https://example.test/runtime "$2" "$3"
                 patch.object(
                     installer,
                     "run",
-                    side_effect=lambda *args: "3.14.10"
+                    side_effect=lambda *args: "3.14.11"
                     if args[0] == str(python / "bin/python3")
-                    else "v26.13.0",
+                    else "v26.15.0",
                 )
             )
             process_probe = stack.enter_context(

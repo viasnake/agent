@@ -154,13 +154,11 @@ bash install/install.sh --hot-update
 ```sh
 git pull --ff-only
 sudo systemctl stop agent.service
-# 1.5.x から更新する場合は、SQLite のバックアップ機能でデータ領域の control/conversations-v1.sqlite を保存
+# ここでデータ領域の control/conversations-v1.sqlite を SQLite のバックアップ機能で保存
 bash install/install.sh --update
 ```
 
-受付記録をリクエストごとに保存する版（更新互換性番号 3）への初回更新も、この停止手順を使います。旧版に戻す場合に備え、停止後に `control/conversations-v1.sqlite` を SQLite のバックアップ機能で保存してください。旧版は新形式の受付記録を読み取れないため、戻すときは更新前のバックアップを復元します。
-
-Pi Durable 1.6.0 から 1.5.x に戻す場合は、更新前の会話データベースを復元してください。
+更新互換性番号 4 では、Node.js 26.15.0、Python 3.14.11、Pi Durable 1.10.0 を使用します。旧版からの初回更新はサービスを停止して行ってください。初回起動時に Pi Durable が会話データベースの形式を更新します。旧版に戻す場合は、更新前に保存したバックアップを復元してください。
 
 ## テスト
 

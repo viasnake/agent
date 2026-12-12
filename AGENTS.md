@@ -4,15 +4,15 @@
 
 This is a single-user, web-accessible Pi Durable application on prepared Ubuntu
 Server 26.04 with systemd. The application has a thin TypeScript HTTP service,
-Pi Durable 1.6.0, SQLite and separate control/work users. Machine provisioning,
+Pi Durable 1.10.0, SQLite and separate control/work users. Machine provisioning,
 virtualization, disks, OS initialization and host networking belong outside this
 repository. Agent does not depend on or invoke a VM manager, including Devbox.
 Users open either a chat or a project. Both use a session containing a Pi
 conversation and its working directory. An answered session accepts more input. Independent sessions execute concurrently. Bind model credentials, tools, limits
 and cancellation to each admitted session.
 
-install/install.sh downloads checksum-pinned Node.js 26.13.0 and standalone
-Python 3.14.10 for Agent. Keep them root-owned under /opt/agent-node and
+install/install.sh downloads checksum-pinned Node.js 26.15.0 and standalone
+Python 3.14.11 for Agent. Keep them root-owned under /opt/agent-node and
 /opt/agent-python, including preflight checks and work-side PATH. Never depend
 on or replace host Node.js/Python. Ubuntu systemd, nftables, sudo and other
 OS utilities remain host dependencies. Build as the invoking regular user;
@@ -367,7 +367,7 @@ between billing sources or to ambient credentials. Persist the installation UUID
 access/refresh rotation and expiry under control ownership; serialize refresh and
 reject writes from a replaced credential version. Login is session-bound, single-use
 and bounded to ten minutes. Use the public Pi OAuth interface, not SDK patches.
-Pi 1.6.0 registers a new dynamic client on each login and does not expose a validated
+Pi 1.10.0 registers a new dynamic client on each login and does not expose a validated
 ID-token identity. Do not display account identity or claim returning-account
 verification; model authorization uses its scoped access token. Keep this SDK
 limitation distinct from successful local OAuth transport tests.
@@ -415,7 +415,7 @@ No service-specific reconciliation system is needed.
 
 ## Verification
 
-Use Node.js 26.13.0 and npm. Install separately from build:
+Use Node.js 26.15.0 and npm. Install separately from build:
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund

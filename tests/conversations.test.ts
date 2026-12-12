@@ -495,9 +495,8 @@ test("session deletion purges history and files and survives restart without cre
       readFile(join(f.root, "work/conversations", id, "outputs/keep.txt")),
       { code: "ENOENT" },
     );
-    const { BACKGROUND_CONTEXT: context } = await import(
-      "@earendil-works/chord/context"
-    );
+    const { BACKGROUND_CONTEXT: context } =
+      await import("@earendil-works/chord/context");
     const pi = await f.service.harness.conversation(piId, context);
     assert.equal(pi, undefined);
   } finally {

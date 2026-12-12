@@ -4,8 +4,9 @@ import { randomUUID } from "node:crypto";
 import { fixture, answer, call, until } from "./support.js";
 import { createServer } from "../src/server.js";
 import { loadConfig } from "../src/config.js";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { brotliCompressSync, gzipSync } from "node:zlib";
 import { join } from "node:path";
 
 test("local endpoint configuration rejects public origins and work preview ports", async () => {
@@ -53,6 +54,73 @@ test("local endpoint configuration rejects public origins and work preview ports
     await rm(directory, { recursive: true });
   }
 });
+test("only public assets negotiate compression and revalidate by representation", async () => {
+  const { service } = await fixture();
+  const root = await mkdtemp(join(tmpdir(), "agent-web-"));
+  const app = await createServer(service, root + "/");
+  const js = Buffer.from("console.log('ready')");
+  const br = brotliCompressSync(js);
+  const gzip = gzipSync(js);
+  const get = (url: string, encoding: string, etag?: string) =>
+    app.inject({
+      url,
+      headers: {
+        host: "127.0.0.1:8080",
+        "accept-encoding": encoding,
+        ...(etag ? { "if-none-match": etag } : {}),
+      },
+    });
+  try {
+    await writeFile(join(root, "app.js"), js);
+    await writeFile(join(root, "app.js.br"), br);
+    await writeFile(join(root, "app.js.gz"), gzip);
+    await writeFile(join(root, "index.html"), "<main></main>");
+    const first = await get("/app.js", "br");
+    assert.equal(first.statusCode, 200);
+    assert.equal(first.headers["content-encoding"], "br");
+    assert.match(first.headers["content-type"]!, /javascript/);
+    assert.equal(first.headers["cache-control"], "private, no-cache");
+    assert.match(first.headers.vary!, /accept-encoding/i);
+    assert.deepEqual(first.rawPayload, br);
+    const tag = first.headers.etag;
+    assert.ok(tag);
+    const cached = await get("/app.js", "br", tag);
+    assert.equal(cached.statusCode, 304);
+    assert.equal(cached.rawPayload.length, 0);
+    const fallback = await get("/app.js", "br;q=0, gzip", tag);
+    assert.equal(fallback.headers["content-encoding"], "gzip");
+    assert.deepEqual(fallback.rawPayload, gzip);
+    const plain = await get("/app.js", "gzip;q=0, br;q=0", tag);
+    assert.equal(plain.headers["content-encoding"], undefined);
+    assert.deepEqual(plain.rawPayload, js);
+    await mkdir(join(root, "chunks"));
+    await writeFile(join(root, "chunks/ABCD1234.js"), js);
+    const chunk = await get("/chunks/ABCD1234.js", "br");
+    assert.equal(
+      chunk.headers["cache-control"],
+      "private, max-age=31536000, immutable",
+    );
+    assert.deepEqual(chunk.rawPayload, js);
+    for (const url of [
+      "/app.js.br",
+      "/chunks/ABCD1234.js.gz",
+      "/chunks/..%2Fapp.js",
+    ]) {
+      assert.equal((await get(url, "br")).statusCode, 404);
+    }
+    for (const url of ["/", "/api/session"]) {
+      const res = await get(url, "br");
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.headers["cache-control"], "no-store");
+      assert.equal(res.headers["content-encoding"], undefined);
+    }
+  } finally {
+    await app.close();
+    await service.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("local automatic session, Host/Origin/CSRF, idempotent requests, attachments, output downloads and bounded pagination", async () => {
   const f = await fixture([
       call("write", { path: "outputs/file.txt", content: "result" }),

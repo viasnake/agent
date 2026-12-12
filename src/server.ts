@@ -8,6 +8,7 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import websocket from "@fastify/websocket";
+import fastifyStatic from "@fastify/static";
 import { readFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -984,17 +985,43 @@ export async function createServer(
     });
     await send();
   });
-  for (const [path, name, type] of [
-    ["/", "index.html", "text/html; charset=utf-8"],
-    ["/app.js", "app.js", "text/javascript; charset=utf-8"],
-    ["/style.css", "style.css", "text/css; charset=utf-8"],
-    ["/bootstrap.css", "bootstrap.css", "text/css; charset=utf-8"],
-    ["/terminal", "terminal.html", "text/html; charset=utf-8"],
-    ["/terminal.js", "terminal.js", "text/javascript; charset=utf-8"],
-    ["/terminal.css", "terminal.css", "text/css; charset=utf-8"],
+  // Use explicit routes so the build directory is never exposed.
+  await app.register(fastifyStatic, {
+    serve: false,
+    preCompressed: true,
+    cacheControl: false,
+  });
+  for (const name of [
+    "app.js",
+    "style.css",
+    "bootstrap.css",
+    "terminal.js",
+    "terminal.css",
   ]) {
-    app.get(path!, async (_request, reply) =>
-      reply.type(type!).send(await readFile(webRoot + name!)),
+    app.get("/" + name, async (_request, reply) =>
+      reply
+        .header("Cache-Control", "private, no-cache")
+        .sendFile(name, webRoot),
+    );
+  }
+  app.get<{ Params: { name: string } }>(
+    "/chunks/:name",
+    async (request, reply) => {
+      const { name } = request.params;
+      if (!/^[A-Z0-9]+\.js$/.test(name)) return reply.callNotFound();
+      return reply
+        .header("Cache-Control", "private, max-age=31536000, immutable")
+        .sendFile("chunks/" + name, webRoot);
+    },
+  );
+  for (const [path, name] of [
+    ["/", "index.html"],
+    ["/terminal", "terminal.html"],
+  ] as const) {
+    app.get(path, async (_request, reply) =>
+      reply
+        .type("text/html; charset=utf-8")
+        .send(await readFile(webRoot + name)),
     );
   }
   return app;

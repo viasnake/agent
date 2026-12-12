@@ -117,10 +117,13 @@ test("older managed conversations reopen as regular sessions and deletion purges
     });
     await f.service.harness.commit(async (tx) => {
       const state = await tx.doc(ConversationsDoc);
-      Object.assign(state.conversations.find((c) => c.id === former.id)!, {
-        role: "coordinator",
-        budgetId: "related",
-      });
+      Object.assign(
+        state.conversations.find((c) => c.id === former.id)!,
+        {
+          role: "coordinator",
+          budgetId: "related",
+        },
+      );
       Object.assign(
         state.conversations.find((c) => c.id === survivor.id)!,
         retiredFields,

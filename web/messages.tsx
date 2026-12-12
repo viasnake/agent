@@ -7,7 +7,6 @@ import {
   useRef,
   useState,
 } from "react";
-import hljs from "highlight.js/lib/common";
 import { createPortal } from "react-dom";
 import {
   ActionBarPrimitive,
@@ -329,10 +328,23 @@ function HighlightedCode({
   children: string;
   className?: string;
 }) {
+  const language =
+    children.length <= 16000
+      ? className?.match(/language-([\w+-]+)/)?.[1]
+      : undefined;
+  const [hljs, setHljs] =
+    useState<typeof import("highlight.js/lib/common").default>();
+  useEffect(() => {
+    if (!language || hljs) return;
+    import("highlight.js/lib/common").then(
+      (module) => setHljs(module.default),
+      () => {
+        /* Keep plain code readable if the chunk is unavailable. */
+      },
+    );
+  }, [language, hljs]);
   const tokens = useMemo(() => {
-    const language = className?.match(/language-([\w+-]+)/)?.[1];
-    if (!language || !hljs.getLanguage(language) || children.length > 16000)
-      return children;
+    if (!language || !hljs?.getLanguage(language)) return children;
     // Only the highlighter's spans become elements. Source HTML stays escaped text;
     // markdown and code never gain an HTML execution path.
     const parsed = new DOMParser().parseFromString(
@@ -353,7 +365,7 @@ function HighlightedCode({
       return node.textContent;
     }
     return [...parsed.body.childNodes].map(convert);
-  }, [children, className]);
+  }, [children, language, hljs]);
   return <code className={className}>{tokens}</code>;
 }
 

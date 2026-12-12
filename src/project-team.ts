@@ -461,7 +461,10 @@ export class ProjectTeam {
           owner,
           plan.revision,
           (p) => {
-            Object.assign(p.members.find((m) => m.id === member.id)!, patch);
+            Object.assign(
+              p.members.find((m) => m.id === member.id)!,
+              patch,
+            );
           },
           post
             ? {

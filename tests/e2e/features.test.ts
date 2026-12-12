@@ -73,7 +73,7 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
       await previousActions.evaluate((node) => getComputedStyle(node).opacity),
       "1",
     );
-    assert.ok(await page.locator(".markdown .hljs-keyword").count());
+    await page.locator(".markdown .hljs-keyword").first().waitFor();
     assert.equal(
       await page.evaluate(() => Object.hasOwn(window, "unsafe")),
       false,

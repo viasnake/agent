@@ -77,7 +77,7 @@ test("Phase 0: real SQLite, app Document, atomic submit, requestId, tool, watch,
     fauxAssistantMessage("done"),
   ]);
   const id = await harness.commit(async (tx) => {
-    const id = await conversation.submit(tx, {
+    const id = await conversation.admit(tx, {
       type: "input",
       content: "work",
       requestId: "one",

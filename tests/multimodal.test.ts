@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { crc32 } from "node:zlib";
 import sharp from "sharp";
-import { GoogleAuth } from "google-auth-library";
+import { createRequire } from "node:module";
 import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
 import {
   fauxProvider,
@@ -275,7 +275,7 @@ for (const provider of ["google-vertex", "amazon-bedrock"] as const) {
     const configId = randomUUID();
     const modelId =
       provider === "google-vertex"
-        ? "gemini-2.5-flash"
+        ? "gemini-3.5-flash"
         : "anthropic.claude-sonnet-4-5-20250929-v1:0";
     const model = modelInput.parse({
       id: configId,
@@ -315,6 +315,11 @@ for (const provider of ["google-vertex", "amazon-bedrock"] as const) {
         GOOGLE_API_KEY: undefined,
         GEMINI_API_KEY: undefined,
       });
+      // Mock the auth client resolved by the Vertex SDK, even when npm installs
+      // a different major version for another provider.
+      const { GoogleAuth } = createRequire(
+        import.meta.resolve("@google/genai"),
+      )("google-auth-library");
       t.mock.method(
         GoogleAuth.prototype,
         "getRequestHeaders",
@@ -326,9 +331,11 @@ for (const provider of ["google-vertex", "amazon-bedrock"] as const) {
         async (input: RequestInfo | URL, init?: RequestInit) => {
           const request =
             input instanceof Request ? input : new Request(input, init);
-          assert.match(
-            request.url,
-            /^https:\/\/aiplatform\.googleapis\.com\/v1\/projects\/fixture-project\/locations\/global\/publishers\/google\/models\/gemini-2\.5-flash:streamGenerateContent/,
+          const url = new URL(request.url);
+          assert.equal(url.origin, "https://aiplatform.googleapis.com");
+          assert.equal(
+            url.pathname,
+            `/v1/projects/fixture-project/locations/global/publishers/google/models/${modelId}:streamGenerateContent`,
           );
           assert.equal(
             request.headers.get("authorization"),
@@ -452,7 +459,7 @@ for (const provider of ["google-vertex", "amazon-bedrock"] as const) {
     assert.equal(toolResults.length, 1);
     assert.equal(toolResults[0]!.isError, false);
     assert.equal(toolResults[0]!.images.length, 1);
-    for (const [index, payload] of payloads.entries()) {
+    for (const payload of payloads) {
       const images =
         provider === "google-vertex"
           ? payload.contents
@@ -463,14 +470,15 @@ for (const provider of ["google-vertex", "amazon-bedrock"] as const) {
               .flatMap((message: any) => message.content)
               .filter((part: any) => part.image)
               .map((part: any) => part.image.source.bytes);
-      assert.deepEqual(
-        images,
-        Array(provider === "google-vertex" && index === 1 ? 2 : 1).fill(
-          bytes.toString("base64"),
-        ),
-      );
+      assert.deepEqual(images, [bytes.toString("base64")]);
     }
-    if (provider === "amazon-bedrock") {
+    if (provider === "google-vertex") {
+      const result = payloads[1]!.contents
+        .flatMap((message: any) => message.parts)
+        .find((part: any) => part.functionResponse).functionResponse;
+      assert.equal(result.name, "read");
+      assert.equal(result.parts[0].inlineData.data, bytes.toString("base64"));
+    } else {
       const result = payloads[1]!.messages
         .flatMap((message: any) => message.content)
         .find((part: any) => part.toolResult).toolResult;

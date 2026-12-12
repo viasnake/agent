@@ -123,9 +123,8 @@ assert.notEqual(
   ).status,
   0,
 );
-const { WorkerClient } = await import(
-  "/opt/agent/dist/src/execution/client.js"
-);
+const { WorkerClient } =
+  await import("/opt/agent/dist/src/execution/client.js");
 const runner = new WorkerClient(),
   id = randomUUID(),
   parallelId = randomUUID(),

@@ -88,7 +88,7 @@ test("Auto is configured from saved models and remains selected after an answer 
       .selectOption("gpt-4.1-mini");
     await rule(2)
       .getByLabel("使用モデル", { exact: true })
-      .selectOption("gpt-4.1-nano");
+      .selectOption("gpt-5-nano");
     await rule(3)
       .getByLabel("使用モデル", { exact: true })
       .selectOption("gpt-4.1");

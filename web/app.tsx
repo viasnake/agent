@@ -229,9 +229,9 @@ function Chat({
       ? directiveEditor.open
       : Boolean(
           attachments.length ||
-            runtime.thread.composer.getState().text ||
-            readDraft(draftId) ||
-            document.activeElement?.id === "message",
+          runtime.thread.composer.getState().text ||
+          readDraft(draftId) ||
+          document.activeElement?.id === "message",
         ));
 
   const onDraftChange = useEffectEvent((text: string) => {

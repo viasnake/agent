@@ -2250,7 +2250,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
               await tx.doc(ProjectDoc, record.piId),
               options.project,
             );
-          await pi.submit(
+          await pi.admit(
             tx,
             options.continuing
               ? { type: "continue", requestId }
@@ -2464,7 +2464,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
                 conversation.requests < active.limits.modelRequests &&
                 Date.now() < active.deadlineAt;
               if (progressed && withinBudget) {
-                await pi.submit(tx, {
+                await pi.admit(tx, {
                   type: "input",
                   content:
                     "Agent 自動進行：依頼の完了報告がありません。直近の担当報告・検証・差し戻しを読み、残った作業を進めてください。成果物の中身を確認し、根拠とともに project_report で納品してください。依頼の範囲で解決できない判断のみ request_user_input で質問してください。",

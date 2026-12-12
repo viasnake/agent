@@ -1094,8 +1094,7 @@ export function Settings({
                                       onChange={(e) =>
                                         update({
                                           transport: e.target.value as
-                                            | "stdio"
-                                            | "http",
+                                            "stdio" | "http",
                                           auth: "none",
                                         })
                                       }

@@ -1,8 +1,8 @@
 #!/bin/bash
 # Verified, relocatable runtimes; never replace the operating system interpreters.
-NODE_VERSION=26.13.0
-PYTHON_VERSION=3.14.10
-PYTHON_BUILD=20261110
+NODE_VERSION=26.15.0
+PYTHON_VERSION=3.14.11
+PYTHON_BUILD=20261211
 
 download_runtime() {
   local url=$1 checksum=$2 destination=$3
@@ -20,14 +20,14 @@ prepare_runtimes() {
     x86_64)
       node_arch=x64
       python_arch=x86_64
-      node_hash=d28a96af6c38596f6d9d97c0ee531c13d238d757742387d1928de822d959e997
-      python_hash=c2ff2e97422f5d3896a16e0317fd212ba977bbf2688d93a6f7a03d817506bd30
+      node_hash=8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6
+      python_hash=aaa35bdf0d0e1319bebdeb87b480c990ad47aecf3d76ac20bcfcb4f482907aaa
       ;;
     aarch64)
       node_arch=arm64
       python_arch=aarch64
-      node_hash=406fe3fbde1c054adff8b297c16fdb5af6659db327c1ac8acd46b56ef1af9a92
-      python_hash=38fd50f07170adc29d481913d1c30b17ecb538fbe290315fe1f83d84fdd5b694
+      node_hash=9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af
+      python_hash=e3f52f9be7062b915c5c45d3d7f91dd757f3e28c9ad4e76d19f8fc75b0c8797e
       ;;
     *) echo 'Supported CPUs: x86-64 and ARM64' >&2; return 1 ;;
   esac

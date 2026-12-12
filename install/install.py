@@ -365,9 +365,9 @@ def install(args):
     )
     if (
         not (node / "bin/node").is_file()
-        or run(str(node / "bin/node"), "--version") != "v26.13.0"
+        or run(str(node / "bin/node"), "--version") != "v26.15.0"
     ):
-        raise RuntimeError("Provide the extracted Node.js 26.13.0 directory")
+        raise RuntimeError("Provide the extracted Node.js 26.15.0 directory")
     if (
         not (python / "bin/python3").is_file()
         or run(
@@ -377,9 +377,9 @@ def install(args):
             "-c",
             "import ssl, sqlite3, venv, ensurepip, sys; print(sys.version.split()[0])",
         )
-        != "3.14.10"
+        != "3.14.11"
     ):
-        raise RuntimeError("Provide the extracted standalone Python 3.14.10 directory")
+        raise RuntimeError("Provide the extracted standalone Python 3.14.11 directory")
     for name in [
         "dist/src/main.js",
         "dist/web/app.js",
@@ -568,8 +568,8 @@ if __name__ == "__main__":
         description="Install Agent into prepared Ubuntu; does not create storage or manage machines."
     )
     parser.add_argument("source", help="built application directory")
-    parser.add_argument("node", nargs="?", help="extracted Node.js 26.13.0 directory")
-    parser.add_argument("python", nargs="?", help="extracted standalone Python 3.14.10 directory")
+    parser.add_argument("node", nargs="?", help="extracted Node.js 26.15.0 directory")
+    parser.add_argument("python", nargs="?", help="extracted standalone Python 3.14.11 directory")
     parser.add_argument(
         "--data-dir",
         help="directory on mounted persistent storage (default: /srv/agent-data)",

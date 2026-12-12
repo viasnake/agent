@@ -14,7 +14,7 @@ test("Web settings save cloud connections and display private image inputs acros
     tokensPerSecond: Infinity,
     models: [
       { id: "faux-1", input: ["text", "image"] },
-      { id: "gemini-2.5-flash", input: ["text", "image"] },
+      { id: "gemini-3.5-flash", input: ["text", "image"] },
     ],
   });
   faux.setResponses([answer("画像を受け取りました。")]);
@@ -76,10 +76,10 @@ test("Web settings save cloud connections and display private image inputs acros
       .click();
     await page
       .getByRole("searchbox", { name: "モデルを検索" })
-      .fill("gemini-2.5-flash");
+      .fill("gemini-3.5-flash");
     await page
       .getByRole("dialog")
-      .getByRole("button", { name: "gemini-2.5-flash", exact: true })
+      .getByRole("button", { name: "gemini-3.5-flash", exact: true })
       .click();
     await page.getByRole("button", { name: "適用", exact: true }).click();
     const bytes = await sharp({
