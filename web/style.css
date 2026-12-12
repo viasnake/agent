@@ -584,7 +584,7 @@ button {
   }
   .session-tabs {
     --bs-nav-link-gap: var(--bs-spacer-2);
-    gap: clamp(8px, 4vw, 20px);
+    gap: min(3vw, var(--bs-spacer-5));
     padding: 0 16px;
   }
   .mobile-only {

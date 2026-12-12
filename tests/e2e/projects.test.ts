@@ -576,7 +576,7 @@ test("project timeline retains the reader's place, accepts a decision inline and
       .locator("#state")
       .getByText("回答待ち", { exact: true })
       .waitFor();
-    for (const width of [320, 390, 1320]) {
+    for (const width of [320, 380, 390, 1320]) {
       await page.setViewportSize({ width, height: 900 });
       assert.ok(
         await page

@@ -752,7 +752,7 @@ export function ProjectDashboard({
                     key={value}
                     className={
                       filter === value
-                        ? "btn-subtle theme-primary btn-sm"
+                        ? "btn-subtle theme-primary fg-emphasis-primary btn-sm"
                         : "btn-text theme-secondary btn-sm"
                     }
                     aria-pressed={filter === value}
