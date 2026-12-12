@@ -353,7 +353,7 @@ test("session bash automatically receives a disposable SSH socket without puttin
   const f = await fixture([
     call("bash", {
       command:
-        'set -e; ssh-add -L; printf %s "$SSH_AUTH_SOCK" > outputs/socket; if env | grep -q "PRIVATE KEY"; then exit 1; fi',
+        'set -e; ssh-add -L; printf %s "$SSH_AUTH_SOCK" > outputs/socket; if env | grep -q "PRIVATE [K]EY"; then exit 1; fi',
     }),
     answer("done"),
   ]);

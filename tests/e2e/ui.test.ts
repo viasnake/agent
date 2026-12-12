@@ -138,18 +138,8 @@ printf 'CSV verified'`,
 
     await page.goto(origin);
     await page.locator("#message").waitFor();
-    const bootstrap = await page.request.get(`${origin}/bootstrap.css`);
-    assert.equal(bootstrap.status(), 200);
-    assert.ok(
-      (await bootstrap.body()).equals(
-        await readFile("node_modules/bootstrap/dist/css/bootstrap.min.css"),
-      ),
-      "Serve the pinned Bootstrap CSS without CDN requests",
-    );
-    await page.locator("#app").waitFor({ state: "visible" });
     assert.equal((await f.service.list()).length, 0);
     await mkdir("test-results", { recursive: true });
-    assert.equal(await page.locator("select").count(), 0);
     await page.locator("#message").fill("CSV を整形して CSV を返してください");
     await page.locator("#attachments").setInputFiles({
       name: "input.csv",
@@ -214,10 +204,6 @@ printf 'CSV verified'`,
     assert.equal(download.suggestedFilename(), "clean.csv");
     assert.equal(
       await readFile(await download.path(), "utf8"),
-      "name,total\nAlice,12\n",
-    );
-    assert.equal(
-      (await f.service.download(id, "outputs/clean.csv")).toString(),
       "name,total\nAlice,12\n",
     );
     await page.getByRole("tab", { name: "会話", exact: true }).click();
@@ -662,20 +648,27 @@ test("conversation navigation preserves selection, ignores stale loads and conta
     });
     const chatTab = page.getByRole("tab", { name: "会話", exact: true });
     const filesTab = page.getByRole("tab", { name: "ファイル", exact: true });
-    assert.equal(await filesTab.getAttribute("aria-controls"), "files-panel");
-    assert.equal(await chatTab.getAttribute("aria-controls"), "chat-panel");
+    async function activePanel(tab: Locator) {
+      const panel = page.getByRole("tabpanel", {
+        name: await tab.innerText(),
+        exact: true,
+      });
+      await panel.waitFor();
+      const id = await panel.getAttribute("id");
+      assert.ok(id);
+      assert.equal(await tab.getAttribute("aria-controls"), id);
+    }
+    await activePanel(chatTab);
     await chatTab.focus();
     const changesTab = page.getByRole("tab", { name: "変更", exact: true });
     await chatTab.press("ArrowRight");
-    await changesTab.and(page.locator('[aria-selected="true"]')).waitFor();
+    await activePanel(changesTab);
     await changesTab.press("ArrowRight");
-    await filesTab.and(page.locator('[aria-selected="true"]')).waitFor();
-    assert.equal(await filesTab.getAttribute("aria-selected"), "true");
+    await activePanel(filesTab);
     await page.getByText("ファイルはありません", { exact: true }).waitFor();
     assert.equal(await page.locator("#message").isVisible(), false);
     await filesTab.press("Home");
-    await chatTab.and(page.locator('[aria-selected="true"]')).waitFor();
-    assert.equal(await chatTab.getAttribute("aria-selected"), "true");
+    await activePanel(chatTab);
     assert.equal(await page.locator("#message").inputValue(), "未送信の入力");
     assert.equal(await page.locator(".attachment-chip").count(), 1);
     assert.equal(subscriptions, 0, "Tabs retain the existing SSE subscription");

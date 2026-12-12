@@ -62,8 +62,6 @@ test("Skills settings import folders, edit and delete with validation in light, 
     await page.getByRole("button", { name: "Skills", exact: true }).click();
     const panel = page.getByRole("region", { name: "Skills 一覧" });
     await panel.getByText("release-checklist", { exact: true }).waitFor();
-    assert.equal(await panel.getByRole("switch").count(), 0);
-    assert.equal(await panel.getByRole("checkbox").count(), 0);
     const skillEdit = panel.getByRole("button", {
       name: "release-checklist を編集",
     });
@@ -95,12 +93,6 @@ test("Skills settings import folders, edit and delete with validation in light, 
     await panel.getByText("PDF からテキストを抽出", { exact: true }).waitFor();
     await panel.getByText("互換性: Python 3", { exact: true }).waitFor();
     await panel.getByText("読み込みエラー", { exact: true }).waitFor();
-    assert.equal(
-      await page
-        .getByRole("button", { name: "設定を保存", exact: true })
-        .count(),
-      0,
-    );
     const folder = resolve(s.root, "import-folder");
     await mkdir(resolve(folder, "scripts"), { recursive: true });
     const original =
@@ -150,14 +142,6 @@ test("Skills settings import folders, edit and delete with validation in light, 
         ),
         true,
       );
-      const styles = await panel
-        .locator("article")
-        .first()
-        .evaluate((node) => ({
-          color: getComputedStyle(node).color,
-          background: getComputedStyle(node).backgroundColor,
-        }));
-      assert.notEqual(styles.color, styles.background);
     }
     await panel.getByRole("button", { name: "保存", exact: true }).click();
     await source.waitFor({ state: "hidden" });

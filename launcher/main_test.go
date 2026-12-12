@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -39,26 +40,47 @@ func must(t *testing.T, err error) {
 	}
 }
 
-func TestProfiles(t *testing.T) {
+func TestVMForwardsOnlyTheSelectedLoopbackPortAndKeepsDiskPathsIntact(t *testing.T) {
 	m := fixture(t)
 	m.c.Port = 18081
 	profiles := []platform{m.p, {arch: "x86_64", machine: "q35", accel: "whpx", cpu: "qemu64"}, {arch: "x86_64", machine: "q35", accel: "hvf", cpu: "host"}}
 	for _, p := range profiles {
-		line := strings.Join(args("path,with spaces", p, m.c), " ")
-		for _, wanted := range []string{"-accel " + p.accel, "-machine " + p.machine, "-cpu " + p.cpu, "path,,with spaces", "serial=agentdata", "path=agent.sock,server=on,wait=off", "org.viasnake.agent", "-netdev user,id=net0,hostfwd=tcp:127.0.0.1:18081-:8080"} {
-			if !strings.Contains(line, wanted) {
-				t.Fatalf("%s missing: %s", wanted, line)
+		argv := args("path,with spaces", p, m.c)
+		var forwards []string
+		for _, arg := range argv {
+			if strings.Contains(arg, "hostfwd=") {
+				forwards = append(forwards, arg)
 			}
 		}
-		if strings.Contains(line, "pflash") != (p.arch == "aarch64") || strings.Contains(line, "tcg") || strings.Count(line, "hostfwd=") != 1 {
-			t.Fatal(line)
+		if len(forwards) != 1 || forwards[0] != "user,id=net0,hostfwd=tcp:127.0.0.1:18081-:8080" {
+			t.Fatalf("unexpected forwarding for %s: %v", p.arch, forwards)
+		}
+		disk := filepath.Join("path,,with spaces", "data.qcow2")
+		if !slices.Contains(argv, "if=none,id=data,format=qcow2,file="+disk) ||
+			!slices.Contains(argv, "virtio-blk-pci,drive=data,serial=agentdata") {
+			t.Fatalf("data disk missing or split across arguments: %q", argv)
+		}
+		firmware := slices.ContainsFunc(argv, func(arg string) bool {
+			return strings.HasPrefix(arg, "if=pflash,")
+		})
+		if firmware != (p.arch == "aarch64") {
+			t.Fatalf("wrong firmware for %s: %q", p.arch, argv)
+		}
+		accel := slices.Index(argv, "-accel")
+		if accel < 0 || accel+1 >= len(argv) || argv[accel+1] != p.accel {
+			t.Fatalf("invalid accelerator for %s: %q", p.arch, argv)
 		}
 	}
 }
 
 func TestRejectInvalid(t *testing.T) {
 	m := fixture(t)
-	for _, port := range []int{0, 3000, 3999, 65536} {
+	for _, port := range []int{1024, 2999, 4000, 65535} {
+		c := m.c
+		c.Port = port
+		must(t, c.validate(m.p.arch))
+	}
+	for _, port := range []int{1023, 3000, 3999, 65536} {
 		c := m.c
 		c.Port = port
 		if c.validate(m.p.arch) == nil {
@@ -73,17 +95,33 @@ func TestRejectInvalid(t *testing.T) {
 	if _, e := readVM(m.dir, "x86_64"); e == nil {
 		t.Fatal("wrong architecture accepted")
 	}
+}
+
+func TestInvalidCommandsFailBeforeHostSetup(t *testing.T) {
+	home := t.TempDir()
+	for _, key := range []string{"HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA"} {
+		t.Setenv(key, home)
+	}
+	_, unsupported := host()
 	for _, s := range []string{"destroy", "destroy --yes ignored", "unknown", "update --invalid", "restore"} {
-		if run(strings.Fields(s)) == nil {
-			t.Fatal(s)
+		err := run(strings.Fields(s))
+		if err == nil || unsupported != nil && err.Error() == unsupported.Error() {
+			t.Errorf("%q reached host setup: %v", s, err)
 		}
+	}
+	entries, err := os.ReadDir(home)
+	must(t, err)
+	if len(entries) != 0 {
+		t.Errorf("invalid commands created files: %v", entries)
 	}
 }
 
 func TestSeed(t *testing.T) {
 	h := t.TempDir()
 
-	must(t, seed(h, config{ID: "test-id", Port: 8081}))
+	c := fixture(t).c
+	c.Port = 18081
+	must(t, seed(h, c))
 	f, e := os.Open(filepath.Join(h, "seed.iso"))
 	must(t, e)
 	defer f.Close()
@@ -104,16 +142,26 @@ func TestSeed(t *testing.T) {
 		must(t, e)
 		contents[item.Name()] = string(b)
 	}
-	for _, s := range []string{"mask --now sshd.service", "ui=8081", "org.viasnake.agent", "agent-vm.service", "WantedBy=cloud-init.target", "ssh_pwauth: false", "/dev/disk/by-id/virtio-agentdata", "/srv/agent-data", "agent-empty-test-id", "blkid -p", "wipefs --no-act"} {
-		if !strings.Contains(contents["user-data"], s) {
-			t.Fatal(s, contents)
-		}
+	disk := emptyDisk(c.ID)
+	marker := strings.TrimRight(string(disk[1024:]), "\x00")
+	if marker != "agent-empty-"+c.ID || !strings.Contains(contents["user-data"], marker) {
+		t.Fatal("guest initialization does not recognize the new data disk")
 	}
-	if !strings.Contains(contents["meta-data"], "instance-id: test-id") {
-		t.Fatal(contents)
+	if !strings.Contains(contents["meta-data"], "instance-id: "+c.ID+"\n") ||
+		!strings.Contains(contents["user-data"], fmt.Sprintf("ui=%d\n", c.Port)) {
+		t.Fatal("seed and VM disagree on instance identity or forwarded port")
 	}
-	if seed(h, config{ID: "new-id", Port: 8081}) == nil {
+	path := filepath.Join(h, "seed.iso")
+	before, err := os.ReadFile(path)
+	must(t, err)
+	c.ID = strings.Repeat("b", 32)
+	if seed(h, c) == nil {
 		t.Fatal("existing seed replaced")
+	}
+	after, err := os.ReadFile(path)
+	must(t, err)
+	if !bytes.Equal(before, after) {
+		t.Fatal("failed seed creation damaged the previous ISO")
 	}
 }
 
@@ -208,6 +256,7 @@ func TestRestore(t *testing.T) {
 	m := fixture(t)
 
 	must(t, m.backup())
+	must(t, os.WriteFile(filepath.Join(m.dir, "data.qcow2"), []byte("later edits"), 0600))
 	paths, e := filepath.Glob(filepath.Join(m.home, "backup-*"))
 	must(t, e)
 	if len(paths) != 1 {
@@ -351,18 +400,5 @@ func TestBundle(t *testing.T) {
 	}
 	if len(want) > 0 {
 		t.Fatal(want)
-	}
-}
-
-func TestDiskMarker(t *testing.T) {
-	c := fixture(t).c
-	want := []byte("agent-empty-" + c.ID)
-	b := emptyDisk(c.ID)
-	if len(b)%512 != 0 || !bytes.Equal(b[1024:1024+len(want)], want) {
-		t.Fatal("wrong fresh disk marker")
-	}
-	// The ext4 superblock overwrites the marker. An old disk is never blank.
-	if bytes.HasPrefix(b[1024:], []byte("agent-empty-"+strings.Repeat("b", 32))) {
-		t.Fatal("marker matches another VM")
 	}
 }

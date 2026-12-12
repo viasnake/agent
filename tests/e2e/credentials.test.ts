@@ -1,4 +1,5 @@
 import { returnToSession } from "./navigation.js";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -7,9 +8,9 @@ import { withBrowser } from "./browser.js";
 import { mkdir } from "node:fs/promises";
 import { fixture, call, answer, until } from "../support.js";
 
-test("browser displays credentials and shares them with every session in light and dark themes", async () => {
+test("saved work credentials reach chat commands and SSH keys can be imported or generated", async () => {
   await using f = await fixture([
-    call("bash", { command: 'test -n "$GH_TOKEN" && echo configured' }),
+    call("bash", { command: 'printf %s "$GH_TOKEN" | sha256sum' }),
     answer("完了"),
   ]);
   await withBrowser(f.service, async ({ browser, origin }) => {
@@ -50,34 +51,43 @@ test("browser displays credentials and shares them with every session in light a
       .getByLabel("環境変数の値 1", { exact: true })
       .fill("browser-private-pat");
     await save();
-    assert.equal(
-      await page.getByLabel("環境変数の値 1", { exact: true }).inputValue(),
-      "browser-private-pat",
-    );
-    assert.equal(
-      await page
-        .getByLabel("環境変数の値 1", { exact: true })
-        .getAttribute("type"),
-      "text",
-    );
     await page.getByLabel("名前", { exact: true }).fill("Git PAT");
     await save();
-    const credential = f.service.settings.snapshot().workCredentials[0]!;
-    assert.equal(credential.kind, "env");
-    if (credential.kind === "env")
-      assert.equal(credential.env.GH_TOKEN, "browser-private-pat");
     await page.getByRole("button", { name: "モデル", exact: true }).click();
     await page
       .getByRole("button", { name: "クレデンシャル", exact: true })
       .click();
     assert.equal(
-      await page.getByLabel("環境変数の値 1", { exact: true }).isVisible(),
-      true,
-    );
-    assert.equal(
       await page.getByLabel("環境変数の値 1", { exact: true }).inputValue(),
       "browser-private-pat",
     );
+    await returnToSession(page);
+    await page
+      .getByRole("textbox", { name: "メッセージ", exact: true })
+      .fill("確認してください");
+    await page.getByRole("button", { name: "送る", exact: true }).click();
+    await page
+      .locator(".assistant-message[data-entry-id] .markdown")
+      .getByText("完了", { exact: true })
+      .waitFor();
+    await until(
+      async () =>
+        (await f.service.list()).length === 1 &&
+        (await f.service.list())[0]!.status === "idle",
+    );
+    const session = (await f.service.list())[0]!;
+    const result = (await f.service.view(session.id)).transcript
+      .flatMap((entry) => entry.messages)
+      .find((m) => m.toolName === "bash");
+    assert.ok(result && !result.isError);
+    assert.equal(
+      result.content.trim().split(/\s+/)[0],
+      createHash("sha256").update("browser-private-pat").digest("hex"),
+    );
+    await page.getByRole("button", { name: "設定", exact: true }).click();
+    await page
+      .getByRole("button", { name: "クレデンシャル", exact: true })
+      .click();
     const keyPath = join(f.root, "browser-key");
     execFileSync("/usr/bin/ssh-keygen", [
       "-q",
@@ -110,10 +120,10 @@ test("browser displays credentials and shares them with every session in light a
         .inputValue(),
       /BEGIN OPENSSH PRIVATE KEY/,
     );
-    assert.match(
-      await sshCard.getByLabel("公開鍵", { exact: true }).inputValue(),
-      /^ssh-ed25519 /,
-    );
+    const imported = await sshCard
+      .getByLabel("公開鍵", { exact: true })
+      .inputValue();
+    assert.match(imported, /^ssh-ed25519 /);
     await page
       .getByRole("button", { name: "SSH 鍵を登録", exact: true })
       .click();
@@ -130,12 +140,13 @@ test("browser displays credentials and shares them with every session in light a
       .getByRole("checkbox", { name: "新しい鍵を生成", exact: true })
       .check();
     await save();
-    const generated = f.service
-      .management()
-      .workCredentials.find((c) => c.name === "Generated SSH");
-    assert.equal(generated?.kind, "ssh");
-    if (generated?.kind === "ssh")
-      assert.match(generated.publicKey, /^ssh-ed25519 /);
+    const generated = await page
+      .locator("details")
+      .filter({ hasText: "Generated SSH" })
+      .getByLabel("公開鍵", { exact: true })
+      .inputValue();
+    assert.match(generated, /^ssh-ed25519 /);
+    assert.notEqual(generated.split(" ")[1], imported.split(" ")[1]);
     await mkdir("test-results", { recursive: true });
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme });
@@ -144,42 +155,13 @@ test("browser displays credentials and shares them with every session in light a
       });
     }
     await returnToSession(page);
-    assert.equal(
-      await page
-        .getByRole("button", { name: "セッションのクレデンシャル" })
-        .count(),
-      0,
-    );
-    await page
-      .getByRole("textbox", { name: "メッセージ", exact: true })
-      .fill("確認してください");
-    await page.getByRole("button", { name: "送る", exact: true }).click();
-    await page
-      .locator(".assistant-message[data-entry-id] .markdown")
-      .getByText("完了", { exact: true })
-      .waitFor();
-    await until(
-      async () =>
-        (await f.service.list()).length === 1 &&
-        (await f.service.list())[0]!.status === "idle",
-    );
-    assert.ok(!("credentialIds" in (await f.service.list())[0]!));
-    assert.match(
-      JSON.stringify(await f.service.view((await f.service.list())[0]!.id)),
-      /configured/,
-    );
     await page.reload();
     // Select the saved session after a full browser reload.
     await page
       .getByRole("button", { name: /確認してください/ })
       .first()
       .click();
-    assert.equal(
-      await page
-        .getByRole("button", { name: "セッションのクレデンシャル" })
-        .count(),
-      0,
-    );
+    await page.getByText("完了", { exact: true }).first().waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: "test-results/credentials-mobile.png" });
     assert.equal(

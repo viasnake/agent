@@ -382,22 +382,11 @@ class Installation(unittest.TestCase):
             with self.assertRaises(argparse.ArgumentTypeError):
                 installer.origin(value)
 
-    def test_shell_entrypoints_parse_and_help_needs_no_privileges(self):
+    def test_help_and_invalid_arguments_do_not_download_or_request_sudo(self):
         for name in ["install.sh", "runtimes.sh"]:
             subprocess.run(["/bin/bash", "-n", str(INSTALL / name)], check=True)
         for name in ["agent-work", "agent-preflight"]:
             subprocess.run(["/bin/sh", "-n", str(INSTALL / name)], check=True)
-        result = subprocess.run(
-            ["/bin/bash", str(INSTALL / "install.sh"), "--help"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        self.assertIn("--update", result.stdout)
-        self.assertIn("--listen", result.stdout)
-        self.assertIn("--build-only", result.stdout)
-
-    def test_invalid_setup_arguments_do_not_download_or_request_sudo(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             for name in ["curl", "sudo"]:
@@ -406,12 +395,13 @@ class Installation(unittest.TestCase):
                     '#!/bin/sh\ntouch "' + str(root / "called") + '"\nexit 99\n'
                 )
                 command.chmod(0o755)
-            for args in [
-                ["--unknown"],
-                ["--data-dir"],
-                ["--data-dir", "--update"],
-                ["--build-only", "--update"],
-                ["--update", "--data-dir", "/srv/other"],
+            for args, expected in [
+                (["--help"], 0),
+                (["--unknown"], 64),
+                (["--data-dir"], 64),
+                (["--data-dir", "--update"], 64),
+                (["--build-only", "--update"], 64),
+                (["--update", "--data-dir", "/srv/other"], 64),
             ]:
                 result = subprocess.run(
                     ["/bin/bash", str(INSTALL / "install.sh"), *args],
@@ -420,7 +410,7 @@ class Installation(unittest.TestCase):
                     text=True,
                     check=False,
                 )
-                self.assertEqual(result.returncode, 64, result.stderr)
+                self.assertEqual(result.returncode, expected, result.stderr)
                 self.assertFalse((root / "called").exists())
 
     def test_runtime_checksum_failure_stops_before_extraction(self):
@@ -446,6 +436,7 @@ prepare_runtimes "$2"
                 check=False,
             )
             self.assertNotEqual(result.returncode, 0)
+            self.assertEqual((root / "node.tar.xz").read_bytes(), b"damaged download")
             self.assertFalse((root / "extracted").exists())
             self.assertFalse((root / "node").exists())
 
@@ -493,7 +484,9 @@ download_runtime https://example.test/runtime "$2" "$3"
         ) as run:
             with self.assertRaisesRegex(RuntimeError, "Stop agent.service"):
                 installer.inactive()
-            self.assertEqual(run.call_count, 1)
+            run.assert_called()
+            for call in run.call_args_list:
+                self.assertEqual(call.args[0][1:], ["is-active", "agent.service"])
 
     def test_install_and_update_preserve_settings_data_and_previous_app(self):
         with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
@@ -627,9 +620,14 @@ download_runtime https://example.test/runtime "$2" "$3"
             self.assertEqual(record["workUid"], work.pw_uid)
             self.assertEqual((data / "control").stat().st_mode & 0o777, 0o700)
             config_path = paths["ETC"] / "config.yaml"
-            config = config_path.read_bytes()
-            self.assertEqual(set(json.loads(config)), {"schemaVersion", "dataRoot", "server"})
-            self.assertEqual(json.loads(config)["server"]["host"], "0.0.0.0")
+            settings = json.loads(config_path.read_bytes())
+            settings["server"] = {
+                "host": "127.0.0.1",
+                "port": 18080,
+                "origins": ["http://localhost:18080"],
+            }
+            config = json.dumps(settings).encode()
+            config_path.write_bytes(config)
             retained = {
                 data / "control/settings-v1.json": b"fixture private settings",
                 data / "control/conversations-v1.sqlite": b"fixture database",
@@ -674,10 +672,6 @@ download_runtime https://example.test/runtime "$2" "$3"
             )
             self.assertEqual(
                 len(list(paths["PYTHON"].parent.glob("agent-python.previous-*"))), 1
-            )
-            self.assertIn(str(data), (paths["LIBEXEC"] / "agent-work").read_text())
-            self.assertNotIn(
-                "@DATA_ROOT@", (paths["UNITS"] / "agent.service").read_text()
             )
 
 

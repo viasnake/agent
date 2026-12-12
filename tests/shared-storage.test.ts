@@ -120,8 +120,7 @@ test("shared files and clones survive forks, restart and session deletion", asyn
     await idle(service, b.id);
     const read = (await service.view(b.id)).transcript
       .flatMap((entry) => entry.messages)
-      .filter((m) => m.toolName === "read")
-      .at(-1);
+      .find((m) => m.toolName === "read");
     assert.equal(read?.content.trimEnd(), "reused reference");
   } finally {
     await service.close();

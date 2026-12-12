@@ -176,8 +176,9 @@ test("Web settings display registered credentials, require CSRF, preserve histor
       .flatMap((entry) => entry.messages)
       .filter((m) => m.role === "assistant");
     assert.ok(replies.some((m) => m.content === "first"));
-    assert.equal(replies.at(-1)?.model, "gpt-4.1");
-    assert.equal(replies.at(-1)?.toolCalls.length, 1);
+    const next = replies.filter((m) => m.model === "gpt-4.1");
+    assert.equal(next.length, 1);
+    assert.equal(next[0]!.toolCalls.length, 1);
     assert.ok(!JSON.stringify(view).includes("dummy-model-key"));
     const path = join(f.root, "control/settings-v1.json");
     assert.equal((await stat(path)).mode & 0o777, 0o600);

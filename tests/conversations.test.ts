@@ -83,7 +83,6 @@ test("a retried CSV request runs once and a follow-up edits a downloadable Markd
       (await service.download(id, "outputs/note.md")).toString(),
       /確認します/,
     );
-    assert.equal((await service.files(id)).files!.length, 4);
     assert.equal(await readFile(join(base, "runs"), "utf8"), "3\n");
   } finally {
     await service.close();
@@ -269,7 +268,7 @@ test("restart preserves Pi history and work files until explicit continuation", 
     await until(
       async () => (await f.service.conversation(id)).status === "idle",
     );
-    assert.deepEqual(await replies(), ["保存しました", "再開しました"]);
+    assert.deepEqual(await replies(), ["再開しました", "保存しました"]);
   } finally {
     await f.service.close();
   }

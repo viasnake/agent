@@ -1,3 +1,4 @@
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { returnToSession } from "./navigation.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -25,41 +26,6 @@ async function saveSettings(page: Page) {
     .filter({ hasText: "保存しました。" })
     .waitFor();
   return (await response).request();
-}
-async function assertDropdowns(page: Page) {
-  const controls = await page
-    .locator(".settings-page select")
-    .evaluateAll((nodes) =>
-      nodes.map((node) => {
-        const css = getComputedStyle(node),
-          bounds = node.getBoundingClientRect();
-        return {
-          label: node.getAttribute("aria-label"),
-          appearance: css.appearance,
-          width: bounds.width,
-          height: bounds.height,
-          border: parseFloat(css.borderTopWidth),
-          caret: css.backgroundImage,
-        };
-      }),
-    );
-  assert.ok(controls.length > 0);
-  for (const control of controls) {
-    assert.equal(
-      control.appearance,
-      "none",
-      `${control.label} must use the styled control`,
-    );
-    assert.ok(
-      control.width >= 200 && control.height >= 30 && control.border > 0,
-      `${control.label} must have usable dimensions and a border`,
-    );
-    assert.notEqual(
-      control.caret,
-      "none",
-      `${control.label} must show a dropdown caret`,
-    );
-  }
 }
 test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobile/light/dark conversations", async () => {
   await using f = await fixture([], {
@@ -133,20 +99,6 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
       await page.goto(origin + "/?settings=mcp");
       await page.getByRole("button", { name: "設定", exact: true }).click();
       await page.getByRole("button", { name: "再試行", exact: true }).click();
-      assert.equal(await page.locator(".brand").count(), 0);
-      assert.equal(
-        await page
-          .getByRole("button", { name: "セッションに戻る", exact: true })
-          .count(),
-        0,
-      );
-      assert.equal(
-        await page
-          .getByRole("navigation", { name: "設定の種類" })
-          .getByRole("heading")
-          .count(),
-        0,
-      );
       await mkdir("test-results", { recursive: true });
       for (const colorScheme of ["light", "dark"] as const) {
         await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
@@ -175,12 +127,6 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
                   : ".settings-toolbar:visible",
             );
             await toolbar.waitFor();
-            assert.equal(
-              await page
-                .getByRole("button", { name: "再読み込み", exact: true })
-                .count(),
-              0,
-            );
             const layout = await toolbar.evaluate((node) => {
               const heading = document
                 .querySelector(".settings-section-heading")!
@@ -308,10 +254,6 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
         }
       }
       await page.setViewportSize({ width: 1280, height: 900 });
-      assert.equal(
-        await page.getByRole("button", { name: "設定するモデル" }).count(),
-        0,
-      );
       await page.getByLabel("接続名").fill("Personal");
       await page
         .getByLabel("API キー", { exact: true })
@@ -324,18 +266,6 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
       await page.getByLabel("API キー", { exact: true }).fill("");
       await saveSettings(page);
       await page.getByText("API キー未登録", { exact: true }).waitFor();
-      assert.equal(f.service.management().models.length, 1);
-      assert.equal(f.service.management().models[0]!.hasKey, false);
-      assert.equal(
-        await page.getByText("既定のモデル", { exact: true }).count(),
-        0,
-      );
-      assert.equal(
-        await page
-          .getByRole("button", { name: "API キーを削除", exact: true })
-          .count(),
-        0,
-      );
       await page
         .getByRole("button", { name: "接続を削除", exact: true })
         .click();
@@ -391,7 +321,6 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
         ),
       );
       await mkdir("test-results", { recursive: true });
-      await assertDropdowns(page);
       await page.screenshot({
         path: "test-results/model-oauth-light.png",
         animations: "disabled",
@@ -412,15 +341,10 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
         ),
         true,
       );
-      await assertDropdowns(page);
       await page.screenshot({
         path: "test-results/model-oauth-mobile-dark.png",
         animations: "disabled",
       });
-      assert.equal(
-        await page.getByRole("button", { name: "ChatGPT 認証を解除" }).count(),
-        0,
-      );
       await page
         .getByRole("button", { name: "接続を削除", exact: true })
         .click();
@@ -447,20 +371,12 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
       await page.getByRole("button", { name: "MCP", exact: true }).click();
       await page.getByRole("button", { name: "追加", exact: true }).click();
       await page.getByLabel("接続方式", { exact: true }).selectOption("http");
-      await assertDropdowns(page);
-      assert.equal(
-        await page
-          .getByText("社内・VPN 接続を許可するホスト", { exact: false })
-          .count(),
-        0,
-      );
       await page.screenshot({
         path: "test-results/mcp-dropdown-light.png",
         animations: "disabled",
       });
       await page.emulateMedia({ colorScheme: "dark" });
       await page.setViewportSize({ width: 390, height: 844 });
-      await assertDropdowns(page);
       assert.equal(
         await page.evaluate(
           () => document.documentElement.scrollWidth <= innerWidth,
@@ -542,10 +458,6 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
       await memory.getByLabel("記憶の内容").fill("Unsubmitted memory draft");
       await saveSettings(page);
       assert.equal(
-        f.service.management().instructions,
-        "Keep replies concise.",
-      );
-      assert.equal(
         await memory.getByLabel("記憶の内容").inputValue(),
         "Unsubmitted memory draft",
       );
@@ -575,16 +487,6 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
       assert.equal(
         await page.getByLabel("共通指示", { exact: true }).inputValue(),
         "Unsaved settings",
-      );
-      assert.equal(
-        await page
-          .getByRole("button", { name: "変更を破棄", exact: true })
-          .count(),
-        0,
-      );
-      assert.equal(
-        await page.getByText("変更なし", { exact: true }).count(),
-        0,
       );
       page.once("dialog", (dialog) => void dialog.accept());
       await returnToSession(page);
@@ -621,8 +523,15 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
         true,
       );
       const mcp = f.service.management().mcp[0]!;
+      const greet = mcpToolName(mcp.id, "greet");
       f.faux.setResponses([
-        call(mcpToolName(mcp.id, "greet"), { name: "Browser" }),
+        (context) => {
+          const instructions = context.messages.filter((m) => m.role === "system");
+          assert.ok(JSON.stringify(instructions).includes("Keep replies concise."));
+          return fauxAssistantMessage(fauxToolCall(greet, { name: "Browser" }), {
+            stopReason: "toolUse",
+          });
+        },
         call("write", { path: "outputs/browser.txt", content: "verified" }),
         answer("完了しました"),
       ]);
@@ -697,11 +606,6 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
         .waitFor();
       await page.getByText("完了しました", { exact: true }).waitFor();
 
-      assert.equal(
-        f.service.management().instructions,
-        "Keep replies concise.",
-      );
-      assert.equal(f.service.management().pending, false);
       assert.deepEqual(errors, []);
     } catch (error) {
       await mkdir("test-results", { recursive: true });

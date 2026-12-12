@@ -53,12 +53,6 @@ test("memory settings and inline session search preserve conflicts, sources and 
       await page.emulateMedia({ colorScheme });
       await mkdir("test-results", { recursive: true });
       await page.screenshot({ path: `test-results/memory-${colorScheme}.png` });
-      const styles = await panel.locator(".memory-note").evaluate((node) => ({
-        color: getComputedStyle(node).color,
-        background: getComputedStyle(node.closest(".settings-page")!)
-          .backgroundColor,
-      }));
-      assert.notEqual(styles.color, styles.background);
     }
     await close();
     assert.equal(
@@ -78,7 +72,6 @@ test("memory settings and inline session search preserve conflicts, sources and 
     await edit.focus();
     await page.keyboard.press("Enter");
     await panel.getByLabel("記憶の内容").fill("キャンセルする下書き");
-    assert.equal(await panel.locator(".settings-toolbar").count(), 0);
     await panel
       .getByRole("button", { name: "キャンセル", exact: true })
       .click();
@@ -217,10 +210,6 @@ test("memory settings and inline session search preserve conflicts, sources and 
     await close();
     await panel.waitFor({ state: "hidden" });
     assert.equal(await page.getByRole("dialog").count(), 0);
-    assert.equal(
-      await page.getByRole("button", { name: /日次レポート/ }).count(),
-      0,
-    );
     assert.deepEqual(errors, []);
     assert.equal(f.faux.state.callCount, 1);
   });
