@@ -392,7 +392,7 @@ def install(args):
         "dist/web/app.js",
         "node_modules",
         "install/system.py",
-        "install/terminal-pty.py",
+        "dist/src/execution/terminal-pty.py",
         "package.json",
     ]:
         if not (source / name).exists():
@@ -414,7 +414,7 @@ def install(args):
             ETC,
             SUDOERS,
             LIBEXEC / "agent-work",
-            LIBEXEC / "agent-preflight",
+            LIBEXEC / "agent-destinations",
         ]:
             trusted(path)
     else:
@@ -425,9 +425,8 @@ def install(args):
             ETC,
             SUDOERS,
             LIBEXEC / "agent-work",
-            LIBEXEC / "agent-preflight",
+            LIBEXEC / "agent-destinations",
             UNITS / "agent.service",
-            UNITS / "agent-egress.service",
         ]:
             if os.path.lexists(path):
                 raise RuntimeError(
@@ -518,8 +517,8 @@ def install(args):
     copy_tree(node, staged_node)
     copy_tree(python, staged_python)
     restore_labels(staged_app, staged_node, staged_python)
-    sudoers = (staged_app / "install/agent.sudoers").read_text()
-    run("/usr/sbin/visudo", "-cf", str(staged_app / "install/agent.sudoers"))
+    sudoers = (staged_app / "install/policy/agent.sudoers").read_text()
+    run("/usr/sbin/visudo", "-cf", str(staged_app / "install/policy/agent.sudoers"))
     # Keep recoverable installation copies. Config, credentials and data are never replaced.
     for target, staged in [
         (APP, staged_app),
@@ -545,19 +544,16 @@ def install(args):
         atomic_write(ETC / "config.yaml", json.dumps(config, indent=2) + "\n", 0o640)
         os.chown(ETC / "config.yaml", 0, control.pw_gid)
     LIBEXEC.mkdir(parents=True, exist_ok=True)
-    for name in ["agent-work", "agent-preflight", "agent-destinations"]:
+    for name in ["agent-work", "agent-destinations"]:
         atomic_write(
             LIBEXEC / name,
-            (APP / "install" / name).read_text().replace("@DATA_ROOT@", str(root)),
+            (APP / "install/libexec" / name).read_text().replace("@DATA_ROOT@", str(root)),
             0o755,
         )
     atomic_write(SUDOERS, sudoers, 0o440)
-    install_network_policy(APP / "install")
-    for name in ["agent.service", "agent-egress.service"]:
-        atomic_write(
-            UNITS / name,
-            (APP / "install" / name).read_text().replace("@DATA_ROOT@", str(root)),
-        )
+    install_network_policy(APP / "install/policy")
+    unit = (APP / "install/systemd/agent.service").read_text()
+    atomic_write(UNITS / "agent.service", unit.replace("@DATA_ROOT@", str(root)))
     run("/usr/bin/systemctl", "daemon-reload")
     # Validate the actual kernel policy before claiming a usable installation.
     from system import egress

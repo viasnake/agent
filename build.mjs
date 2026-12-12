@@ -6,17 +6,30 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import { basename } from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress, constants, gzip } from "node:zlib";
 import { build } from "esbuild";
+async function copyWorkerAssets(outDir) {
+  const dir = `${outDir}/src/execution`;
+  await mkdir(dir, { recursive: true });
+  await copyFile("src/execution/terminal-pty.py", `${dir}/terminal-pty.py`);
+}
 if (process.argv.includes("--clean")) {
   await rm("dist", { recursive: true, force: true });
-} else if (process.argv.includes("--clean-tests")) {
+} else if (process.argv.includes("--prepare-tests")) {
   await rm(".test-dist", { recursive: true, force: true });
+  await copyWorkerAssets(".test-dist");
 } else {
+  await copyWorkerAssets("dist");
   await mkdir("dist/web", { recursive: true });
   await build({
-    entryPoints: ["web/app.tsx", "web/terminal.ts", "web/terminal.css"],
+    entryPoints: [
+      "web/app.tsx",
+      "web/terminal/terminal.ts",
+      "web/terminal/terminal.css",
+    ],
+    entryNames: "[name]",
     outdir: "dist/web",
     bundle: true,
     splitting: true,
@@ -36,8 +49,12 @@ if (process.argv.includes("--clean")) {
     "node_modules/bootstrap/LICENSE",
     "dist/web/bootstrap.LICENSE",
   );
-  for (const name of ["index.html", "style.css", "terminal.html"])
-    await copyFile(`web/${name}`, `dist/web/${name}`);
+  for (const name of [
+    "index.html",
+    "styles/style.css",
+    "terminal/terminal.html",
+  ])
+    await copyFile(`web/${name}`, `dist/web/${basename(name)}`);
 
   // Compress public assets once per build, never on an API or event stream.
   const br = promisify(brotliCompress);

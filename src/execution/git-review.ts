@@ -17,7 +17,7 @@ import {
   gitReviewHistoryLimit,
   type GitReviewRequest,
   type GitReviewResult,
-} from "../git-review.js";
+} from "../storage/git-review.js";
 import { safeRelative } from "../security.js";
 
 const exec = promisify(execFile);

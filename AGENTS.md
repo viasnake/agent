@@ -121,13 +121,10 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
   IPv4/TCP set. Preserve root-owned policy, loopback, local and protected ranges
   even on partial failure. Keep the HTTP port outside work preview ports 3000–3999.
 - Initialize and validate work-owned `work/shared` and expose its absolute path.
-  All work uses one UID. Shared files are mutable. Optional mirrors in
-  `git-mirrors/` have a root-owned parent and read-only work access. Only the
-  dedicated Git updater owns and refreshes mirrors, with separate credentials
-  and per-upstream timers in `ops/`. Never run it as root, control or work.
-- Use independent session clones and ordinary bash. Copy objects independently
-  from approved mirrors, set authorized origin, fetch the needed branch for
-  current work and report failures. Never auto-pull or register repositories.
+  All work uses one UID. Shared files are mutable.
+- Use independent session clones and ordinary bash. Clone from the authorized
+  upstream, fetch the needed branch for current work and report failures.
+  Never auto-pull or register repositories.
   Review session clones on demand as work in its cgroup with bounded local reads,
   no configured programs or object fetches. Never expose repos through downloads.
 - Confine bounded transfers to `attachments/` and `outputs/`. Reject traversal,

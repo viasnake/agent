@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix="agent-egress-test-", dir="/run") as tem
     system.READY = root / "ready"
     system.EGRESS_LOCK = root / "lock"
     system.PROTECTED.write_text(f"define protected_cidrs = {{ {PROTECTED}/32 }}\n")
-    system.EGRESS_TEMPLATE.write_text((ROOT / "install/egress.nft").read_text().replace(
+    system.EGRESS_TEMPLATE.write_text((ROOT / "install/policy/egress.nft").read_text().replace(
         "/etc/agent/protected-cidrs.nft", str(system.PROTECTED)))
     peer = subprocess.Popen(["unshare", "--net", "--", "sleep", "120"])
     try:

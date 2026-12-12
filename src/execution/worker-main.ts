@@ -1,6 +1,6 @@
 import { userInfo } from "node:os";
 import { join } from "node:path";
-import { readInstallation } from "../installation.js";
+import { readInstallation } from "../config/installation.js";
 import { serveWorker } from "./worker.js";
 const installation = await readInstallation();
 if (

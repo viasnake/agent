@@ -377,8 +377,8 @@ func TestBundle(t *testing.T) {
 	defer z.Close()
 	tr := tar.NewReader(z)
 	want := map[string]bool{
-		"install/install.sh": true, "install/install.py": true, "install/agent.sudoers": true,
-		"install/terminal-pty.py": true, "package-lock.json": true, "package.json": true,
+		"install/install.sh": true, "install/install.py": true, "install/policy/agent.sudoers": true,
+		"src/execution/terminal-pty.py": true, "package-lock.json": true, "package.json": true,
 		"build.mjs": true, "tsconfig.json": true, "tsconfig.build.json": true,
 		"src/main.ts": true, "web/app.tsx": true,
 	}

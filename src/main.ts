@@ -2,7 +2,7 @@ import { userInfo } from "node:os";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { loadConfig, checkDataRoot } from "./config.js";
+import { loadConfig, checkDataRoot } from "./config/config.js";
 
 if (process.argv.includes("--help")) {
   console.log(

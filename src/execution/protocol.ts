@@ -2,8 +2,11 @@ import { z } from "zod";
 import type { ToolExecutionResult } from "@earendil-works/pi-durable";
 import type { TerminalIO } from "./terminal.js";
 import { gitIdentityView } from "./git-identity.js";
-import { gitReviewResult, type GitReviewResult } from "../git-review.js";
-import { gitWorkResult } from "../parallel-work.js";
+import {
+  gitReviewResult,
+  type GitReviewResult,
+} from "../storage/git-review.js";
+import { gitWorkResult } from "../parallel/state.js";
 export const requestSchema = z
   .object({
     id: z.string().uuid(),

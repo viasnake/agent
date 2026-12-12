@@ -1,0 +1,277 @@
+import type { View, HistoryPage, SearchResults } from "../api/contracts.js";
+import { readPosts } from "../projects/timeline.js";
+import { ProjectEvidenceDoc, projectRow } from "../projects/state.js";
+import { WorkDoc, workView } from "../parallel/state.js";
+import { autoModelId } from "../models/routing.js";
+import { pendingQuestion } from "./choices.js";
+
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import type { Context } from "@earendil-works/chord/context";
+import { LiveDoc, InboxDoc, UsageDoc } from "@earendil-works/pi-durable";
+import type { Cursor } from "@earendil-works/pi-durable";
+import { conversationView } from "./state.js";
+import type { Conversation } from "./state.js";
+import { AppError } from "../security.js";
+import { conversationUsage, recordedUsage, type UsagePeriod } from "./usage.js";
+import { mcpToolLabel, mcpToolName } from "../mcp/tools.js";
+import {
+  encodeCursor,
+  transcriptCursor,
+  transcriptEntries,
+  reasoningText,
+  isConversationMessage,
+  messageText,
+  recordedMessages,
+} from "./transcript.js";
+import type { AgentService } from "../app.js";
+
+export class SessionHistory {
+  constructor(
+    private readonly app: Pick<
+      AgentService,
+      | "assertHealthy"
+      | "config"
+      | "harness"
+      | "mcp"
+      | "options"
+      | "redact"
+      | "runs"
+      | "sanitize"
+      | "sessions"
+      | "settings"
+      | "team"
+    >,
+  ) {}
+
+  async search(
+    id: string,
+    query: string,
+    cursor?: string,
+  ): Promise<SearchResults> {
+    const pi = await this.app.sessions.pi(
+      await this.app.sessions.conversation(id),
+    );
+    const page = await pi.entries(
+      { order: "descending" },
+      80,
+      transcriptCursor(cursor),
+      ctx,
+    );
+    const needle = query.toLocaleLowerCase();
+    const matches = page.items.flatMap((entry) =>
+      recordedMessages(entry).flatMap(({ message }) => {
+        if (!isConversationMessage(message)) return [];
+        const text = this.app.redact(messageText(message));
+        const index = text.toLocaleLowerCase().indexOf(needle);
+        if (index < 0) return [];
+        return [
+          {
+            entryId: entry.id,
+            role: message.role,
+            text: `${index > 60 ? "…" : ""}${text.slice(Math.max(0, index - 60), index + query.length + 160)}${text.length > index + query.length + 160 ? "…" : ""}`,
+          },
+        ];
+      }),
+    );
+    return { matches, cursor: encodeCursor(page.next) };
+  }
+
+  async export(id: string) {
+    const conversation = await this.app.sessions.conversation(id),
+      pi = await this.app.sessions.pi(conversation);
+    const chunks: string[] = [];
+    let size = 0,
+      cursor: Cursor | undefined;
+    const append = (value: string) => {
+      size += Buffer.byteLength(value);
+      if (size > this.app.config.limits.fileBytes)
+        throw new AppError(413, "会話の保存上限を超えています");
+      chunks.push(value);
+    };
+    append(`# ${this.app.redact(conversation.title)}\n\n`);
+    for (let pageNumber = 0; pageNumber < 500; pageNumber++) {
+      const page = await pi.entries({ order: "ascending" }, 80, cursor, ctx);
+      for (const entry of page.items)
+        for (const { index, message } of recordedMessages(entry)) {
+          if (
+            message.role !== "user" &&
+            message.role !== "assistant" &&
+            message.role !== "toolResult"
+          )
+            continue;
+          const text =
+            typeof message.content === "string"
+              ? message.content
+              : message.content
+                  .filter((part) => part.type === "text")
+                  .map((part) => part.text)
+                  .join("\n");
+          const images =
+            typeof message.content === "string"
+              ? []
+              : message.content.flatMap((part, block) =>
+                  part.type === "image"
+                    ? [
+                        `![添付画像](${this.app.config.server.origins[0]}/api/conversations/${id}/images?entry=${entry.id}&message=${index}&block=${block})`,
+                      ]
+                    : [],
+                );
+          if (!text && !images.length) continue;
+          const heading =
+            message.role === "toolResult"
+              ? `ツールの出力（${this.app.redact(message.toolName)}）`
+              : message.role === "user"
+                ? "あなた"
+                : isConversationMessage(message)
+                  ? "アシスタント"
+                  : "作業中のメモ";
+          const body = this.app.redact(text);
+          append(
+            `## ${heading}\n\n${message.role === "toolResult" ? body.replace(/^/gm, "    ") : body}\n\n${images.join("\n")}\n\n`,
+          );
+        }
+      if (!page.next) return Buffer.from(chunks.join(""));
+      cursor = page.next;
+    }
+    throw new AppError(413, "会話の保存上限を超えています");
+  }
+
+  async usageStatistics(
+    target: { id: string } | UsagePeriod,
+    context: Context,
+  ) {
+    const harness = this.app.harness;
+    const sessions =
+      "id" in target
+        ? [await this.app.sessions.conversation(target.id)]
+        : await this.app.sessions.visibleRecords();
+    const labels = new Map<string, string>();
+    for (const server of this.app.settings.snapshot().mcp)
+      for (const tool of this.app.mcp.statuses.get(server.id)?.tools ?? [])
+        labels.set(
+          mcpToolName(server.id, tool.name),
+          mcpToolLabel(server, tool.name),
+        );
+    const result = await recordedUsage(
+      harness,
+      sessions.map((session) => session.piId),
+      context,
+      labels,
+      "id" in target ? undefined : target,
+    );
+    this.app.assertHealthy();
+    if (this.app.harness !== harness)
+      throw new AppError(503, "セッションが更新されました。再試行してください");
+    return result;
+  }
+
+  private async readTranscript(conversation: Conversation, cursor?: string) {
+    const pi = await this.app.sessions.pi(conversation);
+    const entries = await pi.entries(
+      { order: "descending" },
+      40,
+      transcriptCursor(cursor),
+      ctx,
+    );
+    return {
+      transcript: transcriptEntries(conversation.id, entries.items, this.app),
+      cursor: encodeCursor(entries.next),
+      question:
+        cursor === undefined && conversation.status === "idle"
+          ? this.app.sanitize(pendingQuestion(entries.items, conversation.piId))
+          : undefined,
+    };
+  }
+
+  async page(id: string, cursor: string): Promise<HistoryPage> {
+    const { transcript, cursor: next } = await this.readTranscript(
+      await this.app.sessions.conversation(id),
+      cursor,
+    );
+    return { transcript, cursor: next };
+  }
+
+  async view(id: string): Promise<View> {
+    const conversation = await this.app.sessions.conversation(id);
+    const page = await this.readTranscript(conversation);
+    const live = await this.app.harness.snapshot(
+        LiveDoc,
+        conversation.piId,
+        ctx,
+      ),
+      inbox = await this.app.harness.snapshot(InboxDoc, conversation.piId, ctx);
+    const generatingParts = live?.generation?.message?.content ?? [];
+    const work =
+      (await this.app.harness.snapshot(WorkDoc, conversation.piId, ctx))
+        ?.items ?? [];
+    const project = conversation.managedProject
+      ? await this.app.team.read(conversation)
+      : undefined;
+    return {
+      conversation: conversationView(conversation),
+      ...(project
+        ? {
+            project: {
+              ...projectRow(conversation, project),
+              brief: project.brief,
+              currentInstruction:
+                project.revision > 1 ? project.instruction : undefined,
+            },
+            timeline: await readPosts(
+              this.app.harness,
+              conversation.piId,
+              project.lastPost?.id ?? 0,
+            ),
+          }
+        : {}),
+      work: work.map(workView),
+      ...page,
+      usage: conversationUsage(
+        await this.app.harness.snapshot(UsageDoc, conversation.piId, ctx),
+        work,
+        conversation.managedProject
+          ? (
+              await this.app.harness.snapshot(
+                ProjectEvidenceDoc,
+                conversation.piId,
+                ctx,
+              )
+            )?.usage
+          : undefined,
+      ),
+      modelConfigured:
+        conversation.modelConfigId === autoModelId
+          ? this.app.settings.autoModelAvailable()
+          : !!this.app.options.provider ||
+            this.app.settings.modelAvailable(conversation.modelConfigId),
+      pendingInputs:
+        inbox?.items.filter((item) => "content" in item).length ?? 0,
+      command: this.app.runs.get(id)?.command?.snapshot(),
+      progress: {
+        generating: !!live?.generation,
+        reasoning: this.app
+          .redact(reasoningText(generatingParts))
+          .slice(-16000),
+        // Once the model starts a tool call, its narration belongs to the
+        // activity record for this step. Plain answers can continue streaming.
+        partial: generatingParts.some((block) => block.type === "toolCall")
+          ? ""
+          : this.app
+              .redact(
+                generatingParts
+                  .filter((block) => block.type === "text")
+                  .map((block) => block.text)
+                  .join(""),
+              )
+              .slice(-16000),
+        tools:
+          live?.tools?.map((tool) => ({
+            callId: tool.callId,
+            name: tool.name,
+            status: tool.status,
+            output: this.app.redact(tool.output ?? "").slice(-2000),
+          })) ?? [],
+      },
+    };
+  }
+}

@@ -8,7 +8,7 @@ import {
   fileText,
   gitWorkInput,
   type gitWorkResult,
-} from "../parallel-work.js";
+} from "../parallel/state.js";
 
 export async function gitWork(
   workspace: string,

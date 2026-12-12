@@ -72,7 +72,12 @@ const controlUid = uid("agent-control"),
 assert.equal(controlUid, installation.controlUid);
 assert.equal(workUid, installation.workUid);
 assert.notEqual(controlUid, workUid);
-command("/usr/local/libexec/agent-preflight", []);
+command("/opt/agent-python/bin/python3", [
+  "-I",
+  "-B",
+  "/opt/agent/install/system.py",
+  "preflight",
+]);
 for (const path of [
   "/usr/local/libexec/agent-work",
   "/opt/agent-node/bin/node",

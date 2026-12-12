@@ -1,8 +1,8 @@
 import { randomInt } from "node:crypto";
 import { resolve } from "node:path";
 import { chromium, type Browser } from "playwright";
-import { createServer } from "../../src/server.js";
-import type { AgentService } from "../../src/service.js";
+import { createServer } from "../../src/http/server.js";
+import type { AgentService } from "../../src/app.js";
 
 async function listen(service: AgentService) {
   // The server captures its allowed origins at construction.

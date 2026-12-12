@@ -1,9 +1,9 @@
-import { workEnvironment } from "../work-credentials.js";
+import { workEnvironment } from "../credentials/work.js";
 import { Worktrees } from "./worktrees.js";
 import { gitWork } from "./parallel-work.js";
-import { candidateKey, gitWorkInput } from "../parallel-work.js";
+import { candidateKey, gitWorkInput } from "../parallel/state.js";
 import { gitReview } from "./git-review.js";
-import { gitReviewRequest } from "../git-review.js";
+import { gitReviewRequest } from "../storage/git-review.js";
 import { constants } from "node:fs";
 import {
   lstat,
@@ -93,9 +93,7 @@ export class Worker {
     const python = this.options.production
       ? "/opt/agent-python/bin/python3"
       : "/usr/bin/python3";
-    const helper = fileURLToPath(
-      new URL("../../../install/terminal-pty.py", import.meta.url),
-    );
+    const helper = fileURLToPath(new URL("./terminal-pty.py", import.meta.url));
     const child = spawn(python, ["-I", "-B", helper], {
       cwd: environment.HOME,
       env: { ...environment, TERM: "xterm-256color", HISTFILE: "/dev/null" },
