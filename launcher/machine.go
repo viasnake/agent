@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
@@ -86,31 +85,6 @@ func host() (platform, error) {
 		return p, errors.New("QEMU ARM UEFI firmware missing (edk2-aarch64-code.fd, edk2-arm-vars.fd)")
 	}
 	return p, nil
-}
-
-// Test the accelerator with a paused, diskless VM. A compiled-in accelerator
-// can still be unavailable because of firmware, OS features or permissions.
-func (p platform) probe() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	dir, err := os.MkdirTemp("", "agent-probe-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(dir)
-	cmd := exec.CommandContext(ctx, p.qemu, "-machine", p.machine, "-accel", p.accel, "-cpu", p.cpu,
-		"-S", "-nodefaults", "-display", "none", "-serial", "none", "-monitor", "none", "-qmp", "stdio",
-		"-chardev", controlSocket)
-	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader("{\"execute\":\"qmp_capabilities\"}\n{\"execute\":\"quit\"}\n")
-	msg, err := cmd.CombinedOutput()
-	if ctx.Err() != nil {
-		return fmt.Errorf("QEMU %s probe timed out", p.accel)
-	}
-	if err != nil || !strings.Contains(string(msg), `"QMP"`) || strings.Contains(string(msg), `"error"`) {
-		return fmt.Errorf("QEMU could not initialize %s or a local control socket: %s", p.accel, strings.TrimSpace(string(msg)))
-	}
-	return nil
 }
 
 func (c config) validate(arch string) error {

@@ -31,6 +31,8 @@ go generate .
 | 2 回目以降の起動 | `.\agent.exe start`                 | `./agent start`                 |
 | 終了             | `.\agent.exe stop`                  | `./agent stop`                  |
 
+`doctor` はディスクを接続せずに QEMU を起動し、仮想化とローカルソケットの通信を確認します。`Acceleration available` に続く `Not initialized` は初回の正常な表示です。失敗した場合は、エラー全文と `qemu-system-x86_64 --version`（Apple Silicon では `qemu-system-aarch64 --version`）の出力を確認してください。
+
 初回はインターネット接続が必要です。`init` は Fedora イメージの SHA-256 を照合し、4 vCPU、メモリ 8 GiB、システム用 32 GiB、データ用 100 GiB の VM を作成します。Node.js と Python の導入、Agent のビルドはゲスト内で行います。ポートを変える場合は初回に `init --port 8081` のように指定します。
 
 ## 使い方
