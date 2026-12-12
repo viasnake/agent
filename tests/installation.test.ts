@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtempDisposable, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtempDisposable,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +21,8 @@ test("image previews fail closed without a decoder and recover with the portable
     resolve(specifier, context, nextResolve) {
       if (
         context.parentURL?.endsWith("/src/images.js") &&
-        (specifier === "sharp" || (!portable && specifier === "./portable-image.js"))
+        (specifier === "sharp" ||
+          (!portable && specifier === "./portable-image.js"))
       ) {
         throw new Error("Image decoder unavailable");
       }

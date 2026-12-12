@@ -181,8 +181,13 @@ test("S02: real worker stdio protocol, file operations, command cancellation and
       command: "printf started > child-marker; sleep 30",
     });
     await until(async () =>
-      readFile(join(root, "conversations", conversationId, "child-marker"), "utf8")
-        .then((value) => value === "started", () => false),
+      readFile(
+        join(root, "conversations", conversationId, "child-marker"),
+        "utf8",
+      ).then(
+        (value) => value === "started",
+        () => false,
+      ),
     );
     child.stdin.write(
       JSON.stringify({ type: "cancel", id: running.id }) + "\n",

@@ -443,7 +443,10 @@ test("VM forwarding enforces browser protections independently of the socket pee
       { ...headers, host: "127.0.0.1:8080" },
       { ...headers, origin: "http://127.0.0.1:8080" },
     ]) {
-      const session = await app.inject({ url: "/api/session", headers: invalid });
+      const session = await app.inject({
+        url: "/api/session",
+        headers: invalid,
+      });
       assert.equal(session.statusCode, 403);
     }
     for (const remoteAddress of [

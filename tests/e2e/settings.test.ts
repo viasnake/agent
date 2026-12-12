@@ -526,11 +526,18 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
       const greet = mcpToolName(mcp.id, "greet");
       f.faux.setResponses([
         (context) => {
-          const instructions = context.messages.filter((m) => m.role === "system");
-          assert.ok(JSON.stringify(instructions).includes("Keep replies concise."));
-          return fauxAssistantMessage(fauxToolCall(greet, { name: "Browser" }), {
-            stopReason: "toolUse",
-          });
+          const instructions = context.messages.filter(
+            (m) => m.role === "system",
+          );
+          assert.ok(
+            JSON.stringify(instructions).includes("Keep replies concise."),
+          );
+          return fauxAssistantMessage(
+            fauxToolCall(greet, { name: "Browser" }),
+            {
+              stopReason: "toolUse",
+            },
+          );
         },
         call("write", { path: "outputs/browser.txt", content: "verified" }),
         answer("完了しました"),

@@ -11,7 +11,7 @@ import { fixture, call, answer, until } from "../support.js";
 test("saved work credentials reach chat commands and SSH keys can be imported or generated", async () => {
   await using f = await fixture([
     call("bash", { command: 'printf %s "$GH_TOKEN" | sha256sum' }),
-    answer("完了"),
+    answer("動作を確認しました"),
   ]);
   await withBrowser(f.service, async ({ browser, origin }) => {
     const page = await browser.newPage({
@@ -66,10 +66,10 @@ test("saved work credentials reach chat commands and SSH keys can be imported or
       .getByRole("textbox", { name: "メッセージ", exact: true })
       .fill("確認してください");
     await page.getByRole("button", { name: "送る", exact: true }).click();
-    await page
+    const reply = page
       .locator(".assistant-message[data-entry-id] .markdown")
-      .getByText("完了", { exact: true })
-      .waitFor();
+      .getByText("動作を確認しました", { exact: true });
+    await reply.waitFor();
     await until(
       async () =>
         (await f.service.list()).length === 1 &&
@@ -161,7 +161,7 @@ test("saved work credentials reach chat commands and SSH keys can be imported or
       .getByRole("button", { name: /確認してください/ })
       .first()
       .click();
-    await page.getByText("完了", { exact: true }).first().waitFor();
+    await reply.waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: "test-results/credentials-mobile.png" });
     assert.equal(

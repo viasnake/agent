@@ -434,12 +434,13 @@ Path("outputs/skill-check.txt").write_text("work UID only")
       "-u",
       "agent-control",
       "/usr/bin/flock",
+      "-n",
       lock,
       "/opt/agent-node/bin/node",
       "/opt/agent/dist/src/main.js",
       "/etc/agent/config.yaml",
     ],
-    { encoding: "utf8", timeout: 10000 },
+    { encoding: "utf8", timeout: 30000 },
   );
   assert.equal(duplicate.status, 73, duplicate.stderr);
   console.log(

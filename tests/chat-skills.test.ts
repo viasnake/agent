@@ -34,7 +34,9 @@ test("a Skill saved during ordinary work can be activated on the next request", 
       },
     ]);
     await f.service.send(id, randomUUID(), "保存した手順を使って");
-    await until(async () => (await f.service.conversation(id)).status === "idle");
+    await until(
+      async () => (await f.service.conversation(id)).status === "idle",
+    );
     assert.equal(f.faux.state.callCount, 4);
   } finally {
     await f.service.close();

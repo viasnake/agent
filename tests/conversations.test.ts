@@ -130,7 +130,7 @@ test("independent sessions execute bash concurrently; stopping one retains its i
     const pid = Number(await readFile(join(base, "child.pid"), "utf8"));
     await service.stop(id);
     assert.equal((await service.conversation(id)).status, "interrupted");
-    assert.throws(() => process.kill(pid, 0));
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
     assert.match(
       JSON.stringify(await service.view(id)),
       /CSV の列名は変えないで/,
@@ -222,7 +222,7 @@ test("failed bash reports its exit status and a deadline terminates the running 
       .find((m) => m.toolName === "bash");
     assert.ok(failure?.isError);
     assert.match(failure.content, /expected-error/);
-    assert.match(failure.content, /\b7\b/);
+    assert.match(failure.content, /\bcode 7\b/);
 
     f.config.limits.runSeconds = 1;
     f.faux.setResponses([
@@ -233,7 +233,10 @@ test("failed bash reports its exit status and a deadline terminates the running 
       async () => (await f.service.conversation(id)).status === "interrupted",
     );
     const pid = Number(
-      await readFile(join(f.root, "work/conversations", id, "timed.pid"), "utf8"),
+      await readFile(
+        join(f.root, "work/conversations", id, "timed.pid"),
+        "utf8",
+      ),
     );
     assert.ok(Number.isSafeInteger(pid) && pid > 1);
     assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });

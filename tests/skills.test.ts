@@ -127,7 +127,10 @@ test("Skills bound discovery counts, file sizes and tree sizes, and handle an ab
     await writeFile(join(many, `file-${i}`), "");
   const { skills } = (await s.loader.discover()).view;
   assert.deepEqual(
-    skills.filter((x) => x.state === "invalid").map((x) => x.name).sort(),
+    skills
+      .filter((x) => x.state === "invalid")
+      .map((x) => x.name)
+      .sort(),
     ["large", "many"],
   );
   for (let i = 0; i < SKILL_LIMITS.entries; i++)

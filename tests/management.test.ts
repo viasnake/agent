@@ -69,9 +69,12 @@ test("Web settings display registered credentials, require CSRF, preserve histor
     [
       async () => {
         await pending;
-        return fauxAssistantMessage(fauxToolCall("bash", { command: "printf done" }), {
-          stopReason: "toolUse",
-        });
+        return fauxAssistantMessage(
+          fauxToolCall("bash", { command: "printf done" }),
+          {
+            stopReason: "toolUse",
+          },
+        );
       },
       answer("first"),
     ],
