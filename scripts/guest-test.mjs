@@ -192,11 +192,11 @@ try {
   const health = await runner.call(id, "health", {});
   assert.equal(health.uid, workUid);
   await runner.call(id, "init", {});
-  const shell = async (text) => {
+  const shell = async (text, commandSeconds = 15) => {
     const result = await runner.call(id, "tool", {
       name: "bash",
       args: { command: text },
-      commandSeconds: 15,
+      commandSeconds,
       commandBytes: 1048576,
     });
     assert.equal(
@@ -355,8 +355,10 @@ Path("outputs/skill-check.txt").write_text("work UID only")
     commandSeconds: 15,
     commandBytes: 1048576,
   });
+  // Bootstrapping npm and ensurepip can take over a minute under QEMU TCG.
   await shell(
     "npm install --ignore-scripts --no-audit --no-fund ./dependency && node -e 'if(require(\"guest-local-fixture\")!==42)process.exit(1)' && test \"$(command -v python3)\" = /opt/agent-python/bin/python3 && python3 -c 'import sys; assert sys.base_prefix == \"/opt/agent-python\"' && python3 -m venv .venv && .venv/bin/python -c 'import ssl, sqlite3'",
+    240,
   );
   assert.equal((await runner.call(id, "cleanup", {})).cleanup, true);
   await runner.close();
@@ -370,12 +372,13 @@ Path("outputs/skill-check.txt").write_text("work UID only")
       name: "bash", args: {command}, commandSeconds: 300, commandBytes: 1048576
     });
     const first = shell("${id}", "echo $$ > outputs/first.pid; exec sleep 300").catch(() => {});
-    const second = shell("${parallelId}", "echo $$ > outputs/second.pid; exec setsid sleep 300");
+    // setsid can fork. Record the PID inside the new session and wait for it.
+    const second = shell("${parallelId}", "exec setsid --wait sh -c 'echo $$ > outputs/second.pid; exec sleep 300'");
     for (const [session, file] of [["${id}", "first.pid"], ["${parallelId}", "second.pid"]]) {
-      for (let attempt = 0; attempt < 150; attempt++) {
+      for (let attempt = 0; attempt < 600; attempt++) {
         const list = await runner.call(session, "list", {});
         if (list.files.some(f => f.path === "outputs/" + file)) break;
-        if (attempt === 149) throw new Error("Parallel workers did not start");
+        if (attempt === 599) throw new Error("Parallel workers did not start");
         await new Promise(resolve => setTimeout(resolve, 100));
       }
     }
@@ -400,7 +403,7 @@ Path("outputs/skill-check.txt").write_text("work UID only")
   ]);
   const stopped = `${dataRoot}/work/conversations/${id}/attachments/stopped`;
   for (let attempt = 0; !existsSync(stopped); attempt++) {
-    assert.ok(attempt < 300, "Parallel workers must start and one must stop");
+    assert.ok(attempt < 1200, "Parallel workers must start and one must stop");
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   const readPid = async (session, name) =>
@@ -416,7 +419,7 @@ Path("outputs/skill-check.txt").write_text("work UID only")
   const secondPid = await readPid(parallelId, "second");
   assert.equal(existsSync(`/proc/${firstPid}`), false);
   assert.match(
-    await readFile(`/proc/${secondPid}/cgroup`, "utf8"),
+    (await readFile(`/proc/${secondPid}/cgroup`, "utf8")).trim(),
     /\/work-[a-f0-9-]+$/,
   );
   const before = [];

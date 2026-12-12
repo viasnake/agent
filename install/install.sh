@@ -68,7 +68,6 @@ if [[ "$build_only" == 0 ]]; then
     exit 1
   fi
   if [[ "$hot_update" == 0 ]]; then
-    sudo -v
     if sudo /usr/bin/systemctl is-active --quiet agent.service; then
       echo 'Stop agent.service explicitly before installation or update' >&2
       exit 1
