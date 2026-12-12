@@ -6,9 +6,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -196,7 +198,14 @@ func (m machine) web() bool {
 		return false
 	}
 	defer resp.Body.Close()
-	return resp.StatusCode == 200 && strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json")
+	mediaType, _, e := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if resp.StatusCode != http.StatusOK || e != nil || mediaType != "application/json" {
+		return false
+	}
+	const maxSession = 4096
+	var session struct{ CSRF string }
+	body, e := io.ReadAll(io.LimitReader(resp.Body, maxSession+1))
+	return e == nil && len(body) <= maxSession && json.Unmarshal(body, &session) == nil && session.CSRF != ""
 }
 
 func (m machine) start(mode string, open bool) error {

@@ -1,25 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
-import { resolve } from "node:path";
-import { chromium } from "playwright";
+import { withBrowser } from "./browser.js";
 import type { DestinationSettings } from "../../src/destinations.js";
-import { createServer } from "../../src/server.js";
 import { fixture } from "../support.js";
 
 const example = { name: "自宅サーバー", ip: "10.10.20.62", port: 22 };
 
 test("network settings add, edit and delete a TCP destination, and expose stale saves", async () => {
-  const f = await fixture([]);
-  const web = resolve("dist/web") + "/";
-  const port = 3765;
-  const origin = `http://127.0.0.1:${port}`;
-  f.config.server.origins = [origin];
-  const app = await createServer(f.service, web);
-  await app.listen({ host: "127.0.0.1", port });
-  const browser = await chromium.launch({ args: ["--no-sandbox"] });
-  try {
-    const headers = { host: `127.0.0.1:${port}`, origin };
+  await using f = await fixture([]);
+  await withBrowser(f.service, async ({ browser, origin, app }) => {
+    const headers = { host: new URL(origin).host, origin };
     assert.equal(
       (
         await app.inject({
@@ -157,9 +148,5 @@ test("network settings add, edit and delete a TCP destination, and expose stale 
     await page.getByRole("button", { name: /削除 10\.10\.20\.62:443/ }).click();
     await page.getByText("接続先はまだ登録されていません").waitFor();
     assert.deepEqual(state.entries, []);
-  } finally {
-    await browser.close();
-    await app.close();
-    await f.service.close();
-  }
+  });
 });

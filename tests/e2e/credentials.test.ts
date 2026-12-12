@@ -1,50 +1,42 @@
 import { returnToSession } from "./navigation.js";
 import { execFileSync } from "node:child_process";
-import { resolve, join } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chromium } from "playwright";
+import { withBrowser } from "./browser.js";
 import { mkdir } from "node:fs/promises";
 import { fixture, call, answer, until } from "../support.js";
-import { createServer } from "../../src/server.js";
 
 test("browser displays credentials and shares them with every session in light and dark themes", async () => {
-  const f = await fixture([
+  await using f = await fixture([
     call("bash", { command: 'test -n "$GH_TOKEN" && echo configured' }),
     answer("完了"),
   ]);
-  const probe = await createServer(f.service);
-  const origin = await probe.listen({ host: "127.0.0.1", port: 0 });
-  await probe.close();
-  f.config.server.origins = [origin];
-  const app = await createServer(f.service, resolve("dist/web") + "/");
-  await app.listen({ host: "127.0.0.1", port: Number(new URL(origin).port) });
-  const browser = await chromium.launch({
-    headless: true,
-    args: ["--no-sandbox"],
-  });
-  const page = await browser.newPage({
-    viewport: { width: 1100, height: 850 },
-    colorScheme: "light",
-  });
-  const errors: string[] = [];
-  page.on("pageerror", (e) => errors.push(e.message));
-  async function save() {
-    const dismiss = page.getByRole("button", { name: "通知を閉じる" });
-    if (await dismiss.isVisible()) await dismiss.click();
-    const response = page.waitForResponse(
-      (r) =>
-        r.request().method() === "PUT" &&
-        new URL(r.url()).pathname === "/api/settings",
-    );
-    await page.getByRole("button", { name: "設定を保存", exact: true }).click();
-    assert.equal((await response).status(), 200);
-    await page
-      .locator(".notification")
-      .filter({ hasText: "保存しました。" })
-      .waitFor();
-  }
-  try {
+  await withBrowser(f.service, async ({ browser, origin }) => {
+    const page = await browser.newPage({
+      viewport: { width: 1100, height: 850 },
+      colorScheme: "light",
+    });
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    async function save() {
+      const dismiss = page.getByRole("button", { name: "通知を閉じる" });
+      if (await dismiss.isVisible()) await dismiss.click();
+      const response = page.waitForResponse(
+        (r) =>
+          r.request().method() === "PUT" &&
+          new URL(r.url()).pathname === "/api/settings",
+      );
+      await page
+        .getByRole("button", { name: "設定を保存", exact: true })
+        .click();
+      assert.equal((await response).status(), 200);
+      await page
+        .locator(".notification")
+        .filter({ hasText: "保存しました。" })
+        .waitFor();
+    }
+
     await page.goto(origin);
     await page.getByRole("button", { name: "設定", exact: true }).click();
     await page
@@ -197,9 +189,5 @@ test("browser displays credentials and shares them with every session in light a
       true,
     );
     assert.deepEqual(errors, []);
-  } finally {
-    await browser.close();
-    await app.close();
-    await f.service.close();
-  }
+  });
 });

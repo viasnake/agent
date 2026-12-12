@@ -1,15 +1,12 @@
 import { returnToSession } from "./navigation.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createServer as portProbe } from "node:net";
-import { resolve } from "node:path";
-import { chromium } from "playwright";
+import { withBrowser } from "./browser.js";
 import sharp from "sharp";
 import { fauxProvider } from "@earendil-works/pi-ai";
 import { fixture, answer, until } from "../support.js";
-import { createServer } from "../../src/server.js";
 
-test("Web settings save cloud connections and display private image inputs across reload, light/dark and mobile", async (t) => {
+test("Web settings save cloud connections and display private image inputs across reload, light/dark and mobile", async () => {
   const faux = fauxProvider({
     tokensPerSecond: Infinity,
     models: [
@@ -18,29 +15,15 @@ test("Web settings save cloud connections and display private image inputs acros
     ],
   });
   faux.setResponses([answer("画像を受け取りました。")]);
-  const f = await fixture([], { provider: faux.provider });
-  t.after(() => f.service.close());
-  const probe = portProbe();
-  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
-  const address = probe.address();
-  assert.ok(address && typeof address !== "string");
-  await new Promise<void>((done) => probe.close(() => done()));
-  const origin = `http://127.0.0.1:${address.port}`;
-  f.config.server.origins = [origin];
-  const server = await createServer(f.service, resolve("dist/web") + "/");
-  t.after(() => server.close());
-  await server.listen({ host: "127.0.0.1", port: address.port });
-  const browser = await chromium.launch({
-    headless: true,
-    args: ["--no-sandbox"],
-  });
-  const page = await browser.newPage({
-    viewport: { width: 1280, height: 900 },
-    colorScheme: "light",
-  });
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  try {
+  await using f = await fixture([], { provider: faux.provider });
+  await withBrowser(f.service, async ({ browser, origin }) => {
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 900 },
+      colorScheme: "light",
+    });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+
     await page.goto(origin);
     await page.getByRole("button", { name: "設定", exact: true }).click();
     await page.getByRole("button", { name: "追加", exact: true }).click();
@@ -152,7 +135,5 @@ test("Web settings save cloud connections and display private image inputs acros
       f.service.settings.snapshot().models[1]!.profile,
       "fixture-profile",
     );
-  } finally {
-    await browser.close();
-  }
+  });
 });

@@ -41,15 +41,16 @@ func must(t *testing.T, err error) {
 
 func TestProfiles(t *testing.T) {
 	m := fixture(t)
+	m.c.Port = 18081
 	profiles := []platform{m.p, {arch: "x86_64", machine: "q35", accel: "whpx", cpu: "qemu64"}, {arch: "x86_64", machine: "q35", accel: "hvf", cpu: "host"}}
 	for _, p := range profiles {
 		line := strings.Join(args("path,with spaces", p, m.c), " ")
-		for _, wanted := range []string{"-accel " + p.accel, "-machine " + p.machine, "-cpu " + p.cpu, "path,,with spaces", "serial=agentdata", "path=agent.sock,server=on,wait=off", "org.viasnake.agent", "127.0.0.1:8080-:8080"} {
+		for _, wanted := range []string{"-accel " + p.accel, "-machine " + p.machine, "-cpu " + p.cpu, "path,,with spaces", "serial=agentdata", "path=agent.sock,server=on,wait=off", "org.viasnake.agent", "-netdev user,id=net0,hostfwd=tcp:127.0.0.1:18081-:8080"} {
 			if !strings.Contains(line, wanted) {
 				t.Fatalf("%s missing: %s", wanted, line)
 			}
 		}
-		if strings.Contains(line, "pflash") != (p.arch == "aarch64") || strings.Contains(line, "tcg") || strings.Count(line, "hostfwd=") != 1 || strings.Contains(line, "-:22") {
+		if strings.Contains(line, "pflash") != (p.arch == "aarch64") || strings.Contains(line, "tcg") || strings.Count(line, "hostfwd=") != 1 {
 			t.Fatal(line)
 		}
 	}
@@ -123,32 +124,58 @@ type controlStream struct {
 
 func TestControl(t *testing.T) {
 	m := fixture(t)
-	for _, tt := range []struct {
-		cmd, response string
-		ok, upload    bool
+	const id = "12ab34cd56ef7890"
+	for _, tc := range []struct {
+		name, action, replies, want string
+		sent                        bool
 	}{
-		{"start", "INITIAL", true, false}, {"start", "OK", true, false},
-		{"stop", "STOPPING", true, false}, {"status", "READY", true, false},
-		{"initial", "SEND\nOK", true, true}, {"hot", "SEND\nOK", true, true},
-		{"update", "SEND\nERROR", false, true}, {"initial", "OK", false, false},
-		{"start", "MISMATCH", false, false}, {"status", "INVALID", false, false},
-		{"stop", "SEND", false, false}, {"ssh", "OK", false, false},
+		{"first start", "start", "INITIAL\n", "INITIAL", false},
+		{"running", "start", "OK\n", "OK", false},
+		{"shutdown", "stop", "STOPPING\n", "STOPPING", false},
+		{"ready", "status", "READY\n", "READY", false},
+		{"logs", "logs", "END\n", "END", false},
+		{"provision", "initial", "SEND\nOK\n", "OK", true},
+		{"hot update", "hot", "SEND\nOK\n", "OK", true},
+		{"update failed", "update", "SEND\nERROR\n", "", true},
+		{"early acknowledgement", "initial", "OK\n", "", false},
+		{"duplicate upload request", "update", "SEND\nSEND\nOK\n", "", true},
+		{"truncated acknowledgement", "hot", "SEND\nOK", "", true},
+		{"wrong instance", "start", "MISMATCH\n", "", false},
+		{"invalid guest", "status", "INVALID\n", "", false},
+		{"unexpected upload request", "stop", "SEND\n", "", false},
+		{"wrong command reply", "stop", "READY\n", "", false},
+		{"unknown command", "unknown", "OK\n", "", false},
 	} {
-		var b bytes.Buffer
-		const token = "12ab34cd56ef7890"
-		responses := "deadbeefdeadbeef READY\n" + token + " " + strings.ReplaceAll(tt.response, "\n", "\n"+token+" ") + "\n"
-		_, e := m.exchange(controlStream{strings.NewReader(responses), &b}, tt.cmd, token)
-		if (e == nil) != tt.ok {
-			t.Fatal(tt, e)
-		}
-		if tt.upload {
-			header := fmt.Sprintf("%s %s %s %d %x\n", m.c.ID, token, tt.cmd, len(app), sha256.Sum256(app))
-			if !bytes.Equal(b.Bytes(), append([]byte(header), app...)) {
-				t.Fatal("bad archive frame")
+		t.Run(tc.name, func(t *testing.T) {
+			var request bytes.Buffer
+			replies := "deadbeefdeadbeef SEND\ndeadbeefdeadbeef READY\n"
+			for line := range strings.SplitAfterSeq(tc.replies, "\n") {
+				if line != "" {
+					replies += id + " " + line
+				}
 			}
-		} else if bytes.Contains(b.Bytes(), app) {
-			t.Fatal("unexpected payload")
-		}
+			got, err := m.exchange(controlStream{strings.NewReader(replies), &request}, tc.action, id)
+			if got != tc.want || (err == nil) != (tc.want != "") {
+				t.Fatalf("got %q, %v, want %q", got, err, tc.want)
+			}
+			header := m.c.ID + " " + id + " " + tc.action
+			switch tc.action {
+			case "initial", "update", "hot":
+				header += fmt.Sprintf(" %d %x", len(app), sha256.Sum256(app))
+			case "unknown":
+				if request.Len() != 0 {
+					t.Fatal("unknown command reached the guest")
+				}
+				return
+			}
+			line, e := request.ReadString('\n')
+			if e != nil || line != header+"\n" {
+				t.Fatalf("invalid request header %q", line)
+			}
+			if tc.sent && !bytes.Equal(request.Bytes(), app) || !tc.sent && request.Len() != 0 {
+				t.Fatalf("unexpected archive payload (%d bytes)", request.Len())
+			}
+		})
 	}
 }
 
@@ -194,9 +221,23 @@ func TestRestore(t *testing.T) {
 	if m.restore("../"+name) == nil {
 		t.Fatal("traversal")
 	}
+	other := m
+	other.p.arch = "x86_64"
+	if other.restore(name) == nil {
+		t.Fatal("restored backup on a different architecture")
+	}
 	must(t, m.restore(name))
-	if _, e = readVM(m.dir, m.p.arch); e != nil {
-		t.Fatal(e)
+	restored, e := readVM(m.dir, m.p.arch)
+	must(t, e)
+	if restored != m.c {
+		t.Fatalf("restored config = %+v, want %+v", restored, m.c)
+	}
+	for _, file := range []string{"seed.iso", "system.qcow2", "data.qcow2", "vars.fd"} {
+		data, err := os.ReadFile(filepath.Join(m.dir, file))
+		must(t, err)
+		if string(data) != file {
+			t.Errorf("restored %s has unexpected contents", file)
+		}
 	}
 	must(t, m.destroy())
 	must(t, os.WriteFile(filepath.Join(paths[0], "data.qcow2"), []byte("wrong"), 0600))
@@ -231,22 +272,53 @@ func TestCorruptCache(t *testing.T) {
 	}
 }
 
-func TestWebAndPort(t *testing.T) {
+func TestWebReadiness(t *testing.T) {
 	m := fixture(t)
-	for _, code := range []int{200, 302, 500} {
-		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/api/session" {
-				t.Error(r.URL.Path)
+	const session = `{"csrf":"session-token"}`
+	for _, tc := range []struct {
+		name              string
+		status            int
+		contentType, body string
+		ready             bool
+	}{
+		{"session", 200, "application/json; charset=utf-8", session, true},
+		{"missing CSRF", 200, "application/json", "{}", false},
+		{"empty CSRF", 200, "application/json", `{"csrf":""}`, false},
+		{"invalid JSON", 200, "application/json", session + "!", false},
+		{"oversized response", 200, "application/json", session + strings.Repeat(" ", 4096), false},
+		{"wrong media type", 200, "application/jsonp", session, false},
+		{"unavailable", 503, "application/json", session, false},
+		{"redirect", 302, "application/json", session, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" || r.URL.Path != "/api/session" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+				if tc.status == 302 {
+					w.Header().Set("Location", "/redirected")
+				}
+				w.Header().Set("Content-Type", tc.contentType)
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			m.c.Port = server.Listener.Addr().(*net.TCPAddr).Port
+			if got := m.web(); got != tc.ready {
+				t.Errorf("ready = %t, want %t", got, tc.ready)
 			}
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(code)
-			fmt.Fprintln(w, "{}")
-		}))
-		m.c.Port = s.Listener.Addr().(*net.TCPAddr).Port
-		if checkPorts(m.c) == nil || m.web() != (code == 200) {
-			t.Error("bad readiness", code)
-		}
-		s.Close()
+		})
+	}
+}
+
+func TestOccupiedPort(t *testing.T) {
+	m := fixture(t)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	must(t, err)
+	defer l.Close()
+	m.c.Port = l.Addr().(*net.TCPAddr).Port
+	if checkPorts(m.c) == nil {
+		t.Fatal("accepted occupied port")
 	}
 }
 

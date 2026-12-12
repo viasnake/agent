@@ -1,14 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
-import { resolve } from "node:path";
 import { test } from "node:test";
-import { chromium } from "playwright";
-import { createServer } from "../../src/server.js";
+import { withBrowser } from "./browser.js";
 import { answer, fixture } from "../support.js";
 
 test("model search focuses immediately and recent choices follow the user across sessions", async () => {
-  const f = await fixture([], {
+  await using f = await fixture([], {
     modelCatalog: async (connection) => [
       "gpt-4.1",
       "gpt-4.1-mini",
@@ -44,46 +41,37 @@ test("model search focuses immediately and recent choices follow the user across
     primary,
     "gpt-4.1-mini",
   );
-  const probe = await createServer(f.service);
-  const origin = await probe.listen({ host: "127.0.0.1", port: 0 });
-  await probe.close();
-  f.config.server.origins = [origin];
-  const server = await createServer(f.service, resolve("dist/web") + "/");
-  await server.listen({
-    host: "127.0.0.1",
-    port: Number(new URL(origin).port),
-  });
-  const browser = await chromium.launch({ args: ["--no-sandbox"] });
-  const page = await browser.newPage();
-  const picker = page.getByRole("button", { name: "使用するモデル" });
-  const search = page.getByRole("searchbox", { name: "モデルを検索" });
-  const recent = page.getByRole("group", { name: "最近選択したモデル" });
-  const effort = page.getByRole("combobox", { name: "推論強度" });
-  const apply = page.getByRole("button", { name: "適用", exact: true });
-  async function applySelection() {
-    const saved = page.waitForResponse((r) => r.request().method() === "PUT");
-    await apply.click();
-    assert.equal((await saved).status(), 200);
-  }
-  function option(group: string, name: string) {
-    return page
-      .getByRole("group", { name: group, exact: true })
-      .getByRole("button", { name, exact: true });
-  }
-  async function choose(group: string, name: string) {
-    await picker.click();
-    await option(group, name).click();
-    await applySelection();
-  }
-  async function assertRecent(names: string[]) {
-    assert.deepEqual(
-      (await recent.getByRole("button").allInnerTexts()).map((text) =>
-        text.replace(/\s+/g, " ").trim(),
-      ),
-      names,
-    );
-  }
-  try {
+  await withBrowser(f.service, async ({ browser, origin }) => {
+    const page = await browser.newPage();
+    const picker = page.getByRole("button", { name: "使用するモデル" });
+    const search = page.getByRole("searchbox", { name: "モデルを検索" });
+    const recent = page.getByRole("group", { name: "最近選択したモデル" });
+    const effort = page.getByRole("combobox", { name: "推論強度" });
+    const apply = page.getByRole("button", { name: "適用", exact: true });
+    async function applySelection() {
+      const saved = page.waitForResponse((r) => r.request().method() === "PUT");
+      await apply.click();
+      assert.equal((await saved).status(), 200);
+    }
+    function option(group: string, name: string) {
+      return page
+        .getByRole("group", { name: group, exact: true })
+        .getByRole("button", { name, exact: true });
+    }
+    async function choose(group: string, name: string) {
+      await picker.click();
+      await option(group, name).click();
+      await applySelection();
+    }
+    async function assertRecent(names: string[]) {
+      assert.deepEqual(
+        (await recent.getByRole("button").allInnerTexts()).map((text) =>
+          text.replace(/\s+/g, " ").trim(),
+        ),
+        names,
+      );
+    }
+
     await page.goto(origin);
     await picker.filter({ hasText: "gpt-4.1" }).click();
     assert.equal(
@@ -224,10 +212,5 @@ test("model search focuses immediately and recent choices follow the user across
     assert.equal(await effort.count(), 0);
     await applySelection();
     assert.equal((await f.service.conversation(session.id)).effort, undefined);
-  } finally {
-    await browser.close();
-    await server.close();
-    await f.service.close();
-    await rm(f.root, { recursive: true, force: true });
-  }
+  });
 });

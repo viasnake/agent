@@ -1,23 +1,17 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { rm, writeFile } from "node:fs/promises";
-import { createServer as portProbe } from "node:net";
-import { join, resolve } from "node:path";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
-import { chromium, type Browser } from "playwright";
-import { createServer } from "../../src/server.js";
+import { withBrowser } from "./browser.js";
 import { git, reviewRepository } from "../git-review-fixture.js";
 import { answer, call, fixture, until } from "../support.js";
 
-test("changes tab shows Git patches separately from downloadable files", async (t) => {
-  const f = await fixture([
+test("changes tab shows Git patches separately from downloadable files", async () => {
+  await using f = await fixture([
     call("write", { path: "outputs/review.txt", content: "Review notes" }),
     answer("review ready"),
   ]);
-  t.after(async () => {
-    await f.service.close();
-    await rm(f.root, { recursive: true, force: true });
-  });
   const a = await f.service.create(randomUUID(), "Git review");
   const b = await f.service.create(randomUUID(), "Empty review");
   await f.service.send(a.id, randomUUID(), "review");
@@ -31,19 +25,7 @@ test("changes tab shows Git patches separately from downloadable files", async (
   await writeFile(appFile, "latest committed line\n");
   await git(repo, "commit", "-am", "latest change");
   await writeFile(appFile, workingText);
-  const probe = portProbe();
-  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
-  const address = probe.address();
-  assert.ok(address && typeof address !== "string");
-  const { port } = address;
-  await new Promise<void>((done) => probe.close(() => done()));
-  const origin = `http://127.0.0.1:${port}`;
-  f.config.server.origins = [origin];
-  const app = await createServer(f.service, resolve("dist/web") + "/");
-  await app.listen({ host: "127.0.0.1", port });
-  let browser: Browser | undefined;
-  try {
-    browser = await chromium.launch({ args: ["--no-sandbox"] });
+  await withBrowser(f.service, async ({ browser, origin }) => {
     const page = await browser.newPage({
       viewport: { width: 1280, height: 800 },
     });
@@ -220,8 +202,5 @@ test("changes tab shows Git patches separately from downloadable files", async (
     await page.getByText("作業フォルダに Git クローンはありません").waitFor();
     assert.equal(await patch.count(), 0);
     assert.deepEqual(errors, []);
-  } finally {
-    await browser?.close();
-    await app.close();
-  }
+  });
 });

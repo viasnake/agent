@@ -38,7 +38,17 @@ jobs:
         with:
           node-version-file: .node-version
           cache: npm
-      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build the application from the launcher archive
+        run: |
+          app=$(mktemp -d)
+          tar -xzf launcher/agent.tar.gz -C "$app"
+          (
+            cd "$app"
+            npm ci --ignore-scripts --no-audit --no-fund
+            npm run build
+            node dist/src/main.js --help
+          )
+          mv "$app/node_modules" "$app/dist" .
       - run: npx playwright install chromium
       - name: Test isolated egress policy
         if: inputs.egress_kernel == true
@@ -48,7 +58,6 @@ jobs:
           sudo env AGENT_GUEST_TEST=1 unshare --net -- python3 -B tests/egress-kernel.py
       - name: Test
         run: |
-          npm run build
           npm test
           npm run test:e2e
           python3 -B -m unittest discover -s tests -p 'test_*.py'

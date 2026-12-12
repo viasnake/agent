@@ -2,17 +2,47 @@ import { returnToSession } from "./navigation.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
-import { createServer as portProbe } from "node:net";
-import { chromium, type Page } from "playwright";
+import type { Page } from "playwright";
+import { withBrowser } from "./browser.js";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import { createServer } from "../../src/server.js";
 import { fixture } from "../support.js";
 
 async function settle(page: Page) {
-  // Include native smooth scrolling and ResizeObserver delivery, not only React commits.
-  await page.waitForTimeout(600);
+  await page.locator("#transcript").evaluate(async (viewport) => {
+    let previous = "";
+    let stable = 0;
+    for (let frame = 0; frame < 180; frame++) {
+      await new Promise(requestAnimationFrame);
+      const { top, width, height } = viewport.getBoundingClientRect();
+      const current = [
+        top,
+        width,
+        height,
+        viewport.scrollTop,
+        viewport.scrollHeight,
+      ].join(",");
+      stable = current === previous ? stable + 1 : 0;
+      if (stable === 3) return;
+      previous = current;
+    }
+    throw new Error("Transcript did not settle");
+  });
 }
+
+async function atBottom(page: Page) {
+  await page.waitForFunction(() => {
+    const view = document.querySelector("#transcript");
+    return (
+      view &&
+      view.clientHeight > 0 &&
+      view.scrollHeight > view.clientHeight &&
+      Math.abs(view.scrollHeight - view.clientHeight - view.scrollTop) < 2
+    );
+  });
+  await settle(page);
+  assert.ok(Math.abs((await position(page)).bottom) < 2);
+}
+
 async function assertShell(page: Page) {
   const positions = await page.evaluate(() =>
     [
@@ -62,7 +92,6 @@ async function position(page: Page) {
     return {
       id: message?.dataset.entryId,
       offset: (message?.getBoundingClientRect().top ?? 0) - bounds.top,
-      scroll: viewport.scrollTop,
       bottom:
         viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop,
     };
@@ -70,7 +99,7 @@ async function position(page: Page) {
 }
 
 test("search, tabs, resizing and history loading retain the reading position without moving the shell", async () => {
-  const f = await fixture();
+  await using f = await fixture();
   const session = await f.service.create(randomUUID(), "表示位置の確認");
   const pi = await f.service.piConversation(session.id);
   for (let index = 0; index < 80; index++) {
@@ -91,21 +120,7 @@ test("search, tabs, resizing and history loading retain the reading position wit
       ctx,
     );
   }
-  const probe = portProbe();
-  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
-  const address = probe.address();
-  assert.ok(address && typeof address !== "string");
-  const port = address.port;
-  await new Promise<void>((done) => probe.close(() => done()));
-  const origin = `http://127.0.0.1:${port}`;
-  f.config.server.origins = [origin];
-  const server = await createServer(f.service, resolve("dist/web") + "/");
-  await server.listen({ host: "127.0.0.1", port });
-  const browser = await chromium.launch({
-    headless: true,
-    args: ["--no-sandbox"],
-  });
-  try {
+  await withBrowser(f.service, async ({ browser, origin }) => {
     for (const width of [1000, 390]) {
       const page = await browser.newPage({
         viewport: { width, height: 900 },
@@ -123,11 +138,7 @@ test("search, tabs, resizing and history loading retain the reading position wit
         .getByRole("button", { name: "表示位置の確認", exact: true })
         .click();
       await page.locator(".message").first().waitFor();
-      await settle(page);
-      assert.ok(
-        (await position(page)).bottom < 2,
-        "Initial history opens at the bottom",
-      );
+      await atBottom(page);
       await page.locator("#message").fill("未送信の下書き");
       await page
         .getByRole("button", { name: "会話内を検索", exact: true })
@@ -138,9 +149,10 @@ test("search, tabs, resizing and history loading retain the reading position wit
       });
       await search.getByRole("searchbox").fill("位置確認 065");
       await search.locator(".search-result").click();
+      const selected = page.locator(".search-current");
+      await selected.filter({ hasText: "位置確認 065" }).waitFor();
       await settle(page);
       await assertShell(page);
-      const selected = page.locator(".search-current");
       assert.equal(await selected.count(), 1);
       const before = await selected.evaluate(
         (node) => node.getBoundingClientRect().top,
@@ -148,6 +160,7 @@ test("search, tabs, resizing and history loading retain the reading position wit
       await search
         .getByRole("button", { name: "検索を閉じる", exact: true })
         .click();
+      await search.waitFor({ state: "hidden" });
       await settle(page);
       await assertShell(page);
       assert.ok(
@@ -167,17 +180,21 @@ test("search, tabs, resizing and history loading retain the reading position wit
         "message",
       );
       const reading = await position(page);
+      assert.ok(reading.id);
+      const assertReading = async (action: string) => {
+        await settle(page);
+        const current = await position(page);
+        assert.equal(current.id, reading.id, action);
+        assert.ok(
+          Math.abs(current.offset - reading.offset) < 2,
+          `${action}: expected offset ${reading.offset}, got ${current.offset}`,
+        );
+        await assertShell(page);
+      };
       await page.getByRole("tab", { name: "ファイル", exact: true }).click();
-      await settle(page);
+      await page.locator("#transcript").waitFor({ state: "hidden" });
       await page.getByRole("tab", { name: "会話", exact: true }).click();
-      await settle(page);
-      await assertShell(page);
-      assert.equal(
-        (await position(page)).id,
-        reading.id,
-        "Tabs retain the reading position",
-      );
-      assert.ok(Math.abs((await position(page)).offset - reading.offset) < 2);
+      await assertReading("Tabs retain the reading position");
       const toggle =
         width < 768 ? "ナビゲーションを開く" : "ナビゲーションを閉じる";
       await page.getByRole("button", { name: toggle, exact: true }).click();
@@ -187,32 +204,15 @@ test("search, tabs, resizing and history loading retain the reading position wit
         await page
           .getByRole("button", { name: "ナビゲーションを開く", exact: true })
           .click();
-      await settle(page);
-      await assertShell(page);
-      assert.equal(
-        (await position(page)).id,
-        reading.id,
-        "Sidebar round trip retains the reading position",
-      );
-      assert.ok(Math.abs((await position(page)).offset - reading.offset) < 2);
+      await assertReading("Sidebar round trip retains the reading position");
       await page.setViewportSize({ width, height: 680 });
       await settle(page);
       await page.setViewportSize({ width, height: 900 });
-      await settle(page);
-      assert.equal(
-        (await position(page)).id,
-        reading.id,
-        "Window resizing retains the reading position",
-      );
+      await assertReading("Window resizing retains the reading position");
       await page.locator("#message").fill("複数行の下書き\n".repeat(6));
       await settle(page);
       await page.locator("#message").fill("未送信の下書き");
-      await settle(page);
-      assert.equal(
-        (await position(page)).id,
-        reading.id,
-        "Composer resizing retains the reading position",
-      );
+      await assertReading("Composer resizing retains the reading position");
       if (width < 768)
         await page
           .getByRole("button", { name: "ナビゲーションを開く", exact: true })
@@ -220,14 +220,7 @@ test("search, tabs, resizing and history loading retain the reading position wit
       await page.getByRole("button", { name: "設定", exact: true }).click();
       await page.getByRole("button", { name: "記憶", exact: true }).click();
       await returnToSession(page);
-      await settle(page);
-      await assertShell(page);
-      assert.equal(
-        (await position(page)).id,
-        reading.id,
-        "Settings retain the reading position",
-      );
-      assert.ok(Math.abs((await position(page)).offset - reading.offset) < 2);
+      await assertReading("Settings retain the reading position");
       assert.equal(
         await page.locator("#message").inputValue(),
         "未送信の下書き",
@@ -235,40 +228,37 @@ test("search, tabs, resizing and history loading retain the reading position wit
       await page
         .getByRole("button", { name: "最新のメッセージへ", exact: true })
         .click();
-      await settle(page);
-      assert.ok(
-        (await position(page)).bottom < 2,
-        "Explicit latest-message navigation still works",
-      );
+      await atBottom(page);
       await page
         .getByRole("button", { name: "会話内を検索", exact: true })
         .click();
       await search.getByRole("searchbox").press("Escape");
-      await settle(page);
-      assert.ok(
-        (await position(page)).bottom < 2,
-        "Search at the latest message stays at the bottom",
-      );
+      await search.waitFor({ state: "hidden" });
+      await atBottom(page);
       await page
         .getByRole("button", { name: "会話内を検索", exact: true })
         .click();
       await search.getByRole("searchbox").fill("位置確認 005");
-      await settle(page);
-      for (
-        let attempt = 0;
-        attempt < 3 && !(await search.locator(".search-result").count());
-        attempt++
-      ) {
-        await search
-          .getByRole("button", { name: "さらに検索", exact: true })
-          .click();
-        await settle(page);
+      const result = search
+        .locator(".search-result")
+        .filter({ hasText: "位置確認 005" });
+      const more = search.getByRole("button", {
+        name: "さらに検索",
+        exact: true,
+        disabled: false,
+      });
+      for (let attempt = 0; attempt < 3; attempt++) {
+        await result.or(more).first().waitFor();
+        if (await result.isVisible()) break;
+        await more.click();
       }
-      await search.locator(".search-result").click();
+      await result.click();
+      await selected.filter({ hasText: "位置確認 005" }).waitFor();
       await settle(page);
       await assertShell(page);
       assert.match((await selected.textContent()) ?? "", /位置確認 005/);
       await search.getByRole("searchbox").press("Escape");
+      await search.waitFor({ state: "hidden" });
       await settle(page);
       await assertShell(page);
       assert.equal(await search.count(), 0);
@@ -281,6 +271,7 @@ test("search, tabs, resizing and history loading retain the reading position wit
         .getByRole("button", { name: "表示位置の確認", exact: true })
         .click();
       await page.locator(".message").first().waitFor();
+      await atBottom(page);
       await page.locator("#transcript").evaluate((node) => {
         node.scrollTop = 80;
       });
@@ -313,9 +304,5 @@ test("search, tabs, resizing and history loading retain the reading position wit
       assert.deepEqual(errors, []);
       await page.close();
     }
-  } finally {
-    await browser.close();
-    await server.close();
-    await f.service.close();
-  }
+  });
 });

@@ -3,20 +3,19 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { createServer as portProbe } from "node:net";
-import { chromium } from "playwright";
+import { withBrowser } from "./browser.js";
 import { answer, call, fixture } from "../support.js";
 import { skillsFixture } from "../skills-fixture.js";
-import { createServer } from "../../src/server.js";
 
-test("Skills settings import folders, edit and delete with validation in light, dark and narrow layouts", async () => {
+test("Skills settings import folders, edit and delete with validation in light, dark and narrow layouts", async (t) => {
   const s = await skillsFixture();
+  t.after(() => rm(s.root, { recursive: true, force: true }));
   await s.add(
     "pdf-processing",
     "name: pdf-processing\ndescription: PDF からテキストを抽出\ncompatibility: Python 3",
   );
   await s.add("invalid", "name: invalid\ndescription: ''");
-  const f = await fixture(
+  await using f = await fixture(
     [
       call("skill_save", {
         name: "release-checklist",
@@ -29,24 +28,11 @@ test("Skills settings import folders, edit and delete with validation in light, 
     { root: s.root, skills: s.loader },
   );
   const session = await f.service.create(randomUUID(), "リリース手順の整理");
-  const probe = portProbe();
-  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
-  const address = probe.address();
-  assert.ok(address && typeof address !== "string");
-  const port = address.port;
-  await new Promise<void>((done) => probe.close(() => done()));
-  const origin = `http://127.0.0.1:${port}`;
-  f.config.server.origins = [origin];
-  const server = await createServer(f.service, resolve("dist/web") + "/");
-  await server.listen({ host: "127.0.0.1", port });
-  const browser = await chromium.launch({
-    headless: true,
-    args: ["--no-sandbox"],
-  });
-  const page = await browser.newPage();
-  const errors: string[] = [];
-  page.on("pageerror", (e) => errors.push(e.message));
-  try {
+  await withBrowser(f.service, async ({ browser, origin }) => {
+    const page = await browser.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+
     await page.goto(origin);
     await page
       .locator(`[data-session-id="${session.id}"] .conversation-item`)
@@ -213,10 +199,5 @@ test("Skills settings import folders, edit and delete with validation in light, 
       .getByText("pdf-processing", { exact: true })
       .waitFor({ state: "hidden" });
     assert.deepEqual(errors, []);
-  } finally {
-    await browser.close();
-    await server.close();
-    await f.service.close();
-    await rm(s.root, { recursive: true });
-  }
+  });
 });

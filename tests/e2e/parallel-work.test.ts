@@ -1,18 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chromium } from "playwright";
+import { withBrowser } from "./browser.js";
 import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import {
   fauxAssistantMessage,
   type FauxResponseFactory,
 } from "@earendil-works/pi-ai";
-import { createServer } from "../../src/server.js";
 import { workFixture } from "../parallel-work-fixture.js";
 import { call, answer, until } from "../support.js";
 
 test("pause, resume, review a failed diff, repair one file and export the checked bytes from the work card", async () => {
-  const f = await workFixture();
+  await using f = await workFixture();
   // A long diagnostic should scroll inside the log, not widen the chat.
   f.plan.check = `if ! (${f.plan.check}); then echo '${"diagnostic".repeat(30)}'; exit 1; fi`;
   let release!: () => void;
@@ -34,12 +33,8 @@ test("pause, resume, review a failed diff, repair one file and export the checke
     generate,
     answer("担当の変更を保存しました"),
   ]);
-  const origin = "http://127.0.0.1:3797";
-  f.config.server.origins = [origin];
-  const app = await createServer(f.service, resolve("dist/web") + "/");
-  await app.listen({ host: "127.0.0.1", port: 3797 });
-  const browser = await chromium.launch({ args: ["--no-sandbox"] });
-  try {
+  await withBrowser(f.service, async ({ browser, origin, cleanup }) => {
+    cleanup.defer(release);
     const page = await browser.newPage({ colorScheme: "dark" });
     await page.goto(origin);
     await page
@@ -117,10 +112,5 @@ test("pause, resume, review a failed diff, repair one file and export the checke
     await link.waitFor();
     await page.getByRole("tab", { name: "ファイル", exact: true }).click();
     await page.getByRole("link", { name: /changes\.patch/ }).waitFor();
-  } finally {
-    release();
-    await browser.close();
-    await app.close();
-    await f.service.close();
-  }
+  });
 });

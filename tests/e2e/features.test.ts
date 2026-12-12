@@ -2,16 +2,13 @@ import { returnToSession } from "./navigation.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
 import { mkdir } from "node:fs/promises";
-import { createServer as portProbe } from "node:net";
-import { chromium } from "playwright";
+import { withBrowser } from "./browser.js";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import { createServer } from "../../src/server.js";
 import { fixture, answer, call, until } from "../support.js";
 
 test("session actions, drafts, history search and explicit edit/regenerate/fork work through the real browser", async () => {
-  const f = await fixture([
+  await using f = await fixture([
     answer(
       "保存済みの応答\n\n```javascript\nconst greeting = '<script>unsafe()</script>';\n```\n",
     ),
@@ -22,36 +19,23 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
   await until(
     async () => (await f.service.conversation(a.id)).status === "idle",
   );
-  const probe = portProbe();
-  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
-  const address = probe.address();
-  assert.ok(address && typeof address !== "string");
-  const port = address.port;
-  await new Promise<void>((done) => probe.close(() => done()));
-  const origin = `http://127.0.0.1:${port}`;
-  f.config.server.origins = [origin];
-  const server = await createServer(f.service, resolve("dist/web") + "/");
-  await server.listen({ host: "127.0.0.1", port });
-  const browser = await chromium.launch({
-    headless: true,
-    args: ["--no-sandbox"],
-  });
-  const context = await browser.newContext({
-    reducedMotion: "reduce",
-    timezoneId: "Asia/Tokyo",
-    permissions: ["clipboard-read", "clipboard-write"],
-    viewport: { width: 1360, height: 960 },
-  });
-  const page = await context.newPage();
-  const errors: string[] = [];
-  let subscriptions = 0;
-  page.on("request", (request) => {
-    if (request.url().endsWith("/events")) subscriptions++;
-  });
-  page.on("pageerror", (error) => errors.push(error.message));
-  const row = (id: string) => page.locator(`[data-session-id="${id}"]`);
-  const more = (id: string) => row(id).locator(".session-more").click();
-  try {
+  await withBrowser(f.service, async ({ browser, origin }) => {
+    const context = await browser.newContext({
+      reducedMotion: "reduce",
+      timezoneId: "Asia/Tokyo",
+      permissions: ["clipboard-read", "clipboard-write"],
+      viewport: { width: 1360, height: 960 },
+    });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    let subscriptions = 0;
+    page.on("request", (request) => {
+      if (request.url().endsWith("/events")) subscriptions++;
+    });
+    page.on("pageerror", (error) => errors.push(error.message));
+    const row = (id: string) => page.locator(`[data-session-id="${id}"]`);
+    const more = (id: string) => row(id).locator(".session-more").click();
+
     await page.goto(origin);
     await row(a.id).locator(".conversation-item").click();
     await page.getByText("保存済みの応答", { exact: true }).waitFor();
@@ -787,10 +771,5 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
       await page.setViewportSize({ width: 1360, height: 960 });
     }
     assert.deepEqual(errors, []);
-  } finally {
-    await context.close();
-    await browser.close();
-    await server.close();
-    await f.service.close();
-  }
+  });
 });

@@ -1,17 +1,15 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
-import { chromium } from "playwright";
-import { createServer } from "../../src/server.js";
+import { withBrowser } from "./browser.js";
 import { answer, fixture } from "../support.js";
 import { returnToSession } from "./navigation.js";
 
 test("Auto is configured from saved models and remains selected after an answer and reload", async () => {
   const connectionId = randomUUID();
   const calls: string[] = [];
-  const f = await fixture([answer("猫は英語で cat です。")], {
+  await using f = await fixture([answer("猫は英語で cat です。")], {
     classifyRoute: async (_config, request, rules) => {
       calls.push(request);
       return rules.find((rule) => rule.condition === "短い翻訳・文章の整形")
@@ -32,26 +30,17 @@ test("Auto is configured from saved models and remains selected after an answer 
     instructions: "",
     limits: { modelRequests: 10, runSeconds: 60, commandSeconds: 10 },
   });
-  const probe = await createServer(f.service);
-  const origin = await probe.listen({ host: "127.0.0.1", port: 0 });
-  await probe.close();
-  f.config.server.origins = [origin];
-  const server = await createServer(f.service, resolve("dist/web") + "/");
-  await server.listen({
-    host: "127.0.0.1",
-    port: Number(new URL(origin).port),
-  });
-  const browser = await chromium.launch({ args: ["--no-sandbox"] });
-  const page = await browser.newPage({
-    viewport: { width: 1280, height: 900 },
-    colorScheme: "light",
-  });
-  const picker = page.getByRole("button", {
-    name: "使用するモデル",
-    exact: true,
-  });
-  const screenshots = process.env.AGENT_AUTO_SCREENSHOTS;
-  try {
+  await withBrowser(f.service, async ({ browser, origin }) => {
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 900 },
+      colorScheme: "light",
+    });
+    const picker = page.getByRole("button", {
+      name: "使用するモデル",
+      exact: true,
+    });
+    const screenshots = process.env.AGENT_AUTO_SCREENSHOTS;
+
     await page.goto(origin);
     await page.getByRole("button", { name: "設定", exact: true }).click();
     const panel = page
@@ -193,10 +182,5 @@ test("Auto is configured from saved models and remains selected after an answer 
         path: join(screenshots, "auto-samples-conversation.png"),
         animations: "disabled",
       });
-  } finally {
-    await browser.close();
-    await server.close();
-    await f.service.close();
-    await rm(f.root, { recursive: true, force: true });
-  }
+  });
 });

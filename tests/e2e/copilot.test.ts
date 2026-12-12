@@ -1,15 +1,13 @@
 import { returnToSession } from "./navigation.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
-import { mkdir, rm } from "node:fs/promises";
-import { chromium } from "playwright";
+import { mkdir } from "node:fs/promises";
+import { withBrowser } from "./browser.js";
 import { fixture } from "../support.js";
-import { createServer } from "../../src/server.js";
 
 test("Copilot device UI, reauthentication, disconnect and model picker in light and dark", async () => {
   let approve!: () => void;
-  const f = await fixture([], {
+  await using f = await fixture([], {
     modelCatalog: async () => ["gpt-4.1"],
     modelOAuth: {
       name: "Fixture Copilot",
@@ -51,26 +49,14 @@ test("Copilot device UI, reauthentication, disconnect and model picker in light 
       },
     },
   });
-  const initial = await createServer(f.service, resolve("dist/web") + "/");
-  await initial.listen({ host: "127.0.0.1", port: 0 });
-  const address = initial.server.address();
-  assert.ok(address && typeof address !== "string");
-  await initial.close();
-  const origin = `http://127.0.0.1:${address.port}`;
-  f.config.server.origins = [origin];
-  const server = await createServer(f.service, resolve("dist/web") + "/");
-  await server.listen({ host: "127.0.0.1", port: address.port });
-  const browser = await chromium.launch({
-    headless: true,
-    args: ["--no-sandbox"],
-  });
-  const page = await browser.newPage({
-    viewport: { width: 1280, height: 900 },
-    colorScheme: "light",
-  });
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  try {
+  await withBrowser(f.service, async ({ browser, origin }) => {
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 900 },
+      colorScheme: "light",
+    });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+
     await page.goto(origin);
     await page.getByRole("button", { name: "設定", exact: true }).click();
     await page.getByRole("button", { name: "追加", exact: true }).click();
@@ -163,10 +149,5 @@ test("Copilot device UI, reauthentication, disconnect and model picker in light 
       .getByText("選択できるモデルがありません", { exact: true })
       .waitFor();
     assert.deepEqual(errors, []);
-  } finally {
-    await browser.close();
-    await server.close();
-    await f.service.close();
-    await rm(f.root, { recursive: true, force: true });
-  }
+  });
 });

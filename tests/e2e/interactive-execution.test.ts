@@ -1,17 +1,15 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { rm, writeFile } from "node:fs/promises";
-import { createServer as portProbe } from "node:net";
-import { join, resolve } from "node:path";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
-import { chromium, type Browser } from "playwright";
+import { withBrowser } from "./browser.js";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { createServer } from "../../src/server.js";
 import { call, fixture, until } from "../support.js";
 
-test("the conversation displays live command output and submits a choice without discarding a draft", async (t) => {
+test("the conversation displays live command output and submits a choice without discarding a draft", async () => {
   let resumes = 0;
-  const f = await fixture([
+  await using f = await fixture([
     call("bash_start", {
       command:
         "echo first-log; while [ ! -f attachments/release ]; do sleep .1; done; echo later-log; exec sleep 30",
@@ -37,25 +35,11 @@ test("the conversation displays live command output and submits a choice without
     },
   ]);
   let allowQuestion = false;
-  t.after(async () => {
-    allowQuestion = true;
-    await f.service.close();
-    await rm(f.root, { recursive: true, force: true });
-  });
   const { id } = await f.service.create(randomUUID(), "Interactive tools");
-  const probe = portProbe();
-  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
-  const address = probe.address();
-  assert.ok(address && typeof address !== "string");
-  const { port } = address;
-  await new Promise<void>((done) => probe.close(() => done()));
-  const origin = `http://127.0.0.1:${port}`;
-  f.config.server.origins = [origin];
-  const app = await createServer(f.service, resolve("dist/web") + "/");
-  await app.listen({ host: "127.0.0.1", port });
-  let browser: Browser | undefined;
-  try {
-    browser = await chromium.launch({ args: ["--no-sandbox"] });
+  await withBrowser(f.service, async ({ browser, origin, cleanup }) => {
+    cleanup.defer(() => {
+      allowQuestion = true;
+    });
     const page = await browser.newPage({ colorScheme: "dark" });
     await page.goto(origin);
     const session = page.locator(
@@ -162,8 +146,5 @@ test("the conversation displays live command output and submits a choice without
     assert.equal(await choose.count(), 0);
     assert.equal(resumes, 1);
     assert.equal(submissions.length, 2);
-  } finally {
-    await browser?.close();
-    await app.close();
-  }
+  });
 });

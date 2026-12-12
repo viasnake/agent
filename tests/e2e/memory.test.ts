@@ -2,56 +2,40 @@ import { returnToSession } from "./navigation.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
 import { mkdir } from "node:fs/promises";
-import { createServer as portProbe } from "node:net";
-import { chromium } from "playwright";
+import { withBrowser } from "./browser.js";
 import { fixture, answer, until } from "../support.js";
-import { createServer } from "../../src/server.js";
 
 test("memory settings and inline session search preserve conflicts, sources and drafts across screen sizes", async () => {
-  const f = await fixture([answer("認証の設定を確認しました")]);
+  await using f = await fixture([answer("認証の設定を確認しました")]);
   const source = await f.service.create(randomUUID(), "認証の作業");
   const other = await f.service.create(randomUUID(), "別のセッション");
   await f.service.send(source.id, randomUUID(), "認証を確認して");
   await until(
     async () => (await f.service.conversation(source.id)).status === "idle",
   );
-  const probe = portProbe();
-  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
-  const address = probe.address();
-  assert.ok(address && typeof address !== "string");
-  const port = address.port;
-  await new Promise<void>((done) => probe.close(() => done()));
-  const origin = `http://127.0.0.1:${port}`;
-  f.config.server.origins = [origin];
-  const server = await createServer(f.service, resolve("dist/web") + "/");
-  await server.listen({ host: "127.0.0.1", port });
-  const browser = await chromium.launch({
-    headless: true,
-    args: ["--no-sandbox"],
-  });
-  const page = await browser.newPage({
-    viewport: { width: 1280, height: 900 },
-    timezoneId: "Asia/Tokyo",
-    reducedMotion: "reduce",
-  });
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  const row = (id: string) =>
-    page.locator(`[data-session-id="${id}"] .conversation-item`);
-  const panel = page.locator(".memory-content");
-  const close = () => returnToSession(page);
-  const openMemory = async () => {
-    if ((page.viewportSize()?.width ?? 1280) < 768) {
-      await page
-        .getByRole("button", { name: "ナビゲーションを開く", exact: true })
-        .click();
-    }
-    await page.getByRole("button", { name: "設定", exact: true }).click();
-    await page.getByRole("button", { name: "記憶", exact: true }).click();
-  };
-  try {
+  await withBrowser(f.service, async ({ browser, origin }) => {
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 900 },
+      timezoneId: "Asia/Tokyo",
+      reducedMotion: "reduce",
+    });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const row = (id: string) =>
+      page.locator(`[data-session-id="${id}"] .conversation-item`);
+    const panel = page.locator(".memory-content");
+    const close = () => returnToSession(page);
+    const openMemory = async () => {
+      if ((page.viewportSize()?.width ?? 1280) < 768) {
+        await page
+          .getByRole("button", { name: "ナビゲーションを開く", exact: true })
+          .click();
+      }
+      await page.getByRole("button", { name: "設定", exact: true }).click();
+      await page.getByRole("button", { name: "記憶", exact: true }).click();
+    };
+
     await page.goto(origin);
     await row(source.id).click();
     await page.getByText("認証の設定を確認しました", { exact: true }).waitFor();
@@ -239,9 +223,5 @@ test("memory settings and inline session search preserve conflicts, sources and 
     );
     assert.deepEqual(errors, []);
     assert.equal(f.faux.state.callCount, 1);
-  } finally {
-    await browser.close();
-    await server.close();
-    await f.service.close();
-  }
+  });
 });

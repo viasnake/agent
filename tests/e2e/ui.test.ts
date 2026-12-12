@@ -1,13 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { createServer as portProbe } from "node:net";
-import { chromium, type Locator } from "playwright";
+import { mkdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { Locator } from "playwright";
+import { withBrowser } from "./browser.js";
 import sharp from "sharp";
 import { fixture, answer, call, until } from "../support.js";
-import { createServer } from "../../src/server.js";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import {
   fauxAssistantMessage,
@@ -121,35 +119,23 @@ printf 'CSV verified'`,
       ].join("\n\n"),
     ),
   ];
-  const f = await fixture(responses, { commandSeconds: 60 });
-  const probe = portProbe();
-  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-  const address = probe.address();
-  assert.ok(address && typeof address !== "string");
-  const port = address.port;
-  await new Promise<void>((resolve) => probe.close(() => resolve()));
-  const origin = `http://127.0.0.1:${port}`;
-  f.config.server.origins = [origin];
-  const server = await createServer(f.service, resolve("dist/web") + "/");
-  await server.listen({ host: "127.0.0.1", port });
-  const browser = await chromium.launch({
-      headless: true,
-      args: ["--no-sandbox"],
-    }),
-    context = await browser.newContext({
+  await using f = await fixture(responses, { commandSeconds: 60 });
+  await withBrowser(f.service, async ({ browser, origin, cleanup }) => {
+    cleanup.defer(continueRun);
+    const context = await browser.newContext({
       acceptDownloads: true,
       colorScheme: "light",
       reducedMotion: "reduce",
       viewport: { width: 1440, height: 1000 },
     });
-  const page = await context.newPage();
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  let external = 0;
-  page.on("request", (request) => {
-    if (!request.url().startsWith(origin + "/")) external++;
-  });
-  try {
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    let external = 0;
+    page.on("request", (request) => {
+      if (!request.url().startsWith(origin + "/")) external++;
+    });
+
     await page.goto(origin);
     await page.locator("#message").waitFor();
     const bootstrap = await page.request.get(`${origin}/bootstrap.css`);
@@ -225,8 +211,11 @@ printf 'CSV verified'`,
     const downloadPromise = page.waitForEvent("download");
     await page.getByRole("link", { name: /clean.csv/ }).click();
     const download = await downloadPromise;
-    const path = await download.path();
-    assert.ok(path);
+    assert.equal(download.suggestedFilename(), "clean.csv");
+    assert.equal(
+      await readFile(await download.path(), "utf8"),
+      "name,total\nAlice,12\n",
+    );
     assert.equal(
       (await f.service.download(id, "outputs/clean.csv")).toString(),
       "name,total\nAlice,12\n",
@@ -630,15 +619,7 @@ printf 'CSV verified'`,
       "Live snapshots preserve loaded history without duplicating it",
     );
     assert.deepEqual(errors, []);
-    const home = await mkdtemp(join(tmpdir(), "agent-ui-download-"));
-    await download.saveAs(join(home, "clean.csv"));
-  } finally {
-    continueRun();
-    await context.close();
-    await browser.close();
-    await server.close();
-    await f.service.close();
-  }
+  });
 });
 
 test("conversation navigation preserves selection, ignores stale loads and contains failures in the thread", async () => {
@@ -647,7 +628,10 @@ test("conversation navigation preserves selection, ignores stale loads and conta
     models: [{ id: "faux-1" }],
   });
   faux.setResponses([answer("最初の応答")]);
-  const f = await fixture([], { provider: faux.provider, commandSeconds: 60 });
+  await using f = await fixture([], {
+    provider: faux.provider,
+    commandSeconds: 60,
+  });
   const { randomUUID } = await import("node:crypto");
   const creationReceipt = randomUUID();
   const a = await f.service.create(creationReceipt, "会話 A");
@@ -656,24 +640,11 @@ test("conversation navigation preserves selection, ignores stale loads and conta
   await until(
     async () => (await f.service.conversation(a.id)).status === "idle",
   );
-  const probe = portProbe();
-  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
-  const address = probe.address();
-  assert.ok(address && typeof address !== "string");
-  const port = address.port;
-  await new Promise<void>((resolve) => probe.close(() => resolve()));
-  const origin = `http://127.0.0.1:${port}`;
-  f.config.server.origins = [origin];
-  const server = await createServer(f.service, resolve("dist/web") + "/");
-  await server.listen({ host: "127.0.0.1", port });
-  const browser = await chromium.launch({
-    headless: true,
-    args: ["--no-sandbox"],
-  });
-  const page = await browser.newPage({ reducedMotion: "reduce" });
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  try {
+  await withBrowser(f.service, async ({ browser, origin }) => {
+    const page = await browser.newPage({ reducedMotion: "reduce" });
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+
     await page.goto(origin);
     const selectA = page.getByRole("button", { name: "会話 A", exact: true });
     const selectB = page.getByRole("button", { name: "会話 B", exact: true });
@@ -945,34 +916,16 @@ test("conversation navigation preserves selection, ignores stale loads and conta
     assert.equal(sessions.length, 2);
     assert.ok(sessions.every((session) => session.id !== a.id));
     assert.deepEqual(errors, []);
-  } finally {
-    await page.close();
-    await browser.close();
-    await server.close();
-    await f.service.close();
-  }
+  });
 });
 
 test("sidebar scrolling stays within the session list at short desktop and mobile heights", async () => {
-  const f = await fixture();
+  await using f = await fixture();
   for (let index = 0; index < 32; index++)
     await f.service.create(crypto.randomUUID(), `スクロール確認 ${index}`);
-  const probe = portProbe();
-  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
-  const address = probe.address();
-  assert.ok(address && typeof address !== "string");
-  const port = address.port;
-  await new Promise<void>((done) => probe.close(() => done()));
-  const origin = `http://127.0.0.1:${port}`;
-  f.config.server.origins = [origin];
-  const server = await createServer(f.service, resolve("dist/web") + "/");
-  await server.listen({ host: "127.0.0.1", port });
-  const browser = await chromium.launch({
-    headless: true,
-    args: ["--no-sandbox"],
-  });
-  const page = await browser.newPage({ reducedMotion: "reduce" });
-  try {
+  await withBrowser(f.service, async ({ browser, origin }) => {
+    const page = await browser.newPage({ reducedMotion: "reduce" });
+
     await page.goto(origin);
     await page.locator(".conversation-item").first().waitFor();
     for (const width of [1280, 390]) {
@@ -1025,9 +978,5 @@ test("sidebar scrolling stays within the session list at short desktop and mobil
         path: `test-results/sidebar-scroll-${width}.png`,
       });
     }
-  } finally {
-    await browser.close();
-    await server.close();
-    await f.service.close();
-  }
+  });
 });

@@ -2,27 +2,20 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { chromium } from "playwright";
-import { createServer } from "../../src/server.js";
+import { join } from "node:path";
+import { withBrowser } from "./browser.js";
 import { fixture, until } from "../support.js";
 import { TerminalRunner } from "../terminal-fixture.js";
 
 test(
   "real browser terminal handles hidden input, resize, Ctrl+C and tab close",
   { timeout: 40000 },
-  async () => {
+  async (t) => {
     const root = await mkdtemp(join(tmpdir(), "agent-terminal-browser-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
     const runner = new TerminalRunner(join(root, "work"));
-    const f = await fixture([], { root, runner });
-    const probe = await createServer(f.service);
-    const origin = await probe.listen({ host: "127.0.0.1", port: 0 });
-    await probe.close();
-    f.config.server.origins = [origin];
-    const app = await createServer(f.service, resolve("dist/web") + "/");
-    await app.listen({ host: "127.0.0.1", port: Number(new URL(origin).port) });
-    const browser = await chromium.launch({ args: ["--no-sandbox"] });
-    try {
+    await using f = await fixture([], { root, runner });
+    await withBrowser(f.service, async ({ browser, origin }) => {
       const context = await browser.newContext({ colorScheme: "light" });
       const page = await context.newPage();
       await page.goto(origin);
@@ -36,7 +29,13 @@ test(
       terminal.on("console", (entry) => {
         if (entry.type() === "error") errors.push(entry.text());
       });
-      await terminal.getByText("接続済み", { exact: true }).waitFor();
+      const status = terminal.locator("#status");
+      await status.filter({ hasNotText: "接続中…" }).waitFor();
+      assert.equal(
+        await status.innerText(),
+        "接続済み",
+        errors.join("\n") || undefined,
+      );
       const screen = terminal.locator(".xterm-rows");
       async function waitForLine(text: string) {
         await until(
@@ -47,7 +46,7 @@ test(
           7000,
         ).catch(async (error) => {
           throw new Error(
-            `Expected line: ${text}\n${await terminal.locator("#status").innerText()}\n${await screen.innerText()}\n${errors.join("\n")}`,
+            `Expected line: ${text}\n${await status.innerText()}\n${await screen.innerText()}\n${errors.join("\n")}`,
             { cause: error },
           );
         });
@@ -109,11 +108,6 @@ test(
         "未送信の下書き",
       );
       assert.deepEqual(errors, []);
-    } finally {
-      await browser.close();
-      await app.close();
-      await f.service.close();
-      await rm(root, { recursive: true, force: true });
-    }
+    });
   },
 );

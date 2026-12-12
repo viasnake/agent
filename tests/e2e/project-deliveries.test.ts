@@ -1,17 +1,15 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { rm, writeFile } from "node:fs/promises";
-import { createServer as portProbe } from "node:net";
 import { resolve } from "node:path";
 import { test } from "node:test";
-import { chromium, type Browser } from "playwright";
-import { createServer } from "../../src/server.js";
+import { withBrowser } from "./browser.js";
 import { answer, call, fixture, until } from "../support.js";
 
-test("a project keeps the original Markdown and its evidence available after a follow-up directive", async (t) => {
+test("a project keeps the original Markdown and its evidence available after a follow-up directive", async () => {
   const body = "### 問い合わせ窓口\n請求番号と発行日を添えてください。";
   const path = "outputs/contacts.csv";
-  const f = await fixture([
+  await using f = await fixture([
     call("write", { path, content: "invoice,date" }),
     call("project_report", {
       files: [path],
@@ -26,10 +24,6 @@ test("a project keeps the original Markdown and its evidence available after a f
     ),
     answer("納品しました"),
   ]);
-  t.after(async () => {
-    await f.service.close();
-    await rm(f.root, { recursive: true, force: true });
-  });
   const { id } = await f.service.create(
     randomUUID(),
     "問い合わせ案内",
@@ -63,18 +57,7 @@ test("a project keeps the original Markdown and its evidence available after a f
   assert.equal(project.revision, 2);
   assert.equal(project.deliveryPost, undefined);
 
-  const probe = portProbe();
-  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
-  const address = probe.address();
-  assert.ok(address && typeof address !== "string");
-  await new Promise<void>((done) => probe.close(() => done()));
-  const origin = `http://127.0.0.1:${address.port}`;
-  f.config.server.origins = [origin];
-  const app = await createServer(f.service, resolve("dist/web") + "/");
-  await app.listen({ host: "127.0.0.1", port: address.port });
-  let browser: Browser | undefined;
-  try {
-    browser = await chromium.launch({ args: ["--no-sandbox"] });
+  await withBrowser(f.service, async ({ browser, origin }) => {
     const page = await browser.newPage({
       viewport: { width: 390, height: 844 },
       permissions: ["clipboard-read", "clipboard-write"],
@@ -158,8 +141,5 @@ test("a project keeps the original Markdown and its evidence available after a f
     await citedSource.waitFor();
     await proof.getByText("完了報告の詳細", { exact: true }).press("Space");
     await citedSource.waitFor({ state: "hidden" });
-  } finally {
-    await browser?.close();
-    await app.close();
-  }
+  });
 });

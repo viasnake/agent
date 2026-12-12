@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir } from "node:fs/promises";
+import { mkdtempDisposable, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -64,8 +64,12 @@ export async function fixture(
     commandSeconds?: number;
   } = {},
 ) {
+  await using resources = new AsyncDisposableStack();
   const root =
-    options.root ?? (await mkdtemp(join(tmpdir(), "agent-conversation-")));
+    options.root ??
+    resources.use(
+      await mkdtempDisposable(join(tmpdir(), "agent-conversation-")),
+    ).path;
   for (const name of ["control", "work"])
     await mkdir(join(root, name), { recursive: true, mode: 0o700 });
   const config: Config = {
@@ -99,7 +103,16 @@ export async function fixture(
     provider: options.noModel ? undefined : (options.provider ?? faux.provider),
     modelId: "faux-1",
   });
-  return { service, runner, root, config, faux };
+  resources.defer(() => service.close());
+  const cleanup = resources.move();
+  return {
+    service,
+    runner,
+    root,
+    config,
+    faux,
+    [Symbol.asyncDispose]: () => cleanup.disposeAsync(),
+  };
 }
 export async function until(check: () => Promise<boolean>, timeout = 15000) {
   const end = Date.now() + timeout;

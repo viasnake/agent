@@ -1,17 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
-import { chromium } from "playwright";
+import { withBrowser } from "./browser.js";
 import {
   fauxAssistantMessage,
   type FauxResponseFactory,
 } from "@earendil-works/pi-ai";
-import { createServer } from "../../src/server.js";
 import { fixture, call, answer, until } from "../support.js";
 
 test("one directive starts a project; the portfolio shows work and resumes a decision without opening its thread", async () => {
-  const f = await fixture();
+  await using f = await fixture();
   const first = await f.service.create(
     randomUUID(),
     "次回リリースの告知を準備",
@@ -119,12 +117,8 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
     answer('{"verdict":"accept","reason":"記録と一致"}'),
     answer("調査を完了しました。"),
   ]);
-  const origin = "http://127.0.0.1:3884";
-  f.config.server.origins = [origin];
-  const app = await createServer(f.service, resolve("dist/web") + "/");
-  await app.listen({ host: "127.0.0.1", port: 3884 });
-  const browser = await chromium.launch({ args: ["--no-sandbox"] });
-  try {
+  await withBrowser(f.service, async ({ browser, origin, cleanup }) => {
+    cleanup.defer(release);
     const page = await browser.newPage({
       viewport: { width: 1320, height: 900 },
       colorScheme: "light",
@@ -372,16 +366,11 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
     assert.equal(await memberReport.isVisible(), false);
     await assignment.locator(":scope > summary").press("Enter");
     await memberReport.waitFor();
-  } finally {
-    release();
-    await browser.close();
-    await app.close();
-    await f.service.close();
-  }
+  });
 });
 
 test("project timeline retains the reader's place, accepts a decision inline and restores progress on reload", async () => {
-  const f = await fixture();
+  await using f = await fixture();
   const { id } = await f.service.create(
     randomUUID(),
     "請求書の二重発行を調査",
@@ -449,12 +438,8 @@ test("project timeline retains the reader's place, accepts a decision inline and
       },
     }),
   ]);
-  const origin = "http://127.0.0.1:3886";
-  f.config.server.origins = [origin];
-  const app = await createServer(f.service, resolve("dist/web") + "/");
-  await app.listen({ host: "127.0.0.1", port: 3886 });
-  const browser = await chromium.launch({ args: ["--no-sandbox"] });
-  try {
+  await withBrowser(f.service, async ({ browser, origin, cleanup }) => {
+    cleanup.defer(release);
     await f.service.send(
       id,
       randomUUID(),
@@ -646,16 +631,11 @@ test("project timeline retains the reader's place, accepts a decision inline and
         .count(),
       0,
     );
-  } finally {
-    release();
-    await browser.close();
-    await app.close();
-    await f.service.close();
-  }
+  });
 });
 
-test("mobile project questions keep their explanations, errors and unsent answers with the right project", async (t) => {
-  const f = await fixture();
+test("mobile project questions keep their explanations, errors and unsent answers with the right project", async () => {
+  await using f = await fixture();
   const question = "更新をいつ配信しますか？";
   const context =
     "同じ時間帯に多数の端末を更新すると、現場の負荷が変わります。";
@@ -676,7 +656,6 @@ test("mobile project questions keep their explanations, errors and unsent answer
     undefined,
     true,
   );
-  t.after(() => f.service.close());
   f.faux.setResponses([
     call("request_user_input", {
       question,
@@ -698,12 +677,7 @@ test("mobile project questions keep their explanations, errors and unsent answer
   await f.service.send(second.id, randomUUID(), "検証手順を準備してください");
   await until(async () => !!(await f.service.view(second.id)).question);
 
-  const origin = "http://127.0.0.1:3887";
-  f.config.server.origins = [origin];
-  const app = await createServer(f.service, resolve("dist/web") + "/");
-  await app.listen({ host: "127.0.0.1", port: 3887 });
-  const browser = await chromium.launch({ args: ["--no-sandbox"] });
-  try {
+  await withBrowser(f.service, async ({ browser, origin }) => {
     const page = await browser.newPage({
       viewport: { width: 320, height: 760 },
       hasTouch: true,
@@ -869,16 +843,13 @@ test("mobile project questions keep their explanations, errors and unsent answer
     await original.locator("summary").click();
     await original.getByText(response, { exact: true }).waitFor();
     assert.ok((await original.innerText()).includes(description));
-  } finally {
-    await browser.close();
-    await app.close();
-  }
+  });
 });
 
-test("a project directive survives a lost acknowledgement, reload and a stale edit without duplicate admission", async (t) => {
+test("a project directive survives a lost acknowledgement, reload and a stale edit without duplicate admission", async () => {
   const ask = () =>
     call("request_user_input", { question: "対象は？", options: ["西", "東"] });
-  const f = await fixture([ask()]);
+  await using f = await fixture([ask()]);
   const { id } = await f.service.create(
     randomUUID(),
     "集計",
@@ -886,63 +857,60 @@ test("a project directive survives a lost acknowledgement, reload and a stale ed
     undefined,
     true,
   );
-  const origin = "http://127.0.0.1:3889";
-  f.config.server.origins = [origin];
-  const app = await createServer(f.service, resolve("dist/web") + "/");
-  await app.listen({ host: "127.0.0.1", port: 3889 });
-  t.after(() => app.close());
-  const browser = await chromium.launch({ args: ["--no-sandbox"] });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
-  page.setDefaultTimeout(8000);
-  await page.goto(origin + "/?project=" + id);
-  const input = page.locator("#message");
-  const send = page.locator("#send");
-  const ids: string[] = [];
-  await page.route("**/messages", async (route) => {
-    ids.push(route.request().postDataJSON().requestId);
-    if (ids.length === 1) {
-      await route.fetch();
-      await route.abort();
-    } else await route.continue();
+  await withBrowser(f.service, async ({ browser, origin }) => {
+    const page = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+    });
+    page.setDefaultTimeout(8000);
+    await page.goto(origin + "/?project=" + id);
+    const input = page.locator("#message");
+    const send = page.locator("#send");
+    const ids: string[] = [];
+    await page.route("**/messages", async (route) => {
+      ids.push(route.request().postDataJSON().requestId);
+      if (ids.length === 1) {
+        await route.fetch();
+        await route.abort();
+      } else await route.continue();
+    });
+    const text = "東西の結果をまとめる";
+    await input.fill(text);
+    await send.click();
+    const first = async () => (await f.service.view(id)).question;
+    await until(async () => !!(await first()));
+    await until(async () => (await input.inputValue()) === text);
+    await page.reload();
+    await input.waitFor();
+    assert.equal(await input.inputValue(), text);
+    await send.click();
+    await until(async () => ids.length === 2);
+    assert.equal(ids[0], ids[1]);
+    assert.equal((await f.service.view(id)).project?.revision, 1);
+    await page.getByRole("button", { name: "依頼を変更する" }).click();
+    const kind = page.getByLabel("送信内容の種類");
+    assert.equal(await kind.inputValue(), "change");
+    await input.fill("集計の条件を変更");
+    f.faux.setResponses([ask()]);
+    const q = (await first())!;
+    await f.service.send(id, randomUUID(), "別の条件を指定", false, [], {
+      project: { intent: "change", revision: 1, questionId: q.entryId },
+    });
+    await until(async () => !!(await first()));
+    await page.getByText("現在の依頼に合わせる").waitFor();
+    await send.click();
+    await page
+      .getByText(
+        "依頼の状況が変わりました。内容を確認してから送信してください。",
+        { exact: true },
+      )
+      .first()
+      .waitFor();
+    assert.equal(await input.inputValue(), "集計の条件を変更");
+    assert.equal((await f.service.view(id)).project?.revision, 2);
+    assert.equal(
+      (await f.service.timeline(id)).posts.filter((p) => p.kind === "directive")
+        .length,
+      2,
+    );
   });
-  const text = "東西の結果をまとめる";
-  await input.fill(text);
-  await send.click();
-  const first = async () => (await f.service.view(id)).question;
-  await until(async () => !!(await first()));
-  await until(async () => (await input.inputValue()) === text);
-  await page.reload();
-  await input.waitFor();
-  assert.equal(await input.inputValue(), text);
-  await send.click();
-  await until(async () => ids.length === 2);
-  assert.equal(ids[0], ids[1]);
-  assert.equal((await f.service.view(id)).project?.revision, 1);
-  await page.getByRole("button", { name: "依頼を変更する" }).click();
-  const kind = page.getByLabel("送信内容の種類");
-  assert.equal(await kind.inputValue(), "change");
-  await input.fill("集計の条件を変更");
-  f.faux.setResponses([ask()]);
-  const q = (await first())!;
-  await f.service.send(id, randomUUID(), "別の条件を指定", false, [], {
-    project: { intent: "change", revision: 1, questionId: q.entryId },
-  });
-  await until(async () => !!(await first()));
-  await page.getByText("現在の依頼に合わせる").waitFor();
-  await send.click();
-  await page
-    .getByText(
-      "依頼の状況が変わりました。内容を確認してから送信してください。",
-      { exact: true },
-    )
-    .first()
-    .waitFor();
-  assert.equal(await input.inputValue(), "集計の条件を変更");
-  assert.equal((await f.service.view(id)).project?.revision, 2);
-  assert.equal(
-    (await f.service.timeline(id)).posts.filter((p) => p.kind === "directive")
-      .length,
-    2,
-  );
 });
