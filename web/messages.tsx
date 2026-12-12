@@ -36,14 +36,12 @@ const LinkedImage = createContext(false);
 
 export function conversationThread(entries: Entry[], view: View | null) {
   // Keep durable entry IDs for message actions, including when older pages load.
-  const history = [...entries]
-    .sort((a, b) => a.id - b.id)
-    .flatMap((entry) =>
-      entry.messages.map((message, index) => ({
-        id: `${entry.id}-${index}`,
-        message,
-      })),
-    );
+  const history = entries.toReversed().flatMap((entry) =>
+    entry.messages.map((message, index) => ({
+      id: `${entry.id}-${index}`,
+      message,
+    })),
+  );
   type Call = Message["toolCalls"][number];
   const unanswered = new Map<string, Call>();
   const results = new Map<Call, Message>();

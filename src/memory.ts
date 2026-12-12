@@ -6,6 +6,8 @@ import type { AgentService } from "./service.js";
 import { ConversationsDoc } from "./state.js";
 import { AppError, hash } from "./security.js";
 import {
+  decodeCursor,
+  encodeCursor,
   isConversationMessage,
   messageText,
   recordedMessages,
@@ -177,8 +179,7 @@ export class SessionMemory {
   async list() {
     const notes =
       (await this.service.harness.snapshot(MemoriesDoc, ctx))?.notes ?? [];
-    const sessions = await this.service.list();
-    const visible = new Set(sessions.map((session) => session.id));
+    const visible = await this.service.visibleSessionIds();
     return notes
       .filter((note) => visibleNote(note, visible))
       .map(({ requestHash: _, sourceSessionIds: _sources, ...note }) => ({
@@ -191,7 +192,7 @@ export class SessionMemory {
   async save(input: z.infer<typeof memoryInput>) {
     const value = memoryInput.parse(input);
     value.text = this.service.redact(value.text);
-    await this.service.list();
+    this.service.assertHealthy();
     if (value.source?.entryId) {
       const session = await this.service.conversation(value.source.sessionId);
       const pi = await this.service.harness.conversation(session.piId, ctx);
@@ -306,7 +307,7 @@ export class SessionMemory {
     const update = mutation.type === "update" ? mutation : undefined;
     const source = update?.source;
     const merge = update?.merge ?? [];
-    await this.service.list();
+    this.service.assertHealthy();
     await this.service.harness.commit(async (tx) => {
       const sessions = (await tx.doc(ConversationsDoc)).conversations;
       const visible = new Set(
@@ -414,16 +415,9 @@ export class SessionMemory {
         filter: z.literal(filter),
       })
       .strict();
-    let start: z.infer<typeof cursorSchema> | undefined;
-    if (value.cursor) {
-      try {
-        start = cursorSchema.parse(
-          JSON.parse(Buffer.from(value.cursor, "base64url").toString()),
-        );
-      } catch {
-        throw new AppError(400, "検索位置が不正です");
-      }
-    }
+    let start = value.cursor
+      ? decodeCursor(value.cursor, cursorSchema)
+      : undefined;
     const sessions = (await this.service.list())
       .filter(
         (session) =>
@@ -491,14 +485,10 @@ export class SessionMemory {
           ? { sessionId: sessions[index]!.id, filter }
           : undefined;
       }
-      next = start
-        ? Buffer.from(JSON.stringify(start)).toString("base64url")
-        : null;
+      next = encodeCursor(start);
     }
     // Check visibility again after asynchronous reads, including concurrent deletions.
-    const visible = new Set(
-      (await this.service.list()).map((session) => session.id),
-    );
+    const visible = await this.service.visibleSessionIds();
     return {
       matches: matches.filter((match) => visible.has(match.sessionId)),
       cursor: next,

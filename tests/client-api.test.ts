@@ -72,14 +72,21 @@ test("manual retry after a lost response reuses both same-name uploads and the m
     globalThis,
     "fetch",
     async (path: string, init: RequestInit) => {
-      const serialized = String(init.body);
-      const body = JSON.parse(serialized);
-      if (path.endsWith("/uploads")) {
-        uploads.push(body.requestId);
+      const { pathname, searchParams } = new URL(path, "http://localhost");
+      if (pathname.endsWith("/uploads")) {
+        assert.equal(
+          new Headers(init.headers).get("Content-Type"),
+          "application/octet-stream",
+        );
+        assert.equal(init.body, files[uploads.length % 2]);
+        const id = searchParams.get("requestId")!;
+        assert.ok(id);
+        uploads.push(id);
         return Response.json({
-          path: `attachments/${body.requestId}-${body.name}`,
+          path: `attachments/${id}-${searchParams.get("name")}`,
         });
       }
+      const serialized = String(init.body);
       messages.push(serialized);
       if (messages.length === 1) throw new TypeError("Response lost");
       return Response.json({});

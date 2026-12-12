@@ -24,6 +24,7 @@ async function saveSettings(page: Page) {
     .locator(".notification")
     .filter({ hasText: "保存しました。" })
     .waitFor();
+  return (await response).request();
 }
 async function assertDropdowns(page: Page) {
   const controls = await page
@@ -491,7 +492,9 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
     await page
       .getByLabel("環境変数の値 2", { exact: true })
       .fill("extra-value");
-    await saveSettings(page);
+    const update = await saveSettings(page);
+    assert.ok(!update.postData()!.includes("browser-stdio-secret"));
+    assert.deepEqual(update.postDataJSON().mcp[0].envKeep, ["FIXTURE_KEY"]);
     assert.equal(
       f.service.settings.snapshot().mcp[0]!.env!.FIXTURE_KEY,
       "browser-stdio-secret",

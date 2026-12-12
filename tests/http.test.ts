@@ -164,16 +164,19 @@ test("local automatic session, Host/Origin/CSRF, idempotent requests, attachment
       payload,
     });
     assert.equal(duplicate.json().id, id);
-    const upload = await app.inject({
-      method: "POST",
-      url: `/api/conversations/${id}/uploads`,
-      headers,
-      payload: {
-        requestId: randomUUID(),
-        name: "test.csv",
-        data: Buffer.from("a,b\n1,2\n").toString("base64"),
-      },
-    });
+    const uploadUrl = `/api/conversations/${id}/uploads?requestId=${randomUUID()}`;
+    const sendFile = (name: string, data: Buffer) =>
+      app.inject({
+        method: "POST",
+        url: uploadUrl + "&name=" + encodeURIComponent(name),
+        headers: { ...headers, "content-type": "application/octet-stream" },
+        payload: data,
+      });
+    assert.equal(
+      (await sendFile("../blocked", Buffer.from("a"))).statusCode,
+      400,
+    );
+    const upload = await sendFile("test.csv", Buffer.from("a,b\n1,2\n"));
     assert.equal(upload.statusCode, 201);
     assert.match(upload.json().path, /attachments\//);
     const attachment = await app.inject({
@@ -235,6 +238,15 @@ test("local automatic session, Host/Origin/CSRF, idempotent requests, attachment
     );
     assert.equal((await f.service.list()).length, 1);
     const sessionUrl = `/api/conversations/${id}`;
+    for (const path of ["?cursor=bad", "/search?q=create&cursor=bad"]) {
+      const response = await app.inject({ url: sessionUrl + path, headers });
+      assert.equal(response.statusCode, 400);
+    }
+    const sessions = await app.inject({ url: "/api/conversations", headers });
+    const summary = sessions.json().conversations[0];
+    assert.equal(summary.id, id);
+    for (const field of ["piId", "requests", "deadlineAt", "skills", "project"])
+      assert.ok(!(field in summary));
     assert.equal(
       (
         await app.inject({

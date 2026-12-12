@@ -234,13 +234,27 @@ test("provider settings keep credentials private and do not move keys to another
   assert.ok(
     !JSON.stringify(f.service.management()).includes("private-fixture-key"),
   );
+  const options = await f.service.conversationModelOptions();
+  assert.equal("catalogs" in options, false);
+  assert.equal("catalog" in options, false);
+  assert.deepEqual(options.models[0]!.catalog, []);
   for (const provider of [
     "anthropic",
     "google",
     "google-vertex",
     "amazon-bedrock",
-  ] as const)
-    assert.ok(f.service.modelOptions().catalogs[provider].length > 0);
+  ] as const) {
+    const cloud =
+      provider === "google-vertex"
+        ? { auth: "adc", project: "fixture-project", location: "global" }
+        : provider === "amazon-bedrock"
+          ? { auth: "aws", region: "us-west-2" }
+          : { key: "fixture-key" };
+    assert.ok(
+      modelProvider(modelInput.parse({ id, provider, ...cloud })).getModels()
+        .length > 0,
+    );
+  }
   assert.throws(() =>
     modelInput.parse({ id, provider: "google-vertex", auth: "adc" }),
   );

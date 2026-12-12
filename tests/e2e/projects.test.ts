@@ -246,6 +246,7 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
     }
     await dash.getByRole("button", { name: /^完了 1$/ }).click();
     await search.fill("問い合わせ");
+    await page.waitForURL((url) => url.searchParams.get("q") === "問い合わせ");
     const listUrl = new URL(page.url());
     assert.equal(listUrl.searchParams.get("filter"), "delivered");
     assert.equal(listUrl.searchParams.get("q"), "問い合わせ");

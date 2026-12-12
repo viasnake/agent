@@ -17,6 +17,7 @@ import {
   BACKGROUND_CONTEXT as ctx,
   withAbortSignal,
 } from "@earendil-works/chord/context";
+import { conversationView } from "./state.js";
 import type { AgentService } from "./service.js";
 import { AppError, byteHash } from "./security.js";
 import { DeploymentGate } from "./deploy.js";
@@ -27,7 +28,6 @@ import {
   gitRepositoryQuery,
 } from "./git-review.js";
 import { isLocalOrigin } from "./config.js";
-import type { Cursor } from "@earendil-works/pi-durable";
 import { memoryId, memoryInput, memoryEdit, historyInput } from "./memory.js";
 import { terminalFrameBytes } from "./execution/terminal.js";
 import { serveTerminal, terminalProtocol } from "./terminal-socket.js";
@@ -40,6 +40,7 @@ import {
 } from "./skills.js";
 
 const requestId = z.string().uuid();
+const transcriptCursor = z.base64url().min(1).max(3000).optional();
 const identifier = z.object({ id: z.string().uuid() });
 const fileQuery = z.object({ path: z.string().max(240) }).strict();
 const modelConnectionId = z.union([z.string().uuid(), z.literal(autoModelId)]);
@@ -461,15 +462,7 @@ export async function createServer(
     reply.clearCookie("agent_oauth", { path: "/oauth/callback" });
     return reply.redirect("/?settings=mcp&authorized=1");
   });
-  const safe = (value: unknown): unknown => {
-    if (typeof value === "string") return service.redact(value);
-    if (Array.isArray(value)) return value.map(safe);
-    if (value && typeof value === "object")
-      return Object.fromEntries(
-        Object.entries(value).map(([key, item]) => [key, safe(item)]),
-      );
-    return value;
-  };
+  const safe = service.sanitize.bind(service);
   app.get("/api/memories", async () =>
     safe({ memories: await service.memory.list() }),
   );
@@ -573,7 +566,7 @@ export async function createServer(
     return safe(await service.dashboard(since));
   });
   app.get("/api/conversations", async () =>
-    safe({ conversations: (await service.list()).reverse() }),
+    safe({ conversations: (await service.summaries()).reverse() }),
   );
   app.post("/api/conversations", async (request, reply) => {
     const body = modelSelection
@@ -599,17 +592,12 @@ export async function createServer(
   });
   app.get("/api/conversations/:id", async (request) => {
     const { id } = identifier.parse(request.params),
-      { cursor } = z
-        .object({ cursor: z.string().max(3000).optional() })
-        .parse(request.query);
-    const parsed = cursor
-      ? (z
-          .record(z.string(), z.json())
-          .parse(
-            JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")),
-          ) as Cursor)
-      : undefined;
-    return safe(await service.view(id, parsed));
+      { cursor } = z.object({ cursor: transcriptCursor }).parse(request.query);
+    return safe(
+      cursor === undefined
+        ? await service.view(id)
+        : await service.history(id, cursor),
+    );
   });
   app.get("/api/conversations/:id/usage", async (request) =>
     safe(
@@ -634,7 +622,7 @@ export async function createServer(
       .strict()
       .refine((value) => Object.keys(value).length > 0)
       .parse(request.body);
-    return safe(await service.updateConversation(id, change));
+    return safe(conversationView(await service.updateConversation(id, change)));
   });
   app.post("/api/conversations/:id/branch", async (request, reply) => {
     const { id } = identifier.parse(request.params);
@@ -844,18 +832,11 @@ export async function createServer(
     const { q, cursor } = z
       .object({
         q: z.string().trim().min(1).max(200),
-        cursor: z.string().max(3000).optional(),
+        cursor: transcriptCursor,
       })
       .strict()
       .parse(request.query);
-    const parsed = cursor
-      ? (z
-          .record(z.string(), z.json())
-          .parse(
-            JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")),
-          ) as Cursor)
-      : undefined;
-    return safe(await service.search(id, q, parsed));
+    return safe(await service.search(id, q, cursor));
   });
   app.get("/api/conversations/:id/download", async (request, reply) => {
     const { id } = identifier.parse(request.params),
@@ -885,43 +866,41 @@ export async function createServer(
       .header("Content-Security-Policy", "sandbox; default-src 'none'")
       .send(bytes);
   });
-  app.post(
-    "/api/conversations/:id/uploads",
-    { bodyLimit: 28 * 1024 * 1024 },
-    async (request, reply) => {
-      const { id } = identifier.parse(request.params),
-        body = z
-          .object({
-            requestId,
-            name: z
-              .string()
-              .min(1)
-              .max(150)
-              .refine((s) => !/[\\/\x00-\x1f]/.test(s)),
-            data: z
-              .string()
-              .max(28 * 1024 * 1024)
-              .regex(/^[A-Za-z0-9+/]*={0,2}$/),
-          })
-          .strict()
-          .parse(request.body);
-      return reply
-        .code(201)
-        .send(
-          await service.upload(
-            id,
-            body.requestId,
-            body.name,
-            Buffer.from(body.data, "base64"),
-          ),
-        );
-    },
-  );
+  await app.register(async (uploads) => {
+    uploads.removeAllContentTypeParsers();
+    uploads.addContentTypeParser(
+      "application/octet-stream",
+      { parseAs: "buffer" },
+      (_, body, done) => done(null, body),
+    );
+    const metadata = z
+      .object({
+        requestId,
+        name: z
+          .string()
+          .min(1)
+          .max(150)
+          .refine((s) => !/[\\/\x00-\x1f]/.test(s)),
+      })
+      .strict();
+    uploads.post<{ Body: Buffer }>(
+      "/api/conversations/:id/uploads",
+      { bodyLimit: service.config.limits.fileBytes },
+      async (request, reply) => {
+        const { id } = identifier.parse(request.params);
+        const { requestId, name } = metadata.parse(request.query);
+        return reply
+          .code(201)
+          .send(await service.upload(id, requestId, name, request.body));
+      },
+    );
+  });
   app.get("/api/conversations/:id/events", async (request, reply) => {
     const { id } = identifier.parse(request.params),
       pi = await service.piConversation(id);
     if (streams >= 8) throw new AppError(429, "進捗接続の上限に達しました");
-    const watch = await pi.watch(ctx, { min: 20, max: 40 }),
+    const harness = service.harness,
+      watch = await pi.watch(ctx, { min: 20, max: 40 }),
       token = request.cookies.agent_session!;
     if (closing) {
       await watch.stop();
@@ -949,6 +928,10 @@ export async function createServer(
       void watch.stop();
       reply.raw.end();
     };
+    const valid = () =>
+      service.healthy() &&
+      service.harness === harness &&
+      (sessions.get(token)?.expires ?? 0) > Date.now();
     const send = async () => {
       if (closed) return;
       if (sending) {
@@ -959,21 +942,22 @@ export async function createServer(
       try {
         do {
           pending = false;
-          const session = sessions.get(token);
-          if (!session || session.expires < Date.now()) {
-            close();
-            return;
-          }
+          if (!valid()) return close();
           const wire = `event: snapshot\ndata: ${JSON.stringify(safe(await service.view(id)))}\n\n`;
           if (closed) return;
-          if (reply.raw.writableLength > 512 * 1024) {
+          if (!valid() || reply.raw.writableLength > 512 * 1024) {
             close();
             return;
           }
           if (!reply.raw.write(wire))
             await new Promise<void>((resolve) => {
-              reply.raw.once("drain", resolve);
-              reply.raw.once("close", resolve);
+              const done = () => {
+                reply.raw.off("drain", done);
+                reply.raw.off("close", done);
+                resolve();
+              };
+              reply.raw.once("drain", done);
+              reply.raw.once("close", done);
             });
         } while (pending && !closed);
       } catch {
@@ -982,14 +966,14 @@ export async function createServer(
         sending = false;
       }
     };
-    const changed = () => {
-      void send();
+    const changed = (changedId?: string) => {
+      if (!valid()) return close();
+      if (!changedId || changedId === id) void send();
     };
     const heartbeat = setInterval(() => {
-      if (!closed) {
-        if (!service.healthy()) close();
-        else changed();
-      }
+      if (!valid()) return close();
+      if (!sending && !reply.raw.writableNeedDrain)
+        reply.raw.write(": keep-alive\n\n");
     }, 10000);
     streamClosers.add(close);
     service.notifications.add(changed);

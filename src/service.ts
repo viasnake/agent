@@ -59,7 +59,6 @@ import {
   chatgptTestModel,
   copilotAccountModels,
   openaiAccountModels,
-  modelCatalogs,
   modelEfforts,
   modelProvider,
   modelTestFailure,
@@ -94,8 +93,18 @@ import { SettingsStore, modelCredential } from "./settings.js";
 import type { AutoModelConfig, McpConfig, ModelConfig } from "./settings.js";
 import { RemoteMcp } from "./mcp.js";
 import type { McpStatus, RemoteOptions } from "./mcp.js";
-import { ConversationsDoc, promoteRecentModel, ReceiptDoc } from "./state.js";
-import type { Conversation, ModelSelection, Interruption } from "./state.js";
+import {
+  ConversationsDoc,
+  conversationView,
+  promoteRecentModel,
+  ReceiptDoc,
+} from "./state.js";
+import type {
+  Conversation,
+  ModelSelection,
+  Interruption,
+  State,
+} from "./state.js";
 import { AppError, byteHash, hash, safeRelative } from "./security.js";
 import { WorkerCleanupError, WorkerClient } from "./execution/client.js";
 import { maxLongCommandSeconds } from "./execution/protocol.js";
@@ -133,6 +142,10 @@ import { sharedCredentials } from "./work-credentials.js";
 import { openSshAgent } from "./ssh-agent.js";
 import { readInstallation } from "./installation.js";
 import {
+  encodeCursor,
+  transcriptCursor,
+  transcriptEntries,
+  reasoningText,
   isConversationMessage,
   messageText,
   recordedMessages,
@@ -241,7 +254,7 @@ export class AgentService {
   readonly team: ProjectTeam;
   private readonly projectExtension = projectTools(this);
   private readonly fileWorkExtension = workTools(this);
-  readonly notifications = new Set<() => void>();
+  readonly notifications = new Set<(id?: string) => void>();
   private registry: Registry = createRegistry();
   private readonly autoAdmissions = new Map<string, AutoAdmission>();
   private readonly runs = new Map<string, Active>();
@@ -258,7 +271,6 @@ export class AgentService {
     this.resolveClosed = resolve;
   });
 
-  private secrets: string[] = [];
   private preparation?: Promise<void>;
   private readonly monitors = new Set<Promise<void>>();
   private constructor(
@@ -277,7 +289,7 @@ export class AgentService {
     this.work = new WorkAnchor({
       harness: () => this.harness,
       runner: this.runner,
-      notify: () => this.notify(),
+      notify: (id) => this.notify(id),
       fatal: () => this.fail(),
       redact: (text) => this.redact(text),
       bind: async (id, work, signal, reserve) => {
@@ -356,17 +368,6 @@ export class AgentService {
       if (state.schemaVersion !== 1)
         throw new Error("Incompatible conversation storage");
       for (const conversation of state.conversations) {
-        // Remove retired management metadata from records exposed as regular sessions.
-        for (const field of [
-          "role",
-          "coordinatorId",
-          "directiveVersion",
-          "controlEpoch",
-          "paused",
-          "budgetId",
-          "dispatchSequence",
-        ])
-          Reflect.deleteProperty(conversation, field);
         if (
           !conversation.deletedAt &&
           conversation.status !== "idle" &&
@@ -391,16 +392,14 @@ export class AgentService {
         }
       }
     }, ctx);
-    // Opening never grants execution. Abort recovered scopes behind closed provider/tool gates before any user request can resume scheduling.
-    for (const conversation of (await this.harness.snapshot(
-      ConversationsDoc,
-      ctx,
-    ))!.conversations)
-      if (!conversation.deletedAt && conversation.status === "interrupted")
+    // Abort recovered scopes before any session can resume scheduling.
+    const state = (await this.harness.snapshot(ConversationsDoc, ctx))!;
+    this.priorRequests = state.receipts;
+    const live = state.conversations.filter((c) => !c.deletedAt);
+    for (const conversation of live)
+      if (conversation.status === "interrupted")
         await this.abortRetainingInput(await this.pi(conversation));
-    for (const session of (await this.harness.snapshot(ConversationsDoc, ctx))!
-      .conversations)
-      if (!session.deletedAt) await this.work.recover(session);
+    for (const session of live) await this.work.recover(session);
     const harness = this.harness;
     void harness.closed.then(() => {
       if (!this.closing && !this.reopening && this.harness === harness)
@@ -408,8 +407,9 @@ export class AgentService {
     });
   }
   management() {
-    const settings = this.settings.public();
-    const projection = {
+    const snapshot = this.settings.snapshot();
+    const settings = this.settings.public(snapshot);
+    return {
       ...settings,
       pending: this.appliedRevision !== settings.revision,
       mcp: settings.mcp.map((s) => ({
@@ -422,11 +422,11 @@ export class AgentService {
               tools: [],
             }),
       })),
-      models: settings.models.map((m) => ({
+      models: settings.models.map((m, index) => ({
         ...m,
         status:
           this.modelStatuses.get(
-            `${m.id}:${this.settings.snapshot().models.find((model) => model.id === m.id)?.authVersion ?? ""}`,
+            `${m.id}:${snapshot.models[index]!.authVersion ?? ""}`,
           ) ??
           (m.auth === "oauth"
             ? m.authorized
@@ -439,14 +439,10 @@ export class AgentService {
                 : "API キー未登録"),
       })),
     };
-    return projection;
   }
   async saveSettings(input: unknown) {
     this.assertHealthy();
     await this.settings.save(input);
-    this.secrets.push(
-      ...this.settings.secrets().filter((s) => !this.secrets.includes(s)),
-    );
     this.mcpStatuses.clear();
     this.modelStatuses.clear();
     this.accountCatalogs.clear();
@@ -489,34 +485,8 @@ export class AgentService {
     if (!server) throw new AppError(404, "MCP がありません");
     return server;
   }
-  modelOptions() {
-    const s = this.settings.snapshot();
-    return this.sanitize({
-      catalog: openaiProvider()
-        .getModels()
-        .map((m) => m.id),
-      catalogs: modelCatalogs(),
-      models: s.models.map((m) => ({
-        id: m.id,
-        name:
-          m.name ||
-          (m.provider === "github-copilot"
-            ? "GitHub Copilot"
-            : m.auth === "oauth"
-              ? "ChatGPT"
-              : m.provider === "openai"
-                ? "OpenAI API"
-                : m.provider),
-        provider: m.provider,
-        model: m.model,
-        available: !!modelCredential(m),
-      })),
-      initialModel: s.defaultModel ?? s.models[0]?.id ?? null,
-    });
-  }
   async conversationModelOptions() {
     const snapshot = this.settings.snapshot();
-    const options = this.modelOptions();
     const currentKeys = new Set(
       snapshot.models.map((model) => `${model.id}:${model.authVersion ?? ""}`),
     );
@@ -524,31 +494,54 @@ export class AgentService {
       if (!currentKeys.has(key) || entry.expires <= Date.now())
         this.accountCatalogs.delete(key);
     const models = await Promise.all(
-      options.models.map(async (connection) => {
-        const config = snapshot.models.find((m) => m.id === connection.id)!;
-        const account = connection.available
-          ? await this.connectionCatalog(config)
-          : { catalog: [] };
+      snapshot.models.map(async (config) => {
+        const { id, name, provider, model } = config;
+        const source = modelCredential(config)
+          ? modelProvider(config)
+          : undefined;
+        const account = source
+          ? await this.connectionCatalog(config, source)
+          : { catalog: [], error: undefined };
         const visible = new Set(account.catalog);
-        const efforts = Object.fromEntries(
-          (this.options.provider ?? modelProvider(config))
-            .getModels()
-            .filter((model) => visible.has(model.id))
-            .map((model) => [model.id, modelEfforts(model)]),
-        );
-        return { ...connection, ...account, efforts };
+        const efforts =
+          source && visible.size
+            ? Object.fromEntries(
+                (this.options.provider ?? source)
+                  .getModels()
+                  .filter((model) => visible.has(model.id))
+                  .map((model) => [model.id, modelEfforts(model)]),
+              )
+            : {};
+        return {
+          id,
+          name:
+            name ||
+            (provider === "github-copilot"
+              ? "GitHub Copilot"
+              : config.auth === "oauth"
+                ? "ChatGPT"
+                : provider === "openai"
+                  ? "OpenAI API"
+                  : provider),
+          provider,
+          model,
+          available: !!source,
+          catalog: [...visible],
+          error: account.error,
+          efforts,
+        };
       }),
     );
     this.assertHealthy();
     const state = await this.harness.snapshot(ConversationsDoc, ctx);
-    if (this.settings.snapshot().revision !== snapshot.revision)
+    if (this.settings.revision !== snapshot.revision)
       throw new AppError(409, "接続が変更されました。再読み込みしてください");
     const auto = snapshot.autoModel;
     const autoConnection = models.find(
       (model) => model.id === auto?.connectionId,
     );
     return this.sanitize({
-      ...options,
+      initialModel: snapshot.defaultModel ?? snapshot.models[0]?.id ?? null,
       models,
       autoAvailable:
         !!auto && !!autoConnection?.catalog.includes(auto.fallback),
@@ -556,12 +549,13 @@ export class AgentService {
       recentModels: state?.recentModels ?? [],
     });
   }
-  private async connectionCatalog(config: ModelConfig) {
+  private async connectionCatalog(
+    config: ModelConfig,
+    provider: Provider,
+  ): Promise<{ catalog: string[]; error?: string }> {
     if (!["openai", "github-copilot"].includes(config.provider))
       return {
-        catalog: modelProvider(config)
-          .getModels()
-          .map((model) => model.id),
+        catalog: provider.getModels().map((model) => model.id),
       };
     const key = `${config.id}:${config.authVersion ?? ""}`;
     let entry = this.accountCatalogs.get(key);
@@ -581,7 +575,7 @@ export class AgentService {
               fileExists: async () => false,
             },
           });
-          models.setProvider(modelProvider(config));
+          models.setProvider(provider);
           if (config.provider === "github-copilot") {
             const catalog = await copilotAccountModels(
               models,
@@ -637,14 +631,13 @@ export class AgentService {
     revision: number,
     effort?: ModelThinkingLevel,
   ) {
-    const { catalog } = await this.connectionCatalog(connection);
-    const models = (
-      this.options.provider ??
-      modelProvider({ ...connection, model: undefined })
-    ).getModels();
+    const source = modelProvider({ ...connection, model: undefined });
+    const { catalog } = await this.connectionCatalog(connection, source);
+    const visible = new Set(catalog);
+    const models = (this.options.provider ?? source).getModels();
     const available = new Map(
       models
-        .filter((model) => catalog.includes(model.id))
+        .filter((model) => visible.has(model.id))
         .map((model) => [model.id, model]),
     );
     const fallback = available.get(config.fallback);
@@ -670,11 +663,7 @@ export class AgentService {
       compatible.some((rule) => rule.model === reusableModel)
     )
       return reusableModel;
-    if (
-      !text ||
-      !this.healthy() ||
-      this.settings.snapshot().revision !== revision
-    )
+    if (!text || !this.healthy() || this.settings.revision !== revision)
       return fallback.id;
     const rules = compatible.filter(
       (rule) => this.redact(rule.condition) === rule.condition,
@@ -716,9 +705,6 @@ export class AgentService {
   }
   private applySettings(s = this.settings.snapshot()) {
     if (this.appliedRevision === s.revision) return;
-    this.secrets.push(
-      ...this.settings.secrets().filter((s) => !this.secrets.includes(s)),
-    );
     this.config.instructions = s.instructions;
     Object.assign(this.config.limits, s.limits);
     this.appliedRevision = s.revision;
@@ -1072,7 +1058,7 @@ export class AgentService {
     this.resolveClosed();
     this.notify();
   }
-  private assertHealthy(): void {
+  assertHealthy(): void {
     if (!this.healthy())
       throw new AppError(
         503,
@@ -1089,23 +1075,8 @@ export class AgentService {
       ) as T;
     return value;
   }
-  redact(text: string): string {
-    for (const secret of [...this.secrets, ...(this.settings?.secrets() ?? [])])
-      if (secret) {
-        // Short environment values must not corrupt UUIDs or identifiers in API projections.
-        const escaped = secret.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        text =
-          secret.length < 8
-            ? text.replace(
-                new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`, "g"),
-                "[REDACTED]",
-              )
-            : text.split(secret).join("[REDACTED]");
-      }
-    return text.replace(
-      /(authorization|cookie)(\s*[:=]\s*)[^\r\n]+/gi,
-      "$1$2[REDACTED]",
-    );
+  redact(text: string) {
+    return this.settings.redact(text);
   }
   // A process restart or an expired cursor forces a full resync. Keep no project content here.
   private readonly dashboardEpoch = randomUUID();
@@ -1122,7 +1093,7 @@ export class AgentService {
         this.dashboardFloor = version;
       }
     }
-    for (const listener of this.notifications) listener();
+    for (const listener of this.notifications) listener(id);
   }
   get busy() {
     return (
@@ -1332,30 +1303,43 @@ export class AgentService {
           : undefined,
     };
   }
-  async list(): Promise<Conversation[]> {
+  private async records() {
     this.assertHealthy();
-    return structuredClone(
-      (
-        await this.harness.snapshot(ConversationsDoc, ctx)
-      )?.conversations.filter((conversation) => !conversation.deletedAt) ?? [],
-    );
+    return (await this.harness.snapshot(ConversationsDoc, ctx))!.conversations;
+  }
+  private async visibleRecords() {
+    return (await this.records()).filter((c) => !c.deletedAt);
+  }
+  async list(): Promise<Conversation[]> {
+    return structuredClone(await this.visibleRecords());
+  }
+  async summaries() {
+    return (await this.visibleRecords()).map(conversationView);
+  }
+  async visibleSessionIds() {
+    return new Set((await this.visibleRecords()).map((c) => c.id));
   }
   async conversation(id: string): Promise<Conversation> {
-    const value = (await this.list()).find((item) => item.id === id);
-    if (!value) throw new AppError(404, "セッションがありません");
-    return value;
+    const value = (await this.records()).find((item) => item.id === id);
+    if (!value || value.deletedAt)
+      throw new AppError(404, "セッションがありません");
+    return structuredClone(value);
   }
   private async pi(conversation: Conversation): Promise<PiConversation> {
     const pi = await this.harness.conversation(conversation.piId, ctx);
     if (!pi) throw new AppError(503, "保存されたセッションがありません");
     return pi;
   }
-  // Admission is serialized. The new receipt and its operation commit together.
-  private async receipt(requestId: string) {
-    return (
-      (await this.harness.snapshot(ReceiptDoc, requestId, ctx)) ??
-      (await this.harness.snapshot(ConversationsDoc, ctx))?.receipts[requestId]
-    );
+  // Historical request hashes are immutable. Read them once on open so a
+  // previously accepted request cannot be replayed after a restart or deletion.
+  private priorRequests?: State["receipts"];
+  private async receipt(requestId: string, digest: string) {
+    const previous =
+      this.priorRequests?.[requestId] ??
+      (await this.harness.snapshot(ReceiptDoc, requestId, ctx));
+    if (previous && previous.hash !== digest)
+      throw new AppError(409, "requestId の内容が一致しません");
+    return previous?.id;
   }
   async create(
     requestId: string,
@@ -1374,18 +1358,11 @@ export class AgentService {
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
       });
-      const previous = await this.receipt(requestId);
+      const previous = await this.receipt(requestId, digest);
       if (previous) {
-        if (previous.hash !== digest)
-          throw new AppError(409, "requestId の内容が一致しません");
-        if (
-          (await this.harness.snapshot(
-            ConversationsDoc,
-            ctx,
-          ))!.conversations.find((c) => c.id === previous.id)?.deletedAt
-        )
+        if ((await this.records()).find((c) => c.id === previous)?.deletedAt)
           throw new AppError(410, "セッションは削除されています");
-        return { id: previous.id };
+        return { id: previous };
       }
       const result = await this.harness.commit(async (tx) => {
         const state = await tx.doc(ConversationsDoc);
@@ -1466,12 +1443,10 @@ export class AgentService {
       if (parent.status === "running" || parent.status === "stopping")
         throw new AppError(409, "応答を停止してから分岐してください");
       const digest = hash({ id, entryId, mode });
-      const previous = await this.receipt(requestId);
+      const previous = await this.receipt(requestId, digest);
       if (previous) {
-        if (previous.hash !== digest)
-          throw new AppError(409, "requestId の内容が一致しません");
-        await this.conversation(previous.id);
-        return { id: previous.id };
+        await this.conversation(previous);
+        return { id: previous };
       }
       const pi = await this.pi(parent);
       const target = (
@@ -1586,16 +1561,16 @@ export class AgentService {
         await tx.doc(ReceiptDoc, requestId, { id: branchId, hash: digest });
         return { id: branchId };
       }, ctx);
-      this.notify();
+      this.notify(result.id);
       return result;
     });
   }
   async deleteConversation(id: string): Promise<{ id: string }> {
     return this.exclusive(async () => {
       this.assertHealthy();
-      const conversation = (
-        await this.harness.snapshot(ConversationsDoc, ctx)
-      )?.conversations.find((item) => item.id === id);
+      const conversation = (await this.records()).find(
+        (item) => item.id === id,
+      );
       if (!conversation) throw new AppError(404, "セッションがありません");
       if (conversation.purgedAt) return { id };
       if (
@@ -1737,12 +1712,8 @@ export class AgentService {
         ),
       active.controller.signal,
       seconds * 1000,
-      (preview) =>
-        redactCommandPreview(preview, [
-          ...this.secrets,
-          ...this.settings.secrets(),
-        ]),
-      () => this.notify(),
+      (preview) => redactCommandPreview(preview, this.settings.secrets()),
+      () => this.notify(id),
       (error) => {
         if (!(error instanceof WorkerCleanupError)) return false;
         this.fail();
@@ -1750,7 +1721,7 @@ export class AgentService {
       },
     );
     active.command = command;
-    this.notify();
+    this.notify(id);
     await command.wait(750, signal);
     return command.snapshot();
   }
@@ -1848,7 +1819,10 @@ export class AgentService {
           : undefined;
       }, ctx);
       this.notify(id);
-      return { ...(await this.view(id)), recentModels };
+      return {
+        conversation: conversationView(await this.conversation(id)),
+        recentModels,
+      };
     });
   }
   private async workspace(id: string): Promise<void> {
@@ -1950,11 +1924,9 @@ ${this.config.instructions}${this.redact(catalog)}`;
         ...(options.project && { project: options.project }),
         ...(attachments.length ? { attachments } : {}),
       });
-      const previous = await this.receipt(requestId);
+      const previous = await this.receipt(requestId, digest);
       if (previous) {
-        if (previous.hash !== digest)
-          throw new AppError(409, "requestId の内容が一致しません");
-        return { id: previous.id };
+        return { id: previous };
       }
       let active = this.runs.get(id);
       const starting = !active;
@@ -2567,7 +2539,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
         if (continued) {
           active.projectFollowup = { version, evidence: continued };
           this.harness.resume();
-          this.notify();
+          this.notify(active.id);
           return false;
         }
         clearTimeout(active.timer);
@@ -2747,8 +2719,9 @@ ${this.config.instructions}${this.redact(catalog)}`;
         if (at > since) changed.add(id);
     const projects: DashboardRow[] = [];
     if (reset || changed.size) {
-      for (const c of await this.list()) {
-        if (!c.managedProject || (!reset && !changed.has(c.id))) continue;
+      for (const c of await this.records()) {
+        if (c.deletedAt || !c.managedProject || (!reset && !changed.has(c.id)))
+          continue;
         projects.push(dashboardRow(c, await this.team.read(c)));
         changed.delete(c.id);
       }
@@ -2781,8 +2754,8 @@ ${this.config.instructions}${this.redact(catalog)}`;
     return readDeliveries(this.harness, c.piId, p.lastPost?.id ?? 0, before);
   }
   async recentProjectPosts() {
-    const owners = (await this.list()).filter(
-      (c) => c.managedProject && !c.archived,
+    const owners = (await this.records()).filter(
+      (c) => !c.deletedAt && c.managedProject && !c.archived,
     );
     const projects = await Promise.all(
       owners.map(async (c) => ({
@@ -3022,7 +2995,9 @@ ${this.config.instructions}${this.redact(catalog)}`;
     if (conversation.workspaceCreated === false)
       return { files: [], truncated: false };
     await this.runner.ready();
-    return this.runner.call(id, "list", {});
+    const { files, truncated = false } = await this.runner.call(id, "list", {});
+    if (!files) throw new AppError(503, "ファイル一覧を取得できませんでした");
+    return { files, truncated };
   }
   async gitReview(
     id: string,
@@ -3100,7 +3075,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
         path,
         data: data.toString("base64"),
       });
-      this.notify();
+      this.notify(id);
       return { path };
     });
   }
@@ -3124,9 +3099,14 @@ ${this.config.instructions}${this.redact(catalog)}`;
     const { mimeType } = await validateImage(bytes, block.mimeType);
     return { bytes, mimeType };
   }
-  async search(id: string, query: string, cursor?: Cursor) {
+  async search(id: string, query: string, cursor?: string) {
     const pi = await this.pi(await this.conversation(id));
-    const page = await pi.entries({ order: "descending" }, 80, cursor, ctx);
+    const page = await pi.entries(
+      { order: "descending" },
+      80,
+      transcriptCursor(cursor),
+      ctx,
+    );
     const needle = query.toLocaleLowerCase();
     const matches = page.items.flatMap((entry) =>
       recordedMessages(entry).flatMap(({ message }) => {
@@ -3143,7 +3123,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
         ];
       }),
     );
-    return { matches, cursor: page.next ?? null };
+    return { matches, cursor: encodeCursor(page.next) };
   }
   async exportConversation(id: string) {
     const conversation = await this.conversation(id),
@@ -3210,7 +3190,9 @@ ${this.config.instructions}${this.redact(catalog)}`;
   ) {
     const harness = this.harness;
     const sessions =
-      "id" in target ? [await this.conversation(target.id)] : await this.list();
+      "id" in target
+        ? [await this.conversation(target.id)]
+        : await this.visibleRecords();
     const labels = new Map<string, string>();
     for (const server of this.settings.snapshot().mcp)
       for (const tool of this.mcpStatuses.get(server.id)?.tools ?? [])
@@ -3230,74 +3212,33 @@ ${this.config.instructions}${this.redact(catalog)}`;
       throw new AppError(503, "セッションが更新されました。再試行してください");
     return result;
   }
-  async view(id: string, cursor?: Cursor) {
-    const conversation = await this.conversation(id),
-      pi = await this.pi(conversation),
-      entries = await pi.entries({ order: "descending" }, 40, cursor, ctx);
-    const transcript = entries.items.map((entry) => ({
-      id: entry.id,
-      messages: recordedMessages(entry)
-        .map(({ message, index: messageIndex }) => ({
-          role: message.role,
-          visibleInTranscript: isConversationMessage(message),
-          timestamp: message.timestamp,
-          ...(message.role === "assistant" && message.model
-            ? { model: message.model }
-            : {}),
-          ...(message.role === "assistant" &&
-          message.thinkingLevel &&
-          message.thinkingLevel !== "off"
-            ? { effort: message.thinkingLevel }
-            : {}),
-          isError: message.role === "toolResult" ? message.isError : false,
-          toolName: message.role === "toolResult" ? message.toolName : null,
-          toolCallId: message.role === "toolResult" ? message.toolCallId : null,
-          reasoning:
-            message.role === "assistant"
-              ? this.redact(
-                  message.content
-                    .flatMap((block) =>
-                      block.type === "thinking" && !block.redacted
-                        ? [block.thinking]
-                        : [],
-                    )
-                    .join("\n"),
-                ).slice(-16000)
-              : "",
-          toolCalls:
-            message.role === "assistant"
-              ? message.content
-                  .filter((block) => block.type === "toolCall")
-                  .map((block) => ({
-                    id: block.id,
-                    name: block.name,
-                    argsText: this.redact(
-                      JSON.stringify(this.sanitize(block.arguments)),
-                    ).slice(0, 2000),
-                  }))
-              : [],
-          images:
-            typeof message.content === "string"
-              ? []
-              : message.content.flatMap((block, blockIndex) =>
-                  block.type === "image"
-                    ? [
-                        {
-                          url: `/api/conversations/${id}/images?entry=${entry.id}&message=${messageIndex}&block=${blockIndex}`,
-                        },
-                      ]
-                    : [],
-                ),
-          content: messageText(message),
-        }))
-        .map((message) => ({
-          ...message,
-          content:
-            message.role === "user"
-              ? this.redact(message.content).slice(0, 64000)
-              : this.redact(message.content).slice(-16000),
-        })),
-    }));
+  private async readTranscript(conversation: Conversation, cursor?: string) {
+    const pi = await this.pi(conversation);
+    const entries = await pi.entries(
+      { order: "descending" },
+      40,
+      transcriptCursor(cursor),
+      ctx,
+    );
+    return {
+      transcript: transcriptEntries(conversation.id, entries.items, this),
+      cursor: encodeCursor(entries.next),
+      question:
+        cursor === undefined && conversation.status === "idle"
+          ? this.sanitize(pendingQuestion(entries.items, conversation.piId))
+          : undefined,
+    };
+  }
+  async history(id: string, cursor: string) {
+    const { transcript, cursor: next } = await this.readTranscript(
+      await this.conversation(id),
+      cursor,
+    );
+    return { transcript, cursor: next };
+  }
+  async view(id: string) {
+    const conversation = await this.conversation(id);
+    const page = await this.readTranscript(conversation);
     const live = await this.harness.snapshot(LiveDoc, conversation.piId, ctx),
       inbox = await this.harness.snapshot(InboxDoc, conversation.piId, ctx);
     const generatingParts = live?.generation?.message?.content ?? [];
@@ -3308,7 +3249,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
       ? await this.team.read(conversation)
       : undefined;
     return {
-      conversation,
+      conversation: conversationView(conversation),
       ...(project
         ? {
             project: {
@@ -3325,7 +3266,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
           }
         : {}),
       work: work.map(workView),
-      transcript,
+      ...page,
       usage: conversationUsage(
         await this.harness.snapshot(UsageDoc, conversation.piId, ctx),
         work,
@@ -3339,39 +3280,17 @@ ${this.config.instructions}${this.redact(catalog)}`;
             )?.usage
           : undefined,
       ),
-      cursor: entries.next ?? null,
       modelConfigured:
         conversation.modelConfigId === autoModelId
-          ? this.modelOptions().models.some(
-              (m) =>
-                m.id === this.settings.snapshot().autoModel?.connectionId &&
-                m.available,
-            )
+          ? this.settings.autoModelAvailable()
           : !!this.options.provider ||
-            this.modelOptions().models.some(
-              (m) =>
-                m.id ===
-                  (conversation.modelConfigId ??
-                    this.modelOptions().initialModel) && m.available,
-            ),
+            this.settings.modelAvailable(conversation.modelConfigId),
       pendingInputs:
         inbox?.items.filter((item) => "content" in item).length ?? 0,
-      question:
-        !cursor && conversation.status === "idle"
-          ? this.sanitize(pendingQuestion(entries.items, conversation.piId))
-          : undefined,
       command: this.runs.get(id)?.command?.snapshot(),
       progress: {
         generating: !!live?.generation,
-        reasoning: this.redact(
-          generatingParts
-            .flatMap((block) =>
-              block.type === "thinking" && !block.redacted
-                ? [block.thinking]
-                : [],
-            )
-            .join("\n"),
-        ).slice(-16000),
+        reasoning: this.redact(reasoningText(generatingParts)).slice(-16000),
         // Once the model starts a tool call, its narration belongs to the
         // activity record for this step. Plain answers can continue streaming.
         partial: generatingParts.some((block) => block.type === "toolCall")

@@ -430,6 +430,16 @@ printf 'CSV verified'`,
       }),
       answer("Markdown だけを保存しました。\n\n[文章を取得](outputs/note.md)"),
     ]);
+    // A late HTTP response used to overwrite the completed live answer.
+    let reloads = 0;
+    const countReload = (request: import("playwright").Request) => {
+      if (
+        request.method() === "GET" &&
+        request.url() === `${origin}/api/conversations/${id}`
+      )
+        reloads++;
+    };
+    page.on("request", countReload);
     await page.locator("#message").fill("続けて Markdown を作って");
     await page.locator("#message").press("Control+Enter");
     await page.getByRole("tab", { name: "ファイル", exact: true }).click();
@@ -437,6 +447,12 @@ printf 'CSV verified'`,
     await page.getByRole("tab", { name: "会話", exact: true }).click();
     assert.equal((await f.service.list()).length, 1);
     await page.getByRole("link", { name: "文章を取得", exact: true }).waitFor();
+    await page
+      .locator("#state")
+      .getByText("応答終了", { exact: true })
+      .waitFor();
+    page.off("request", countReload);
+    assert.equal(reloads, 0);
     assert.match(
       (await page
         .getByRole("link", { name: "文章を取得", exact: true })

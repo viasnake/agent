@@ -517,9 +517,9 @@ test("workspace deletion unlinks session symlinks but refuses a replaced parent"
 });
 
 test("a full legacy receipt map still admits creates, inputs and branches and preserves replay through deletion", async (t) => {
-  const f = await fixture([answer("accepted")]);
-  t.after(() => f.service.close());
-  const service = f.service;
+  const f = await fixture();
+  let service = f.service;
+  t.after(() => service.close());
   const old = await service.create(randomUUID(), "old");
   const oldKey = randomUUID(),
     newKey = randomUUID(),
@@ -533,6 +533,8 @@ test("a full legacy receipt map still admits creates, inputs and branches and pr
     );
     state.receipts = { ...receipts, [oldKey]: receipt };
   }, ctx);
+  await service.close();
+  service = (await fixture([answer("accepted")], { root: f.root })).service;
   assert.deepEqual(await service.create(oldKey, "old"), old);
   const session = await service.create(newKey, "new");
   await service.send(session.id, messageKey, "hello");
@@ -553,7 +555,7 @@ test("a full legacy receipt map still admits creates, inputs and branches and pr
   );
   assert.equal(
     Object.keys(
-      (await service.harness.snapshot(ConversationsDoc, ctx))!.receipts,
+      (await service.harness.snapshot(ConversationsDoc, ctx))!.receipts!,
     ).length,
     10000,
   );

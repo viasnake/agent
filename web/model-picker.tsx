@@ -6,7 +6,6 @@ import { Icon } from "./icons.js";
 type Choice = {
   id: string;
   name: string;
-  available?: boolean;
   group?: string;
   efforts: ModelThinkingLevel[];
   recentEffort?: ModelThinkingLevel;
@@ -96,9 +95,6 @@ export function ModelPicker({
                   <bdi className="fw-semibold">{m.name}</bdi>
                   {showConnection && (
                     <small className="d-block">{m.group}</small>
-                  )}
-                  {m.available === false && (
-                    <small className="d-block">未認証</small>
                   )}
                 </span>
                 {current && <Icon name="check" />}

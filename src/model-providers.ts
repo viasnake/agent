@@ -176,16 +176,6 @@ export function modelTestFailure(error: unknown): string {
   return status ? `接続失敗（HTTP ${status[1] ?? status[2]}）` : "接続失敗";
 }
 
-export function modelCatalogs(): Record<ModelConfig["provider"], string[]> {
-  return Object.fromEntries(
-    Object.entries(catalogs).map(([id, create]) => [
-      id,
-      create()
-        .getModels()
-        .map((model) => model.id),
-    ]),
-  ) as Record<ModelConfig["provider"], string[]>;
-}
 export function modelProvider(config: ModelConfig): Provider {
   if (
     config.provider !== "google-vertex" &&

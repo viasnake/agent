@@ -59,6 +59,8 @@ import {
   setCsrf,
   renewBrowserSession,
   fileSize,
+  historyPage,
+  mergeEntries,
   forget,
   requestId,
   statuses,
@@ -79,6 +81,8 @@ const projectActions = {
   new: "新しい依頼",
 } as const;
 type ThreadProps = {
+  sessions: Conversation[];
+  onSelect: (id: string) => void;
   projectDraft: boolean;
   timelineVisible: boolean;
   onOpenChat: () => void;
@@ -86,7 +90,7 @@ type ThreadProps = {
   draftId: string | null;
   view: View | null;
   entries: Entry[];
-  cursor: unknown;
+  cursor: string | null;
   modelPicker: ReactNode;
   loading: boolean;
   loadError: string;
@@ -124,6 +128,8 @@ function SendButton({
   );
 }
 function Chat({
+  sessions,
+  onSelect,
   projectDraft,
   timelineVisible,
   onOpenChat,
@@ -330,15 +336,21 @@ function Chat({
                   </h2>
                 </div>
               )}
-              <ThreadPrimitive.Messages>
-                {({ message }) =>
-                  message.role === "user" ? (
-                    <UserMessage />
-                  ) : (
-                    <AssistantMessage />
-                  )
-                }
-              </ThreadPrimitive.Messages>
+              <SessionBranches
+                current={view?.conversation}
+                sessions={sessions}
+                onSelect={onSelect}
+              >
+                <ThreadPrimitive.Messages>
+                  {({ message }) =>
+                    message.role === "user" ? (
+                      <UserMessage />
+                    ) : (
+                      <AssistantMessage />
+                    )
+                  }
+                </ThreadPrimitive.Messages>
+              </SessionBranches>
               {view?.project &&
                 view.timeline &&
                 view.question &&
@@ -713,7 +725,8 @@ const portfolioLinks = [
 function App() {
   const notify = useNotify();
   const [modelOptions, setModelOptions] = useState<ModelOptions>({
-    catalog: [],
+    autoAvailable: false,
+    autoEfforts: [],
     models: [],
     initialModel: null,
     recentModels: [],
@@ -828,6 +841,8 @@ function App() {
   const openHomeOnArrival = useRef(!location.search);
   const selectedRef = useRef(selected);
   const selectionVersion = useRef(0);
+  const liveConversation = useRef<string | null>(null);
+  const viewRevision = useRef(0);
   const [reload, setReload] = useState(0);
   const [loadError, setLoadError] = useState("");
   const [view, setView] = useState<View | null>(null);
@@ -838,8 +853,8 @@ function App() {
   const [activeEntry, setActiveEntry] = useState<number | null>(null);
   const attachmentDrafts = useRef(new Map<string, File[]>());
   const [entries, setEntries] = useState<Entry[]>([]);
-  const [cursor, setCursor] = useState<unknown>(null);
-  const [files, setFiles] = useState<Files>({ files: [] });
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [files, setFiles] = useState<Files>({ files: [], truncated: false });
   const [chosenTab, setTab] = useState<
     "default" | "timeline" | "chat" | "changes" | "files" | "usage"
   >("default");
@@ -945,12 +960,9 @@ function App() {
           });
       }
     }
+    viewRevision.current++;
     setView(next);
-    setEntries((previous) => [
-      ...new Map(
-        [...previous, ...next.transcript].map((entry) => [entry.id, entry]),
-      ).values(),
-    ]);
+    setEntries((previous) => mergeEntries(next.transcript, previous));
   }, []);
   function select(
     id: string | null,
@@ -994,7 +1006,7 @@ function App() {
     setView(null);
     setEntries([]);
     setCursor(null);
-    setFiles({ files: [] });
+    setFiles({ files: [], truncated: false });
     setFilesLoading(false);
     setFilesError("");
     setTab("default");
@@ -1098,6 +1110,22 @@ function App() {
       active = false;
     };
   }, [ready, settingsOpen, notice, notify]);
+  // A successful mutation already produces a snapshot on the open stream.
+  async function refreshView(id: string, force = false) {
+    if (
+      id !== selectedRef.current ||
+      (!force && liveConversation.current === id)
+    )
+      return;
+    const revision = viewRevision.current,
+      version = selectionVersion.current;
+    const next = await api<View>(`/api/conversations/${id}`);
+    if (
+      version === selectionVersion.current &&
+      revision === viewRevision.current
+    )
+      merge(next);
+  }
   async function changeModel(choiceId: string, effort?: ModelThinkingLevel) {
     const choice = choices.find((m) => m.id === choiceId);
     if (!choice) return;
@@ -1112,13 +1140,13 @@ function App() {
       type RecentModels = Pick<ModelOptions, "recentModels">;
       let recentModels: ModelOptions["recentModels"];
       if (id) {
-        const result = await api<View & RecentModels>(
+        const result = await api<RecentModels>(
           `/api/conversations/${id}/model`,
           "PUT",
           selection,
         );
-        merge(result);
         recentModels = result.recentModels;
+        await refreshView(id).catch(notice);
       } else {
         ({ recentModels } = await api<RecentModels>(
           "/api/recent-models",
@@ -1145,7 +1173,7 @@ function App() {
   useEffect(() => {
     if (!ready || !selected) return;
     let active = true;
-    let snapshotReceived = false;
+    const revision = viewRevision.current;
     let historyInitialized = false;
     const version = selectionVersion.current;
     const isCurrent = () => active && selectionVersion.current === version;
@@ -1158,7 +1186,7 @@ function App() {
       .then((next) => {
         if (isCurrent()) {
           // The initial HTTP response can arrive after a newer live snapshot.
-          if (!snapshotReceived) merge(next);
+          if (revision === viewRevision.current) merge(next);
           if (!historyInitialized) setCursor(next.cursor);
           historyInitialized = true;
         }
@@ -1166,7 +1194,8 @@ function App() {
       .catch((error) => {
         if (!isCurrent()) return;
         if (error instanceof ApiError && error.status === 401) notice(error);
-        else if (!snapshotReceived) setLoadError("会話を読み込めませんでした");
+        else if (revision === viewRevision.current)
+          setLoadError("会話を読み込めませんでした");
       });
     const reconnect = () => {
       retry = setTimeout(() => {
@@ -1190,7 +1219,7 @@ function App() {
         const next: View = JSON.parse((event as MessageEvent).data);
         if (!historyInitialized) setCursor(next.cursor);
         historyInitialized = true;
-        snapshotReceived = true;
+        liveConversation.current = id;
         setLoadError("");
         merge(next);
       });
@@ -1199,6 +1228,7 @@ function App() {
       };
       stream.onerror = () => {
         if (!current()) return;
+        liveConversation.current = null;
         setConnection("再接続中");
         // EventSource retries transport failures but not a rejected browser session.
         if (stream.readyState === EventSource.CLOSED) {
@@ -1211,6 +1241,7 @@ function App() {
     return () => {
       active = false;
       clearTimeout(retry);
+      liveConversation.current = null;
       events?.close();
     };
   }, [ready, selected, reload, merge, notice]);
@@ -1286,11 +1317,11 @@ function App() {
       });
       forget(key);
       setChoiceFocus(id);
-      await api<View>(`/api/conversations/${id}`).then(merge).catch(notice);
+      await refreshView(id).catch(notice);
       await list().catch(notice);
     } catch (error) {
       if (error instanceof ApiError && error.status === 409)
-        await api<View>(`/api/conversations/${id}`).then(merge).catch(notice);
+        await refreshView(id, true).catch(notice);
       throw error;
     } finally {
       setSending(false);
@@ -1354,7 +1385,7 @@ function App() {
       saveDraft(id, "");
       saveDraftAction(id);
       setAttachments([]);
-      await api<View>(`/api/conversations/${id}`).then(merge).catch(notice);
+      await refreshView(id).catch(notice);
       await list().catch(notice);
     } catch (error) {
       if (
@@ -1363,9 +1394,7 @@ function App() {
         error instanceof ApiError &&
         error.status === 409
       )
-        await api<View>("/api/conversations/" + selectedRef.current)
-          .then(merge)
-          .catch(notice);
+        await refreshView(selectedRef.current, true).catch(notice);
       if (error instanceof ApiError && error.status === 410) forget("create");
       notice(error);
       throw error;
@@ -1377,24 +1406,13 @@ function App() {
     if (!selected || !cursor) return;
     const version = selectionVersion.current;
     try {
-      const encoded = btoa(JSON.stringify(cursor))
-        .replace(/\+/g, "-")
-        .replace(/\//g, "_")
-        .replace(/=+$/, "");
-      const next = await api<View>(
-        `/api/conversations/${selected}?cursor=${encodeURIComponent(encoded)}`,
-      );
+      const next = await historyPage(selected, cursor);
       if (
         selectedRef.current !== selected ||
         selectionVersion.current !== version
       )
         return;
-      // Older pages extend the transcript without replacing the current execution state.
-      setEntries((previous) => [
-        ...new Map(
-          [...next.transcript, ...previous].map((entry) => [entry.id, entry]),
-        ).values(),
-      ]);
+      setEntries((previous) => mergeEntries(previous, next.transcript));
       setCursor(next.cursor);
     } catch (error) {
       if (selectionVersion.current === version) notice(error);
@@ -1424,7 +1442,7 @@ function App() {
         resume ? { requestId: await requestId(`resume-${id}`, {}) } : {},
       );
       forget(`resume-${id}`);
-      merge(await api<View>(`/api/conversations/${id}`));
+      await refreshView(id);
     } catch (error) {
       notice(error);
     } finally {
@@ -1542,31 +1560,20 @@ function App() {
     const isCurrent = () =>
       selectedRef.current === id && sourceVersion.current === request;
     let nextCursor = cursor;
-    const loaded = [...entries];
-    for (
-      let page = 0;
-      !loaded.some((entry) => entry.id === entryId) && nextCursor && page < 40;
-      page++
-    ) {
-      const encoded = btoa(JSON.stringify(nextCursor))
-        .replace(/\+/g, "-")
-        .replace(/\//g, "_")
-        .replace(/=+$/, "");
-      const next = await api<View>(
-        `/api/conversations/${id}?cursor=${encodeURIComponent(encoded)}`,
-      );
+    const loaded: Entry[] = [];
+    let found = entries.some((entry) => entry.id === entryId);
+    for (let page = 0; !found && nextCursor && page < 40; page++) {
+      const next = await historyPage(id, nextCursor);
       if (!isCurrent()) return;
       loaded.push(...next.transcript);
+      found = next.transcript.some((entry) => entry.id === entryId);
       nextCursor = next.cursor;
     }
-    setEntries((old) => [
-      ...new Map(
-        [...old, ...loaded].map((entry) => [entry.id, entry]),
-      ).values(),
-    ]);
-    setCursor(nextCursor);
-    if (!loaded.some((entry) => entry.id === entryId))
-      throw new Error("履歴の読み込み上限に達しました");
+    if (nextCursor !== cursor) {
+      setEntries((current) => mergeEntries(current, loaded));
+      setCursor(nextCursor);
+    }
+    if (!found) throw new Error("履歴の読み込み上限に達しました");
     setTab("chat");
     setActiveEntry(entryId);
     requestAnimationFrame(() => {
@@ -2326,88 +2333,82 @@ function App() {
                     onSelect={jumpTo}
                   />
                 )}
-                <SessionBranches.Provider
+                <MessageActions.Provider
                   value={{
-                    current: view?.conversation ?? null,
-                    sessions: conversations,
-                    onSelect: select,
+                    disabled:
+                      sending ||
+                      changingModel ||
+                      acting ||
+                      deleting ||
+                      currentStatus === "running" ||
+                      currentStatus === "stopping",
+                    activeEntry,
+                    onEdit: (entryId, text) =>
+                      branchMessage(entryId, "edit", text),
+                    onRemember: (entryId, text) => {
+                      if (selected)
+                        openSettings({
+                          text,
+                          source: { sessionId: selected, entryId },
+                        });
+                    },
+                    onAction: (action) => {
+                      messageActionOrigin.current =
+                        document.activeElement as HTMLElement;
+                      setMessageAction(action);
+                    },
                   }}
                 >
-                  <MessageActions.Provider
-                    value={{
-                      disabled:
-                        sending ||
-                        changingModel ||
-                        acting ||
-                        deleting ||
-                        currentStatus === "running" ||
-                        currentStatus === "stopping",
-                      activeEntry,
-                      onEdit: (entryId, text) =>
-                        branchMessage(entryId, "edit", text),
-                      onRemember: (entryId, text) => {
-                        if (selected)
-                          openSettings({
-                            text,
-                            source: { sessionId: selected, entryId },
-                          });
-                      },
-                      onAction: (action) => {
-                        messageActionOrigin.current =
-                          document.activeElement as HTMLElement;
-                        setMessageAction(action);
-                      },
+                  <Chat
+                    sessions={conversations}
+                    onSelect={select}
+                    draftId={selected ?? (newProject ? "new-project" : null)}
+                    projectDraft={newProject}
+                    timelineVisible={timelineVisible}
+                    onOpenChat={() => setTab("chat")}
+                    onOpenTimeline={() => setTab("timeline")}
+                    key={threadKey}
+                    view={view}
+                    entries={entries}
+                    cursor={cursor}
+                    sending={
+                      sending ||
+                      acting ||
+                      deleting ||
+                      changingModel ||
+                      (selected !== null && !view)
+                    }
+                    waitingForModel={selected === null && loadingModelOptions}
+                    loading={selected !== null && !view && !loadError}
+                    loadError={loadError}
+                    onRetry={() => {
+                      setLoadError("");
+                      setReload((value) => value + 1);
                     }}
-                  >
-                    <Chat
-                      draftId={selected ?? (newProject ? "new-project" : null)}
-                      projectDraft={newProject}
-                      timelineVisible={timelineVisible}
-                      onOpenChat={() => setTab("chat")}
-                      onOpenTimeline={() => setTab("timeline")}
-                      key={threadKey}
-                      view={view}
-                      entries={entries}
-                      cursor={cursor}
-                      sending={
-                        sending ||
-                        acting ||
-                        deleting ||
-                        changingModel ||
-                        (selected !== null && !view)
-                      }
-                      waitingForModel={selected === null && loadingModelOptions}
-                      loading={selected !== null && !view && !loadError}
-                      loadError={loadError}
-                      onRetry={() => {
-                        setLoadError("");
-                        setReload((value) => value + 1);
-                      }}
-                      modelPicker={
-                        <ModelPicker
-                          label="使用するモデル"
-                          compact
-                          value={currentModelId}
-                          effort={
-                            selected
-                              ? view?.conversation.effort
-                              : draftChoice?.recentEffort
-                          }
-                          models={choices}
-                          recent={recentChoices}
-                          disabled={modelDisabled}
-                          onChange={changeModel}
-                          onManage={() => openSettings(null)}
-                        />
-                      }
-                      attachments={attachments}
-                      setAttachments={setAttachments}
-                      onSend={send}
-                      onChoice={sendChoice}
-                      onEarlier={earlier}
-                    />
-                  </MessageActions.Provider>
-                </SessionBranches.Provider>
+                    modelPicker={
+                      <ModelPicker
+                        label="使用するモデル"
+                        compact
+                        value={currentModelId}
+                        effort={
+                          selected
+                            ? view?.conversation.effort
+                            : draftChoice?.recentEffort
+                        }
+                        models={choices}
+                        recent={recentChoices}
+                        disabled={modelDisabled}
+                        onChange={changeModel}
+                        onManage={() => openSettings(null)}
+                      />
+                    }
+                    attachments={attachments}
+                    setAttachments={setAttachments}
+                    onSend={send}
+                    onChoice={sendChoice}
+                    onEarlier={earlier}
+                  />
+                </MessageActions.Provider>
               </TabsContent>
             </div>
             {messageAction && (

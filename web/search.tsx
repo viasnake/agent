@@ -1,13 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api } from "./api.js";
-import type { HistoryResults } from "./api.js";
+import type { HistoryResults, SearchResults as Results } from "./api.js";
 import type { MemorySource } from "./memory.js";
 import { Icon } from "./icons.js";
 
-type Results = {
-  matches: { entryId: number; role: string; text: string }[];
-  cursor: unknown;
-};
 export function ConversationSearch({
   id,
   onClose,
@@ -60,12 +56,9 @@ export function ConversationSearch({
     const current = request.current;
     setLoading(true);
     try {
-      const cursor = btoa(JSON.stringify(results.cursor))
-        .replace(/\+/g, "-")
-        .replace(/\//g, "_")
-        .replace(/=+$/, "");
+      if (!results.cursor) return;
       const next = await api<Results>(
-        `/api/conversations/${id}/search?q=${encodeURIComponent(query.trim())}&cursor=${encodeURIComponent(cursor)}`,
+        `/api/conversations/${id}/search?q=${encodeURIComponent(query.trim())}&cursor=${results.cursor}`,
       );
       if (request.current === current)
         setResults((old) => ({

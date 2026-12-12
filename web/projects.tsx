@@ -15,6 +15,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -483,31 +484,43 @@ export function ProjectDashboard({
       window.removeEventListener("online", visible);
     };
   }, [refresh]);
-  const terms =
-    mode === "list"
-      ? normalizeSearch(query).trim().split(/\s+/).filter(Boolean)
-      : [];
-  const all = (rows ?? []).filter((p) => {
-    if (!terms.length) return true;
-    const text = normalizeSearch(
-      [p.title, p.instruction, p.summary, p.nextStep, projectExcerpt(p)].join(
-        "\n",
-      ),
-    );
-    return terms.every((term) => text.includes(term));
-  });
-  const current = all.filter((p) => !p.archived),
-    decisions = current.filter((p) => p.status === "decision"),
-    groups = {
-      all: current,
-      decision: decisions,
-      working: current.filter((p) => p.status === "working"),
-      interrupted: current.filter((p) => p.status === "interrupted"),
-      waiting: current.filter((p) => p.status === "waiting"),
-      draft: current.filter((p) => p.status === "draft"),
-      delivered: current.filter((p) => p.status === "delivered"),
-      archived: all.filter((p) => p.archived),
+  const groups = useMemo(() => {
+    const terms =
+      mode === "list"
+        ? normalizeSearch(query).trim().split(/\s+/).filter(Boolean)
+        : [];
+    const groups: Record<ProjectFilter, ProjectRow[]> = {
+      all: [],
+      decision: [],
+      working: [],
+      interrupted: [],
+      waiting: [],
+      draft: [],
+      delivered: [],
+      archived: [],
     };
+    for (const row of rows ?? []) {
+      if (terms.length) {
+        const text = normalizeSearch(
+          [
+            row.title,
+            row.instruction,
+            row.summary,
+            row.nextStep,
+            projectExcerpt(row),
+          ].join("\n"),
+        );
+        if (!terms.every((term) => text.includes(term))) continue;
+      }
+      if (row.archived) groups.archived.push(row);
+      else {
+        groups.all.push(row);
+        groups[row.status].push(row);
+      }
+    }
+    return groups;
+  }, [mode, query, rows]);
+  const { all: current, decision: decisions } = groups;
   const visible = groups[filter];
   const stopped = current.filter(
     (p) =>
@@ -774,7 +787,7 @@ export function ProjectDashboard({
               />
             ) : (
               <div className="py-6 mb-0 text-center fg-2" role="status">
-                {terms.length ? (
+                {query.trim() ? (
                   <>
                     検索条件に一致するプロジェクトはありません。{" "}
                     <button
