@@ -42,14 +42,16 @@ test("a restarted server gets a new browser session and restores the live subscr
       })
       .click();
     await page
-      .getByRole("button", { name: "セッションを削除", exact: true })
+      .getByRole("button", { name: "チャットを削除", exact: true })
       .click();
     const dialog = page.getByRole("dialog", {
-      name: "セッションを削除",
+      name: "チャットを削除",
       exact: true,
     });
-    assert.equal(await dialog.locator("p").count(), 1);
-    assert.equal(await dialog.locator("p").innerText(), "削除するセッション");
+    assert.deepEqual(await dialog.locator("p").allTextContents(), [
+      "削除するセッション",
+      "会話と作業ファイルを削除します。",
+    ]);
     const started = performance.now();
     const deadline = setTimeout(
       () => server.server.closeAllConnections(),

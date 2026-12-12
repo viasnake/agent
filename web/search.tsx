@@ -1,13 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api } from "./api.js";
-import type { HistoryResults } from "./api.js";
+import type { HistoryResults, SearchResults as Results } from "./api.js";
 import type { MemorySource } from "./memory.js";
 import { Icon } from "./icons.js";
 
-type Results = {
-  matches: { entryId: number; role: string; text: string }[];
-  cursor: unknown;
-};
 export function ConversationSearch({
   id,
   onClose,
@@ -60,12 +56,9 @@ export function ConversationSearch({
     const current = request.current;
     setLoading(true);
     try {
-      const cursor = btoa(JSON.stringify(results.cursor))
-        .replace(/\+/g, "-")
-        .replace(/\//g, "_")
-        .replace(/=+$/, "");
+      if (!results.cursor) return;
       const next = await api<Results>(
-        `/api/conversations/${id}/search?q=${encodeURIComponent(query.trim())}&cursor=${encodeURIComponent(cursor)}`,
+        `/api/conversations/${id}/search?q=${encodeURIComponent(query.trim())}&cursor=${results.cursor}`,
       );
       if (request.current === current)
         setResults((old) => ({
@@ -169,9 +162,11 @@ export function ConversationSearch({
 
 export function SessionSearchResults({
   query,
+  scope,
   onSelect,
 }: {
   query: string;
+  scope: "chat" | "project";
   onSelect: (source: MemorySource) => Promise<void>;
 }) {
   const [results, setResults] = useState<HistoryResults>({
@@ -182,7 +177,7 @@ export function SessionSearchResults({
   const [error, setError] = useState("");
   const [version, setVersion] = useState(0);
   const request = useRef(0);
-  const path = `/api/history?query=${encodeURIComponent(query.trim())}`;
+  const path = `/api/history?query=${encodeURIComponent(query.trim())}&scope=${scope}`;
   useEffect(() => {
     const current = ++request.current;
     setResults({ matches: [], cursor: null });
@@ -259,7 +254,11 @@ export function SessionSearchResults({
         </p>
       )}
       {!loading && !error && !results.matches.length && (
-        <p className="session-list-empty">一致する本文はありません</p>
+        <p className="session-list-empty">
+          {results.cursor
+            ? "ここまでの履歴に一致する本文はありません"
+            : "一致する本文はありません"}
+        </p>
       )}
       {error && (
         <div role="alert" className="session-search-error">

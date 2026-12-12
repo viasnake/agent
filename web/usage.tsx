@@ -376,9 +376,9 @@ export function UsageStatistics() {
     <>
       <button
         type="button"
-        className="sidebar-statistics btn-text theme-secondary btn-sm"
-        aria-label="全セッションの統計"
-        title="全セッションの統計"
+        className="sidebar-statistics btn-text theme-secondary btn-sm justify-content-start border-0 px-4 gap-3"
+        aria-label="使用量の統計"
+        title="使用量の統計"
         aria-haspopup="dialog"
         onClick={() => {
           dialog.current?.showModal();
@@ -396,7 +396,7 @@ export function UsageStatistics() {
           onClose={() => setOpen(false)}
         >
           <header className="d-flex justify-content-between align-items-center gap-3">
-            <h2 id={heading}>全セッションの統計</h2>
+            <h2 id={heading}>使用量の統計</h2>
             <button
               autoFocus
               className="btn-text theme-secondary btn-sm icon-button"

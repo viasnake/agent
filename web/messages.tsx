@@ -7,7 +7,6 @@ import {
   useRef,
   useState,
 } from "react";
-import hljs from "highlight.js/lib/common";
 import { createPortal } from "react-dom";
 import {
   ActionBarPrimitive,
@@ -36,14 +35,12 @@ const LinkedImage = createContext(false);
 
 export function conversationThread(entries: Entry[], view: View | null) {
   // Keep durable entry IDs for message actions, including when older pages load.
-  const history = [...entries]
-    .sort((a, b) => a.id - b.id)
-    .flatMap((entry) =>
-      entry.messages.map((message, index) => ({
-        id: `${entry.id}-${index}`,
-        message,
-      })),
-    );
+  const history = entries.toReversed().flatMap((entry) =>
+    entry.messages.map((message, index) => ({
+      id: `${entry.id}-${index}`,
+      message,
+    })),
+  );
   type Call = Message["toolCalls"][number];
   const unanswered = new Map<string, Call>();
   const results = new Map<Call, Message>();
@@ -59,19 +56,18 @@ export function conversationThread(entries: Entry[], view: View | null) {
   }
   const progress = view?.progress;
   const liveTools = new Map(progress?.tools.map((tool) => [tool.callId, tool]));
-  const runningTools = new Set<string>();
   type Part = Exclude<ThreadMessageLike["content"], string>[number];
   const messages: ThreadMessageLike[] = [];
   let activity: Part[] = [];
   let previousMessage = "start";
-  const flushActivity = (open = false) => {
+  const flushActivity = () => {
     if (!activity.length) return;
     // Anchor the disclosure before new tool or reasoning parts arrive.
     messages.push({
       id: `activity-${previousMessage}`,
       role: "assistant",
       content: activity,
-      metadata: { custom: { activity: true, activityOpen: open } },
+      metadata: { custom: { activity: true } },
     });
     activity = [];
   };
@@ -92,18 +88,23 @@ export function conversationThread(entries: Entry[], view: View | null) {
     }
     if (message.role !== "user" && message.role !== "assistant") continue;
     const content: Part[] = [];
-    if (message.content.trim())
-      (message.visibleInTranscript ? content : activity).push({
-        type: "text",
-        text: message.content,
-      });
+    if (message.content.trim()) {
+      if (message.visibleInTranscript) {
+        content.push({ type: "text", text: message.content });
+      } else {
+        activity.push({
+          type: "data",
+          name: message.role === "user" ? "instruction" : "progress",
+          data: message.content,
+        });
+      }
+    }
     if (message.reasoning.trim())
       activity.push({ type: "reasoning", text: message.reasoning });
     for (const call of message.toolCalls) {
       const result = results.get(call);
       const live =
         unanswered.get(call.id) === call ? liveTools.get(call.id) : undefined;
-      if (live?.status === "running") runningTools.add(toolLabel(call.name));
       activity.push({
         type: "tool-call",
         toolCallId: call.id,
@@ -138,10 +139,7 @@ export function conversationThread(entries: Entry[], view: View | null) {
   }
   if (progress?.generating && progress.reasoning)
     activity.push({ type: "reasoning", text: progress.reasoning });
-  flushActivity(
-    view?.conversation.status === "running" ||
-      view?.conversation.status === "stopping",
-  );
+  flushActivity();
   if (progress?.generating && progress.partial.trim()) {
     messages.push({
       id: "streaming",
@@ -150,7 +148,7 @@ export function conversationThread(entries: Entry[], view: View | null) {
       status: { type: "running" },
     });
   }
-  return { messages, runningTools: [...runningTools] };
+  return messages;
 }
 
 function sessionFileUrl(
@@ -238,27 +236,35 @@ export function MarkdownText({
 
 function toolLabel(name: string): string {
   const labels: Record<string, string> = {
-    read: "ファイル読み取り",
-    write: "ファイル保存",
-    edit: "ファイル編集",
-    bash: "コマンド",
+    read: "ファイルの読み込み",
+    write: "ファイルの保存",
+    edit: "ファイルの編集",
+    bash: "コマンドの実行",
     bash_start: "コマンドの開始",
-    bash_status: "コマンドの確認",
+    bash_status: "コマンドの実行状況の確認",
     bash_stop: "コマンドの停止",
-    request_user_input: "選択肢付きの確認",
+    request_user_input: "利用者への質問",
     memory_save: "記憶の保存",
     memory_update: "記憶の更新",
     memory_forget: "記憶の削除",
     session_search: "過去の会話の検索",
-    session_read: "過去の会話の読み取り",
-    skill_activate: "Skill の読み込み",
-    skill_save: "Skill の保存準備",
-    skill_read_resource: "Skill の資料の読み取り",
+    session_read: "過去の会話の読み込み",
+    skill_activate: "スキルの読み込み",
+    skill_save: "スキルの保存準備",
+    skill_read_resource: "スキルの資料の読み込み",
+    web_search: "ウェブ検索",
+    parallel_work: "並行作業の開始",
+    parallel_work_status: "並行作業の状況確認",
+    parallel_work_export: "変更内容の書き出し",
+    parallel_work_retry: "並行作業の再実行",
+    project_status: "プロジェクトの状況確認",
+    project_team: "作業の分担",
+    project_sources: "プロジェクトの記録の検索",
+    project_report: "進捗や成果の報告",
+    project_review: "変更案の確認",
+    project_adopt: "変更案の採用",
   };
-  return (
-    (Object.hasOwn(labels, name) && labels[name]) ||
-    (name.startsWith("mcp_") ? "MCP ツール" : name || "ツール")
-  );
+  return Object.hasOwn(labels, name) ? labels[name]! : "ツールの実行";
 }
 
 function ToolActivity({
@@ -269,7 +275,7 @@ function ToolActivity({
   isPreliminary,
   artifact,
 }: ToolCallMessagePartProps) {
-  let status = "結果未確認";
+  let status = "結果の記録なし";
   if (isError) status = "失敗";
   else if (result !== undefined && !isPreliminary) status = "完了";
   else if (artifact === "running") status = "実行中";
@@ -285,10 +291,32 @@ function ToolActivity({
           {status}
         </span>
       </summary>
-      {argsText && <pre aria-label="入力">{argsText}</pre>}
-      {typeof result === "string" && result && (
-        <pre aria-label="出力">{result}</pre>
-      )}
+      <dl className="tool-fields">
+        {toolName && (
+          <>
+            <dt>ツール名</dt>
+            <dd>
+              <code>{toolName}</code>
+            </dd>
+          </>
+        )}
+        {argsText && (
+          <>
+            <dt>入力</dt>
+            <dd>
+              <pre aria-label="入力">{argsText}</pre>
+            </dd>
+          </>
+        )}
+        {typeof result === "string" && result && (
+          <>
+            <dt>{isPreliminary ? "途中出力" : "出力"}</dt>
+            <dd>
+              <pre aria-label="出力">{result}</pre>
+            </dd>
+          </>
+        )}
+      </dl>
     </details>
   );
 }
@@ -300,10 +328,23 @@ function HighlightedCode({
   children: string;
   className?: string;
 }) {
+  const language =
+    children.length <= 16000
+      ? className?.match(/language-([\w+-]+)/)?.[1]
+      : undefined;
+  const [hljs, setHljs] =
+    useState<typeof import("highlight.js/lib/common").default>();
+  useEffect(() => {
+    if (!language || hljs) return;
+    import("highlight.js/lib/common").then(
+      (module) => setHljs(module.default),
+      () => {
+        /* Keep plain code readable if the chunk is unavailable. */
+      },
+    );
+  }, [language, hljs]);
   const tokens = useMemo(() => {
-    const language = className?.match(/language-([\w+-]+)/)?.[1];
-    if (!language || !hljs.getLanguage(language) || children.length > 16000)
-      return children;
+    if (!language || !hljs?.getLanguage(language)) return children;
     // Only the highlighter's spans become elements. Source HTML stays escaped text;
     // markdown and code never gain an HTML execution path.
     const parsed = new DOMParser().parseFromString(
@@ -324,7 +365,7 @@ function HighlightedCode({
       return node.textContent;
     }
     return [...parsed.body.childNodes].map(convert);
-  }, [children, className]);
+  }, [children, language, hljs]);
   return <code className={className}>{tokens}</code>;
 }
 
@@ -485,24 +526,15 @@ export function AssistantMessage() {
   const activity = useAuiState(
     (state) => state.message.metadata.custom.activity === true,
   );
-  const activityOpen = useAuiState(
-    (state) => state.message.metadata.custom.activityOpen === true,
-  );
   const finalAnswer = useAuiState(
     (state) => state.message.metadata.custom.finalAnswer === true,
   );
-  const model = useAuiState((state) => state.message.metadata.custom.model);
-  const effort = useAuiState((state) => state.message.metadata.custom.effort);
   const { activeEntry } = useContext(MessageActions);
   if (activity)
     return (
       <MessagePrimitive.Root>
-        <details
-          className="run-details mb-3"
-          data-aui-quote-selectable="false"
-          open={activityOpen}
-        >
-          <summary className="small fg-2">実行の詳細</summary>
+        <details className="run-details mb-3" data-aui-quote-selectable="false">
+          <summary className="small fg-2">作業記録</summary>
           <div className="d-grid gap-2 pt-2">
             <AssistantParts finalAnswer={false} />
           </div>
@@ -516,17 +548,7 @@ export function AssistantMessage() {
     >
       <div className="visually-hidden">アシスタント</div>
       <AssistantParts finalAnswer={finalAnswer} />
-      {finalAnswer && (
-        <>
-          {typeof model === "string" && (
-            <small className="fg-2 d-block" data-aui-quote-selectable="false">
-              {model}
-              {typeof effort === "string" && ` · ${effort}`}
-            </small>
-          )}
-          <MessageFooter />
-        </>
-      )}
+      {finalAnswer && <MessageFooter />}
     </MessagePrimitive.Root>
   );
 }
@@ -539,6 +561,22 @@ function AssistantParts({ finalAnswer }: { finalAnswer: boolean }) {
           return <MarkdownText text={part.text} finalAnswer={finalAnswer} />;
         if (part.type === "image") return <ImagePreview image={part.image} />;
         if (part.type === "tool-call") return <ToolActivity {...part} />;
+        if (part.type === "data" && typeof part.data === "string") {
+          if (part.name === "instruction")
+            return (
+              <details className="activity-details">
+                <summary>システムからの指示</summary>
+                <pre>{part.data}</pre>
+              </details>
+            );
+          if (part.name === "progress")
+            return (
+              <div>
+                <div className="small fg-2">作業中のメモ</div>
+                <MarkdownText text={part.data} finalAnswer={false} />
+              </div>
+            );
+        }
         if (part.type === "reasoning")
           return (
             <details
@@ -582,6 +620,18 @@ function MessageToolbar({ user = false }: { user?: boolean }) {
     .map((part) => part.text)
     .join("\n");
   const timestamp = message.createdAt;
+  const { model, effort } = message.metadata.custom;
+  const time = timestamp && (
+    <time
+      dateTime={timestamp.toISOString()}
+      title={timestamp.toLocaleString("ja-JP")}
+    >
+      {timestamp.toLocaleTimeString("ja-JP", {
+        hour: "2-digit",
+        minute: "2-digit",
+      })}
+    </time>
+  );
   const isLast = useAuiState(
     (state) => state.thread.messages.at(-1)?.id === state.message.id,
   );
@@ -645,16 +695,24 @@ function MessageToolbar({ user = false }: { user?: boolean }) {
           </button>
         </>
       )}
-      {timestamp && (
-        <time
-          dateTime={timestamp.toISOString()}
-          title={timestamp.toLocaleString("ja-JP")}
-        >
-          {timestamp.toLocaleTimeString("ja-JP", {
-            hour: "2-digit",
-            minute: "2-digit",
-          })}
-        </time>
+      {!user && typeof model === "string" ? (
+        <details className="answer-info">
+          <summary aria-label="回答の情報" title="回答の情報">
+            {time ?? "回答の情報"}
+          </summary>
+          <dl>
+            <dt>使用モデル</dt>
+            <dd>{model}</dd>
+            {typeof effort === "string" && (
+              <>
+                <dt>推論強度</dt>
+                <dd>{effort}</dd>
+              </>
+            )}
+          </dl>
+        </details>
+      ) : (
+        time
       )}
     </ActionBarPrimitive.Root>
   );

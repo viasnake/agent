@@ -45,7 +45,7 @@ test("memory settings and inline session search preserve conflicts, sources and 
   const openMemory = async () => {
     if ((page.viewportSize()?.width ?? 1280) < 768) {
       await page
-        .getByRole("button", { name: "セッション一覧を開く", exact: true })
+        .getByRole("button", { name: "ナビゲーションを開く", exact: true })
         .click();
     }
     await page.getByRole("button", { name: "設定", exact: true }).click();
@@ -132,7 +132,7 @@ test("memory settings and inline session search preserve conflicts, sources and 
     await panel.getByText("訂正した記憶", { exact: true }).waitFor();
     await close();
     const search = page.getByRole("searchbox", {
-      name: "セッションを検索",
+      name: "チャットを検索",
       exact: true,
     });
     const results = page.getByRole("region", {

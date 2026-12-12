@@ -17,7 +17,8 @@ import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { fixture, answer, call, until, TestRunner } from "./support.js";
 import { AgentDoc, defineDoc } from "@earendil-works/pi-durable";
 import { requestDeletion } from "../src/session-deletion.js";
-import { ConversationsDoc } from "../src/state.js";
+import { hash } from "../src/security.js";
+import { ConversationsDoc, ReceiptDoc } from "../src/state.js";
 import type { WorkerRequest } from "../src/execution/protocol.js";
 
 test("service termination ignores deletion reopens and settles on normal close", async () => {
@@ -116,10 +117,13 @@ test("older managed conversations reopen as regular sessions and deletion purges
     });
     await f.service.harness.commit(async (tx) => {
       const state = await tx.doc(ConversationsDoc);
-      Object.assign(state.conversations.find((c) => c.id === former.id)!, {
-        role: "coordinator",
-        budgetId: "related",
-      });
+      Object.assign(
+        state.conversations.find((c) => c.id === former.id)!,
+        {
+          role: "coordinator",
+          budgetId: "related",
+        },
+      );
       Object.assign(
         state.conversations.find((c) => c.id === survivor.id)!,
         retiredFields,
@@ -513,4 +517,53 @@ test("workspace deletion unlinks session symlinks but refuses a replaced parent"
   } finally {
     await f.service.close();
   }
+});
+
+test("a full legacy receipt map still admits creates, inputs and branches and preserves replay through deletion", async (t) => {
+  const f = await fixture();
+  let service = f.service;
+  t.after(() => service.close());
+  const old = await service.create(randomUUID(), "old");
+  const oldKey = randomUUID(),
+    newKey = randomUUID(),
+    messageKey = randomUUID(),
+    forkKey = randomUUID();
+  await service.harness.commit(async (tx) => {
+    const state = await tx.doc(ConversationsDoc);
+    const receipt = { hash: hash({ title: "old" }), id: old.id };
+    const receipts = Object.fromEntries(
+      Array.from({ length: 9999 }, () => [randomUUID(), receipt]),
+    );
+    state.receipts = { ...receipts, [oldKey]: receipt };
+  }, ctx);
+  await service.close();
+  service = (await fixture([answer("accepted")], { root: f.root })).service;
+  assert.deepEqual(await service.create(oldKey, "old"), old);
+  const session = await service.create(newKey, "new");
+  await service.send(session.id, messageKey, "hello");
+  await until(
+    async () => (await service.conversation(session.id)).status === "idle",
+  );
+  const entry = (await service.view(session.id)).transcript.find((e) =>
+    e.messages.some((m) => m.role === "user"),
+  )!;
+  const fork = await service.branch(session.id, forkKey, entry.id, "fork");
+  assert.deepEqual(
+    await service.branch(session.id, forkKey, entry.id, "fork"),
+    fork,
+  );
+  assert.equal(
+    (await service.harness.snapshot(ReceiptDoc, messageKey, ctx))?.id,
+    session.id,
+  );
+  assert.equal(
+    Object.keys(
+      (await service.harness.snapshot(ConversationsDoc, ctx))!.receipts!,
+    ).length,
+    10000,
+  );
+  await service.deleteConversation(session.id);
+  await assert.rejects(service.create(newKey, "new"), { statusCode: 410 });
+  assert.deepEqual(await service.create(oldKey, "old"), old);
+  await assert.rejects(service.create(messageKey, "new"), { statusCode: 409 });
 });

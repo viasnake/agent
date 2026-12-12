@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   fauxAssistantMessage,
@@ -11,7 +11,14 @@ import {
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { workFixture } from "./parallel-work-fixture.js";
 import { fixture, call, answer, until } from "./support.js";
-import type { Member } from "../src/projects.js";
+import {
+  browseProjectSources,
+  projectReviewSources,
+  type ProjectSource,
+} from "../src/project-sources.js";
+import { appendPost, filteredPosts } from "../src/project-timeline.js";
+import { presentQuestion, questionInput } from "../src/choices.js";
+import { ProjectDoc, type Member } from "../src/projects.js";
 
 test("the lead delegates competing solutions, specialists investigate and repair against one pinned file and only the selected passing bytes ship", async (t) => {
   const f = await workFixture(true, "high");
@@ -143,19 +150,20 @@ test("the lead delegates competing solutions, specialists investigate and repair
   );
   assert.ok(posts.some((row) => row.kind === "failed" && row.name === "A"));
   assert.equal(posts.filter((row) => row.kind === "passed").length, 2);
-  assert.equal(
-    posts.find((row) => row.kind === "artifact")?.file,
-    p.members.find((m) => m.file)?.file,
+  const adopted = p.members.flatMap((m) => m.patch ?? []);
+  assert.equal(adopted.length, 1);
+  assert.deepEqual(
+    posts.find((row) => row.kind === "artifact")?.files,
+    adopted,
   );
   assert.equal(posts.at(-1)?.kind, "delivery");
   assert.deepEqual([...actual].sort(), ["false", "true"]);
   assert.equal(p.members.filter((m) => m.check?.passed).length, 2);
   assert.notEqual(p.members[0]!.check!.tree, p.members[1]!.check!.tree);
-  assert.equal(p.members.filter((m) => m.file).length, 1);
-  const patch = await readFile(
-    join(f.repo, "..", p.members.find((m) => m.file)!.file!),
-    "utf8",
-  );
+  assert.deepEqual(posts.at(-1)?.files, adopted);
+  assert.match(posts.at(-1)!.files![0]!.sha256!, /^[a-f0-9]{64}$/);
+  assert.match(posts.at(-1)!.files![0]!.base!, /^[a-f0-9]{40}$/);
+  const patch = await readFile(join(f.repo, "..", adopted[0]!.path), "utf8");
   assert.match(patch, /\+A\n/);
   assert.doesNotMatch(patch, /\+B\n/);
   assert.equal((await f.service.conversation(f.id)).requests, 16);
@@ -182,7 +190,7 @@ test("the lead delegates competing solutions, specialists investigate and repair
   await until(
     async () => (await f.service.conversation(f.id)).status === "idle",
   );
-  assert.equal((await f.service.projects())[0]!.revision, 2);
+  assert.equal((await f.service.dashboard()).projects[0]!.revision, 2);
   const revised = (await f.service.view(f.id)).project!;
   assert.equal(revised.brief, "Find and fix the incorrect value");
   assert.equal(revised.currentInstruction, "仕様変更です");
@@ -221,15 +229,16 @@ test("project decisions resume with existing specialist reports and dashboard st
     ]);
     await service.send(id, randomUUID(), "移行の準備を進めて");
     await until(
-      async () => (await service.projects())[0]?.status === "decision",
+      async () =>
+        (await service.dashboard()).projects[0]?.status === "decision",
     );
-    const [row] = await service.projects();
-    assert.equal((await service.projects()).length, 1);
+    const row = (await service.view(id)).project;
+    assert.equal((await service.dashboard()).projects.length, 1);
     assert.equal(row!.members[0]!.status, "reported");
     await service.close();
     const reopened = await fixture([], { root: f.root });
     service = reopened.service;
-    const question = (await service.projects())[0]!.question!;
+    const question = (await service.dashboard()).projects[0]!.question!;
     assert.equal(
       (await service.timeline(id)).posts.at(-1)?.questionId,
       question.entryId,
@@ -249,9 +258,13 @@ test("project decisions resume with existing specialist reports and dashboard st
       choice: { entryId: question.entryId, option: 0 },
     });
     await until(
-      async () => (await service.projects())[0]?.status === "delivered",
+      async () =>
+        (await service.dashboard()).projects[0]?.status === "delivered",
     );
-    assert.equal((await service.projects())[0]!.members[0]!.status, "reported");
+    assert.equal(
+      (await service.view(id)).project!.members[0]!.status,
+      "reported",
+    );
     const posts = (await service.timeline(id)).posts;
     assert.ok(
       posts.some(
@@ -315,16 +328,27 @@ test("steering a running team dismisses obsolete work and finishes the new direc
   await until(
     async () => (await f.service.conversation(id)).status !== "running",
   );
-  const [row] = await f.service.projects();
+  const row = (await f.service.view(id)).project;
   assert.equal(row!.revision, 2);
   assert.equal(row!.status, "delivered", JSON.stringify(row));
   assert.equal(row!.members.length, 0);
   assert.equal(row!.summary, "新しい指示を反映");
-  const notes = (await f.service.view(id)).transcript
-    .flatMap((e) => e.messages)
-    .filter((m) => m.content.startsWith("Agent 自動進行"));
+  const pi = (await f.service.harness.conversation(
+    (await f.service.conversation(id)).piId,
+    ctx,
+  ))!;
+  const notes = (await pi.entries({}, 80, undefined, ctx)).items.filter(
+    (e) => e.kind === "agent.project-followup",
+  );
   assert.equal(notes.length, 1);
-  assert.equal(notes[0]!.visibleInTranscript, false);
+  assert.doesNotMatch(
+    JSON.stringify((await f.service.view(id)).transcript),
+    /Agent 自動進行/,
+  );
+  assert.doesNotMatch(
+    (await f.service.exportConversation(id)).toString(),
+    /Agent 自動進行/,
+  );
 });
 
 test("an unsupported release claim returns to the lead and is corrected before delivery", async (t) => {
@@ -349,7 +373,7 @@ test("an unsupported release claim returns to the lead and is corrected before d
   const accepted: FauxResponseFactory = async (context) => {
     const args = JSON.parse(String(context.messages.at(-1)!.content));
     assert.equal(args.proposal.deliverable, corrected);
-    const [pending] = await f.service.projects();
+    const pending = (await f.service.view(id)).project;
     assert.equal(pending!.status, "working");
     assert.equal(pending!.assessment!.verdict, "checking");
     return fauxAssistantMessage(
@@ -367,7 +391,7 @@ test("an unsupported release claim returns to the lead and is corrected before d
         result?.role === "toolResult" && result.content[0]?.type === "text",
       );
       assert.match(result.content[0].text, /revision_requested/);
-      const [row] = await f.service.projects();
+      const row = (await f.service.view(id)).project;
       assert.equal(row!.assessment!.verdict, "revise");
       assert.notEqual(row!.status, "delivered");
       return fauxAssistantMessage(
@@ -393,7 +417,7 @@ test("an unsupported release claim returns to the lead and is corrected before d
   await until(
     async () => (await f.service.conversation(id)).status !== "running",
   );
-  const [p] = await f.service.projects();
+  const p = (await f.service.view(id)).project;
   assert.ok(p!.deliveryPost);
   const deliveries = (await f.service.timeline(id)).posts.filter(
     (p) => p.kind === "delivery",
@@ -436,7 +460,8 @@ test("project posts survive paging, retry, steering and reopening; the portfolio
     ]);
     await service.send(id, key, directive);
     await until(
-      async () => (await service.projects())[0]?.status === "decision",
+      async () =>
+        (await service.dashboard()).projects[0]?.status === "decision",
     );
     await service.send(id, key, directive);
     const owner = await service.conversation(id);
@@ -584,9 +609,362 @@ test("new specialist evidence continues an unfinished project; repeated status a
   );
   const stopped = await f.service.conversation(stalled);
   assert.equal(stopped.status, "interrupted");
+  assert.equal(stopped.interruption, "stalled");
   assert.match(stopped.detail, /新しい作業結果/);
   assert.equal(
     (await f.service.timeline(stalled)).posts.at(-1)?.kind,
     "interrupted",
   );
+});
+
+test("a specialist must receive every page before replacing an existing file", async (t) => {
+  const f = await workFixture(true);
+  t.after(() => f.service.close());
+  const owner = await f.service.conversation(f.id);
+  // Quote-heavy pages also exercise the serialized model context limit.
+  const prefix = '"'.repeat(12000),
+    tail = "old tail\n";
+  await writeFile(join(f.repo, "app.txt"), prefix + tail);
+  f.git("add", "app.txt");
+  f.git(
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@localhost",
+    "commit",
+    "-qm",
+    "long source",
+  );
+  const edits = [
+    { path: "app.txt", content: prefix + "new tail\n" },
+    { path: "created.txt", content: "ok" },
+  ];
+  await f.service.harness.commit(async (tx) => {
+    (await tx.doc(ProjectDoc, owner.piId)).revision = 1;
+  }, ctx);
+  const [member] = await f.service.team.run(
+    owner,
+    {
+      revision: 1,
+      repository: {
+        repo: "repo",
+        base: f.git("rev-parse", "HEAD").trim(),
+        check: "grep -q 'new tail' app.txt && test -f created.txt",
+      },
+      assignments: [{ role: "editor", task: "change the tail" }],
+    },
+    new AbortController().signal,
+    10,
+    async (_instructions, prompt) => {
+      const { history } = JSON.parse(prompt);
+      const last = history.at(-1);
+      let action;
+      if (!last) action = { action: "read", paths: ["app.txt"] };
+      else if (last.action === "read") {
+        const [page] = JSON.parse(last.result);
+        if (history.length === 1) {
+          assert.equal(page.nextOffset, prefix.length);
+          assert.equal(page.content, prefix);
+        } else assert.equal(page.content, tail);
+        action = { action: "check", edits };
+      } else if (last.action === "error") {
+        assert.match(last.result, /Read the entire file/);
+        action = { action: "read", paths: ["app.txt"], offset: prefix.length };
+      } else {
+        assert.equal(history.length, 4);
+        assert.equal(JSON.parse(last.result).passed, true);
+        action = { action: "report", summary: "Tail checked" };
+      }
+      return fauxAssistantMessage(JSON.stringify(action));
+    },
+  );
+  assert.equal(member?.status, "reported");
+  assert.equal(member?.check?.passed, true);
+});
+
+test("a delivery can cite the tail of an older project record outside the recent history window", async (t) => {
+  const f = await fixture();
+  t.after(() => f.service.close());
+  const { id } = await f.service.create(
+    randomUUID(),
+    "release",
+    undefined,
+    undefined,
+    true,
+  );
+  const { piId } = await f.service.conversation(id);
+  const quote = "Rollback check failed for Beta.";
+  const entryId = await f.service.harness.commit(async (tx) => {
+    const entry = await tx.appendEntry(piId, {
+      kind: "test.record",
+      model: [
+        {
+          role: "toolResult",
+          toolName: "read",
+          toolCallId: "check",
+          content: [{ type: "text", text: "x".repeat(3000) + quote }],
+          isError: false,
+          timestamp: Date.now(),
+        },
+      ],
+    });
+    for (let n = 0; n < 52; n++)
+      await tx.appendEntry(piId, { kind: "test.padding" });
+    return entry.id;
+  }, ctx);
+  const pi = (await f.service.harness.conversation(piId, ctx))!;
+  const redact = (s: string) => f.service.redact(s);
+  const recent = await projectReviewSources(pi, [], redact);
+  assert.equal(
+    recent.some((r) => r.entryId === entryId),
+    false,
+  );
+  let page = await browseProjectSources(pi, {}, redact);
+  while (!page.records.length && page.before)
+    page = await browseProjectSources(pi, { before: page.before }, redact);
+  assert.equal(page.records[0]?.entryId, entryId);
+  const other = await f.service.create(randomUUID(), "other");
+  const foreign = (await f.service.harness.conversation(
+    (await f.service.conversation(other.id)).piId,
+    ctx,
+  ))!;
+  await assert.rejects(
+    projectReviewSources(foreign, [{ entryId, quote }], redact),
+    { statusCode: 400 },
+  );
+  await assert.rejects(
+    projectReviewSources(pi, [{ entryId, quote: "passed instead" }], redact),
+    { statusCode: 400 },
+  );
+  f.faux.setResponses([
+    call("project_sources", { entryId, offset: 2200 }),
+    async (context) => {
+      const result = context.messages.findLast((m) => m.role === "toolResult");
+      assert.ok(
+        result?.role === "toolResult" &&
+          !result.isError &&
+          result.content[0]?.type === "text",
+      );
+      assert.ok(
+        JSON.parse(result.content[0].text).records[0].output.includes(quote),
+      );
+      return fauxAssistantMessage(
+        fauxToolCall("project_report", {
+          revision: 1,
+          stage: "delivered",
+          summary: "Beta is blocked",
+          deliverable: "Hold Beta.",
+          evidence: "Rollback log",
+          sources: [{ entryId, quote }],
+        }),
+        { stopReason: "toolUse" },
+      );
+    },
+    async (context) => {
+      const { source } = JSON.parse(String(context.messages.at(-1)!.content));
+      assert.ok(
+        source.records.some(
+          (r: ProjectSource) =>
+            r.entryId === entryId && r.output.includes(quote),
+        ),
+      );
+      return fauxAssistantMessage(
+        JSON.stringify({
+          verdict: "accept",
+          reason: "Found the original test result.",
+          quotes: [quote],
+        }),
+      );
+    },
+    answer("Done"),
+  ]);
+  await f.service.send(id, randomUUID(), "Publish a release decision.");
+  await until(
+    async () => (await f.service.conversation(id)).status !== "running",
+  );
+  const project = (await f.service.view(id)).project!;
+  assert.equal(project.status, "delivered");
+  assert.deepEqual(project.assessment?.sources, [
+    { label: `read #${entryId}`, quote },
+  ]);
+  const delivery = (await f.service.timeline(id)).posts.findLast(
+    (post) => post.kind === "delivery",
+  );
+  assert.deepEqual(delivery?.review, {
+    evidence: "Rollback log",
+    reason: "Found the original test result.",
+    sources: [{ label: `read #${entryId}`, quote, entryId }],
+  });
+  assert.equal(delivery?.detail, undefined);
+});
+
+test("recommendations need a valid index and a reason", () => {
+  const ask = (recommendation: unknown) =>
+    presentQuestion(
+      questionInput.parse({
+        question: "対象は？",
+        options: ["今月", "前月"],
+        recommendation,
+      }),
+    );
+  for (const recommendation of [
+    { index: 2, reason: "対象外" },
+    { index: -1, reason: "対象外" },
+    { index: 0 },
+    { index: 1, reason: "  " },
+  ])
+    assert.equal(ask(recommendation).recommendation, undefined);
+  const suggestion = { index: 1, reason: "前月分は集計済みです。" };
+  assert.deepEqual(ask(suggestion).recommendation, suggestion);
+});
+
+test("supplements preserve prior findings but require fresh proposals and versioned directives", async (t) => {
+  const f = await fixture();
+  const s = f.service;
+  t.after(() => s.close());
+  const { id } = await s.create(
+    randomUUID(),
+    "検討",
+    undefined,
+    undefined,
+    true,
+  );
+  const owner = await s.conversation(id);
+  const wait = () =>
+    until(async () => (await s.conversation(id)).status !== "running");
+  const ask = () =>
+    call("request_user_input", {
+      question: "どちらの地域ですか？",
+      options: ["東", "西"],
+    });
+  f.faux.setResponses([
+    call("project_team", {
+      revision: 1,
+      assignments: [
+        { role: "集計", task: "件数の確認" },
+        { role: "集計", task: "金額の確認" },
+      ],
+    }),
+    answer('{"action":"report","summary":"合計12件"}'),
+    answer('{"action":"report","summary":"合計1200円"}'),
+    call("project_report", {
+      stage: "working",
+      revision: 1,
+      summary: "集計が完了しました。",
+    }),
+    answer("Working"),
+    answer("Working"),
+  ]);
+  await s.send(id, randomUUID(), "集計してください。", false, [], {
+    project: { intent: "new", revision: 0 },
+  });
+  await wait();
+  const initial = await s.dashboard();
+  assert.equal(initial.reset, true);
+  assert.equal(initial.projects[0]?.summary, "集計が完了しました。");
+  assert.equal(initial.projects[0]?.interruption, "stalled");
+  assert.ok(!("members" in initial.projects[0]!));
+  assert.deepEqual((await s.dashboard(initial.cursor)).projects, []);
+  const key = randomUUID();
+  const supplement = () =>
+    s.send(id, key, "税込みです。", false, [], {
+      project: { intent: "supplement", revision: 1 },
+    });
+  f.faux.setResponses([ask()]);
+  await supplement();
+  await wait();
+  await supplement();
+  const p = await s.team.read(owner);
+  assert.equal(p.revision, 2);
+  assert.equal(p.previousWork?.length, 2);
+  assert.equal(p.members.length, 0);
+  assert.equal(p.requestPost, 1);
+  assert.equal(p.summary, initial.projects[0]?.summary);
+  assert.match(p.instruction, /集計してください。\n税込みです。/);
+  assert.ok(p.question);
+  const change = (revision: number, questionId?: number) =>
+    s.send(id, randomUUID(), "国内だけを集計", false, [], {
+      project: { intent: "change", revision, questionId },
+    });
+  await assert.rejects(change(1), { statusCode: 409 });
+  await assert.rejects(change(2), { statusCode: 409 });
+  f.faux.setResponses([ask()]);
+  await change(2, p.question.entryId);
+  await wait();
+  const changed = await s.dashboard(initial.cursor);
+  assert.equal(changed.reset, false);
+  assert.equal(changed.projects.length, 1);
+  assert.equal(changed.projects[0]?.requestPost, 1);
+  assert.equal(changed.projects[0]?.summary, "");
+  assert.equal(changed.projects[0]?.revision, 3);
+  const questionId = changed.projects[0]!.question!.entryId;
+  assert.notEqual(questionId, p.question.entryId);
+  f.faux.setResponses([ask()]);
+  await s.send(id, randomUUID(), "別の調査", false, [], {
+    project: { intent: "new", revision: 3, questionId },
+  });
+  await wait();
+  const state = await s.team.read(owner);
+  assert.equal(state.brief, "別の調査");
+  assert.ok(state.requestPost! > 1);
+  const history = await filteredPosts(
+    s.harness,
+    owner.piId,
+    state.lastPost!.id,
+    "requests",
+    undefined,
+    1,
+  );
+  assert.deepEqual(
+    history.posts.map((row) => row.intent),
+    ["new", "supplement", "change"],
+  );
+  assert.equal((await s.dashboard("expired/0")).reset, true);
+  await s.updateConversation(id, { archived: true });
+  assert.equal((await s.dashboard(changed.cursor)).projects[0]?.archived, true);
+});
+
+test("filtered history crosses an empty scan window without mixing requests", async (t) => {
+  const f = await fixture();
+  t.after(() => f.service.close());
+  const s = f.service;
+  const { id } = await s.create(
+    randomUUID(),
+    "記録",
+    undefined,
+    undefined,
+    true,
+  );
+  const { piId } = await s.conversation(id);
+  await s.harness.commit(async (tx) => {
+    const p = await tx.doc(ProjectDoc, piId);
+    p.revision = 1;
+    await appendPost(tx, piId, p, {
+      kind: "directive",
+      actor: "user",
+      text: "開始",
+      intent: "new",
+    });
+    for (let n = 0; n < 220; n++)
+      await appendPost(tx, piId, p, {
+        kind: "progress",
+        actor: "lead",
+        text: String(n),
+      });
+  }, ctx);
+  const empty = await filteredPosts(s.harness, piId, 221, "requests");
+  assert.equal(empty.posts.length, 0);
+  assert.ok(empty.before);
+  const earlier = await filteredPosts(
+    s.harness,
+    piId,
+    221,
+    "requests",
+    empty.before,
+  );
+  assert.deepEqual(
+    earlier.posts.map((row) => row.id),
+    [1],
+  );
+  assert.equal(earlier.before, null);
 });

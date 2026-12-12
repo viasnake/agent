@@ -5,7 +5,13 @@ import { z } from "zod";
 import type { AgentService } from "./service.js";
 import { ConversationsDoc } from "./state.js";
 import { AppError, hash } from "./security.js";
-import { isConversationMessage, messageText } from "./transcript.js";
+import {
+  decodeCursor,
+  encodeCursor,
+  isConversationMessage,
+  messageText,
+  recordedMessages,
+} from "./transcript.js";
 
 const limits = { notes: 32, noteChars: 1000, totalChars: 8000, records: 2048 };
 const memoryText = z.string().trim().min(1).max(limits.noteChars);
@@ -125,7 +131,7 @@ export class SessionMemory {
     );
     let remaining = 12000;
     const messages = page.items.flatMap((entry) =>
-      (entry.model ?? []).flatMap((message) => {
+      recordedMessages(entry).flatMap(({ message }) => {
         if (remaining <= 0) return [];
         const text = this.service.redact(messageText(message));
         const excerpt = text.slice(0, remaining);
@@ -161,7 +167,7 @@ export class SessionMemory {
     for (let count = 0; count < 4; count++) {
       const page = await pi.entries({ order: "descending" }, 20, cursor, ctx);
       const input = page.items.find((entry) =>
-        entry.model?.some((message) => message.role === "user"),
+        recordedMessages(entry).some(({ message }) => message.role === "user"),
       );
       if (input) return { sessionId, entryId: input.id };
       if (!page.next) break;
@@ -173,8 +179,7 @@ export class SessionMemory {
   async list() {
     const notes =
       (await this.service.harness.snapshot(MemoriesDoc, ctx))?.notes ?? [];
-    const sessions = await this.service.list();
-    const visible = new Set(sessions.map((session) => session.id));
+    const visible = await this.service.visibleSessionIds();
     return notes
       .filter((note) => visibleNote(note, visible))
       .map(({ requestHash: _, sourceSessionIds: _sources, ...note }) => ({
@@ -187,7 +192,7 @@ export class SessionMemory {
   async save(input: z.infer<typeof memoryInput>) {
     const value = memoryInput.parse(input);
     value.text = this.service.redact(value.text);
-    await this.service.list();
+    this.service.assertHealthy();
     if (value.source?.entryId) {
       const session = await this.service.conversation(value.source.sessionId);
       const pi = await this.service.harness.conversation(session.piId, ctx);
@@ -203,8 +208,8 @@ export class SessionMemory {
       );
       if (
         !page.items.some((entry) =>
-          entry.model?.some(
-            (message) =>
+          recordedMessages(entry).some(
+            ({ message }) =>
               message.role === "user" || message.role === "assistant",
           ),
         )
@@ -302,7 +307,7 @@ export class SessionMemory {
     const update = mutation.type === "update" ? mutation : undefined;
     const source = update?.source;
     const merge = update?.merge ?? [];
-    await this.service.list();
+    this.service.assertHealthy();
     await this.service.harness.commit(async (tx) => {
       const sessions = (await tx.doc(ConversationsDoc)).conversations;
       const visible = new Set(
@@ -377,7 +382,11 @@ export class SessionMemory {
     return { id };
   }
 
-  async search(input: z.input<typeof historyInput>, visibleOnly = false) {
+  async search(
+    input: z.input<typeof historyInput>,
+    visibleOnly = false,
+    scope?: "chat" | "project",
+  ) {
     const value = historyInput.parse(input);
     try {
       localDate(Date.now(), value.timezone);
@@ -391,7 +400,13 @@ export class SessionMemory {
       throw new AppError(400, "日付またはタイムゾーンが不正です");
     }
     const filter = hash(
-      JSON.stringify([value.query, value.date, value.timezone, visibleOnly]),
+      JSON.stringify([
+        value.query,
+        value.date,
+        value.timezone,
+        visibleOnly,
+        ...(scope ? [scope] : []),
+      ]),
     );
     const cursorSchema = z
       .object({
@@ -400,17 +415,14 @@ export class SessionMemory {
         filter: z.literal(filter),
       })
       .strict();
-    let start: z.infer<typeof cursorSchema> | undefined;
-    if (value.cursor) {
-      try {
-        start = cursorSchema.parse(
-          JSON.parse(Buffer.from(value.cursor, "base64url").toString()),
-        );
-      } catch {
-        throw new AppError(400, "検索位置が不正です");
-      }
-    }
+    let start = value.cursor
+      ? decodeCursor(value.cursor, cursorSchema)
+      : undefined;
     const sessions = (await this.service.list())
+      .filter(
+        (session) =>
+          !scope || !!session.managedProject === (scope === "project"),
+      )
       .sort((a, b) => a.id.localeCompare(b.id))
       .filter((session) => !start || session.id >= start.sessionId);
     const matches: {
@@ -443,7 +455,7 @@ export class SessionMemory {
       for (const entry of page.items) {
         // Forked ancestors are already represented by their original session.
         if (entry.conversationId !== session.piId) continue;
-        for (const message of entry.model ?? []) {
+        for (const { message } of recordedMessages(entry)) {
           if (message.role !== "user" && message.role !== "assistant") continue;
           if (visibleOnly && !isConversationMessage(message)) continue;
           if (
@@ -473,14 +485,10 @@ export class SessionMemory {
           ? { sessionId: sessions[index]!.id, filter }
           : undefined;
       }
-      next = start
-        ? Buffer.from(JSON.stringify(start)).toString("base64url")
-        : null;
+      next = encodeCursor(start);
     }
     // Check visibility again after asynchronous reads, including concurrent deletions.
-    const visible = new Set(
-      (await this.service.list()).map((session) => session.id),
-    );
+    const visible = await this.service.visibleSessionIds();
     return {
       matches: matches.filter((match) => visible.has(match.sessionId)),
       cursor: next,

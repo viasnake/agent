@@ -1,12 +1,14 @@
-import { timelinePageSize } from "./project-timeline.js";
+import { timelinePageSize, filteredPosts } from "./project-timeline.js";
 import { candidateKey, workControlInput } from "./parallel-work.js";
 import { autoModelId } from "./model-routing.js";
+import { projectInput } from "./projects.js";
 import { choiceInput } from "./choices.js";
 import Fastify from "fastify";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import websocket from "@fastify/websocket";
+import fastifyStatic from "@fastify/static";
 import { readFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -16,8 +18,9 @@ import {
   BACKGROUND_CONTEXT as ctx,
   withAbortSignal,
 } from "@earendil-works/chord/context";
+import { conversationView } from "./state.js";
 import type { AgentService } from "./service.js";
-import { AppError } from "./security.js";
+import { AppError, byteHash } from "./security.js";
 import { DeploymentGate } from "./deploy.js";
 import { destinationSettings, destinationUpdate } from "./destinations.js";
 import {
@@ -26,7 +29,6 @@ import {
   gitRepositoryQuery,
 } from "./git-review.js";
 import { isLocalOrigin } from "./config.js";
-import type { Cursor } from "@earendil-works/pi-durable";
 import { memoryId, memoryInput, memoryEdit, historyInput } from "./memory.js";
 import { terminalFrameBytes } from "./execution/terminal.js";
 import { serveTerminal, terminalProtocol } from "./terminal-socket.js";
@@ -39,6 +41,7 @@ import {
 } from "./skills.js";
 
 const requestId = z.string().uuid();
+const transcriptCursor = z.base64url().min(1).max(3000).optional();
 const identifier = z.object({ id: z.string().uuid() });
 const fileQuery = z.object({ path: z.string().max(240) }).strict();
 const modelConnectionId = z.union([z.string().uuid(), z.literal(autoModelId)]);
@@ -460,15 +463,7 @@ export async function createServer(
     reply.clearCookie("agent_oauth", { path: "/oauth/callback" });
     return reply.redirect("/?settings=mcp&authorized=1");
   });
-  const safe = (value: unknown): unknown => {
-    if (typeof value === "string") return service.redact(value);
-    if (Array.isArray(value)) return value.map(safe);
-    if (value && typeof value === "object")
-      return Object.fromEntries(
-        Object.entries(value).map(([key, item]) => [key, safe(item)]),
-      );
-    return value;
-  };
+  const safe = service.sanitize.bind(service);
   app.get("/api/memories", async () =>
     safe({ memories: await service.memory.list() }),
   );
@@ -489,9 +484,13 @@ export async function createServer(
       .parse(request.body);
     return safe(await service.memory.forget(id, revision));
   });
-  app.get("/api/history", async (request) =>
-    safe(await service.memory.search(historyInput.parse(request.query), true)),
-  );
+  const historyQuery = historyInput.safeExtend({
+    scope: z.enum(["chat", "project"]).optional(),
+  });
+  app.get("/api/history", async (request) => {
+    const { scope, ...input } = historyQuery.parse(request.query);
+    return safe(await service.memory.search(input, true, scope));
+  });
   app.get("/api/statistics/usage", async (request) =>
     safe(
       await service.usageStatistics(
@@ -503,13 +502,56 @@ export async function createServer(
   app.get("/api/project-dashboard/activity", async () =>
     safe({ posts: await service.recentProjectPosts() }),
   );
+  app.get("/api/conversations/:id/deliveries", async (request) => {
+    const { before } = z
+      .object({ before: z.coerce.number().int().positive().optional() })
+      .parse(request.query);
+    return safe(
+      await service.deliveries(identifier.parse(request.params).id, before),
+    );
+  });
+  app.get("/api/conversations/:id/project-source", async (request) => {
+    const { entryId, offset } = z
+      .object({
+        entryId: z.coerce.number().int().positive(),
+        offset: z.coerce.number().int().nonnegative().default(0),
+      })
+      .parse(request.query);
+    return safe(
+      await service.projectReference(
+        identifier.parse(request.params).id,
+        entryId,
+        offset,
+      ),
+    );
+  });
   app.get("/api/conversations/:id/timeline", async (request) => {
-    const { before, limit } = z
+    const { before, limit, category, requestPost } = z
       .object({
         before: z.coerce.number().int().positive().optional(),
         limit: z.coerce.number().int().min(1).max(timelinePageSize).optional(),
+        category: z
+          .enum(["requests", "decisions", "results", "trail"])
+          .optional(),
+        requestPost: z.coerce.number().int().positive().optional(),
       })
       .parse(request.query);
+    if (category) {
+      const owner = await service.conversation(
+        identifier.parse(request.params).id,
+      );
+      const project = await service.team.read(owner);
+      return safe(
+        await filteredPosts(
+          service.harness,
+          owner.piId,
+          project.lastPost?.id ?? 0,
+          category,
+          before,
+          requestPost,
+        ),
+      );
+    }
     return safe(
       await service.timeline(
         identifier.parse(request.params).id,
@@ -518,11 +560,14 @@ export async function createServer(
       ),
     );
   });
-  app.get("/api/project-dashboard", async () =>
-    safe({ projects: await service.projects() }),
-  );
+  app.get("/api/project-dashboard", async (request) => {
+    const { since } = z
+      .object({ since: z.string().max(80).optional() })
+      .parse(request.query);
+    return safe(await service.dashboard(since));
+  });
   app.get("/api/conversations", async () =>
-    safe({ conversations: (await service.list()).reverse() }),
+    safe({ conversations: (await service.summaries()).reverse() }),
   );
   app.post("/api/conversations", async (request, reply) => {
     const body = modelSelection
@@ -548,17 +593,12 @@ export async function createServer(
   });
   app.get("/api/conversations/:id", async (request) => {
     const { id } = identifier.parse(request.params),
-      { cursor } = z
-        .object({ cursor: z.string().max(3000).optional() })
-        .parse(request.query);
-    const parsed = cursor
-      ? (z
-          .record(z.string(), z.json())
-          .parse(
-            JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")),
-          ) as Cursor)
-      : undefined;
-    return safe(await service.view(id, parsed));
+      { cursor } = z.object({ cursor: transcriptCursor }).parse(request.query);
+    return safe(
+      cursor === undefined
+        ? await service.view(id)
+        : await service.history(id, cursor),
+    );
   });
   app.get("/api/conversations/:id/usage", async (request) =>
     safe(
@@ -583,7 +623,7 @@ export async function createServer(
       .strict()
       .refine((value) => Object.keys(value).length > 0)
       .parse(request.body);
-    return safe(await service.updateConversation(id, change));
+    return safe(conversationView(await service.updateConversation(id, change)));
   });
   app.post("/api/conversations/:id/branch", async (request, reply) => {
     const { id } = identifier.parse(request.params);
@@ -626,6 +666,7 @@ export async function createServer(
         .object({
           requestId,
           text: z.string().min(1).max(64000),
+          project: projectInput.optional(),
           attachments: z.array(z.string().max(240)).max(20).default([]),
           source: z
             .object({
@@ -646,7 +687,7 @@ export async function createServer(
           body.text,
           false,
           body.attachments,
-          { source: body.source },
+          { source: body.source, project: body.project },
         ),
       );
   });
@@ -792,29 +833,31 @@ export async function createServer(
     const { q, cursor } = z
       .object({
         q: z.string().trim().min(1).max(200),
-        cursor: z.string().max(3000).optional(),
+        cursor: transcriptCursor,
       })
       .strict()
       .parse(request.query);
-    const parsed = cursor
-      ? (z
-          .record(z.string(), z.json())
-          .parse(
-            JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")),
-          ) as Cursor)
-      : undefined;
-    return safe(await service.search(id, q, parsed));
+    return safe(await service.search(id, q, cursor));
   });
   app.get("/api/conversations/:id/download", async (request, reply) => {
     const { id } = identifier.parse(request.params),
-      { path } = fileQuery.parse(request.query);
-    const bytes = await service.download(id, path),
-      name = path.startsWith("attachments/")
-        ? path
-            .split("/")
-            .at(-1)!
-            .replace(/^[0-9a-f-]{36}-/i, "")
-        : path.split("/").at(-1)!;
+      { path, sha256 } = fileQuery
+        .extend({
+          sha256: z
+            .string()
+            .regex(/^[a-f0-9]{64}$/)
+            .optional(),
+        })
+        .parse(request.query);
+    const bytes = await service.download(id, path);
+    if (sha256 && byteHash(bytes) !== sha256)
+      throw new AppError(409, "作成後にファイルが更新されています。");
+    const name = path.startsWith("attachments/")
+      ? path
+          .split("/")
+          .at(-1)!
+          .replace(/^[0-9a-f-]{36}-/i, "")
+      : path.split("/").at(-1)!;
     return reply
       .header("Content-Type", "application/octet-stream")
       .header(
@@ -824,43 +867,41 @@ export async function createServer(
       .header("Content-Security-Policy", "sandbox; default-src 'none'")
       .send(bytes);
   });
-  app.post(
-    "/api/conversations/:id/uploads",
-    { bodyLimit: 28 * 1024 * 1024 },
-    async (request, reply) => {
-      const { id } = identifier.parse(request.params),
-        body = z
-          .object({
-            requestId,
-            name: z
-              .string()
-              .min(1)
-              .max(150)
-              .refine((s) => !/[\\/\x00-\x1f]/.test(s)),
-            data: z
-              .string()
-              .max(28 * 1024 * 1024)
-              .regex(/^[A-Za-z0-9+/]*={0,2}$/),
-          })
-          .strict()
-          .parse(request.body);
-      return reply
-        .code(201)
-        .send(
-          await service.upload(
-            id,
-            body.requestId,
-            body.name,
-            Buffer.from(body.data, "base64"),
-          ),
-        );
-    },
-  );
+  await app.register(async (uploads) => {
+    uploads.removeAllContentTypeParsers();
+    uploads.addContentTypeParser(
+      "application/octet-stream",
+      { parseAs: "buffer" },
+      (_, body, done) => done(null, body),
+    );
+    const metadata = z
+      .object({
+        requestId,
+        name: z
+          .string()
+          .min(1)
+          .max(150)
+          .refine((s) => !/[\\/\x00-\x1f]/.test(s)),
+      })
+      .strict();
+    uploads.post<{ Body: Buffer }>(
+      "/api/conversations/:id/uploads",
+      { bodyLimit: service.config.limits.fileBytes },
+      async (request, reply) => {
+        const { id } = identifier.parse(request.params);
+        const { requestId, name } = metadata.parse(request.query);
+        return reply
+          .code(201)
+          .send(await service.upload(id, requestId, name, request.body));
+      },
+    );
+  });
   app.get("/api/conversations/:id/events", async (request, reply) => {
     const { id } = identifier.parse(request.params),
       pi = await service.piConversation(id);
     if (streams >= 8) throw new AppError(429, "進捗接続の上限に達しました");
-    const watch = await pi.watch(ctx, { min: 20, max: 40 }),
+    const harness = service.harness,
+      watch = await pi.watch(ctx, { min: 20, max: 40 }),
       token = request.cookies.agent_session!;
     if (closing) {
       await watch.stop();
@@ -888,6 +929,10 @@ export async function createServer(
       void watch.stop();
       reply.raw.end();
     };
+    const valid = () =>
+      service.healthy() &&
+      service.harness === harness &&
+      (sessions.get(token)?.expires ?? 0) > Date.now();
     const send = async () => {
       if (closed) return;
       if (sending) {
@@ -898,21 +943,22 @@ export async function createServer(
       try {
         do {
           pending = false;
-          const session = sessions.get(token);
-          if (!session || session.expires < Date.now()) {
-            close();
-            return;
-          }
+          if (!valid()) return close();
           const wire = `event: snapshot\ndata: ${JSON.stringify(safe(await service.view(id)))}\n\n`;
           if (closed) return;
-          if (reply.raw.writableLength > 512 * 1024) {
+          if (!valid() || reply.raw.writableLength > 512 * 1024) {
             close();
             return;
           }
           if (!reply.raw.write(wire))
             await new Promise<void>((resolve) => {
-              reply.raw.once("drain", resolve);
-              reply.raw.once("close", resolve);
+              const done = () => {
+                reply.raw.off("drain", done);
+                reply.raw.off("close", done);
+                resolve();
+              };
+              reply.raw.once("drain", done);
+              reply.raw.once("close", done);
             });
         } while (pending && !closed);
       } catch {
@@ -921,14 +967,14 @@ export async function createServer(
         sending = false;
       }
     };
-    const changed = () => {
-      void send();
+    const changed = (changedId?: string) => {
+      if (!valid()) return close();
+      if (!changedId || changedId === id) void send();
     };
     const heartbeat = setInterval(() => {
-      if (!closed) {
-        if (!service.healthy()) close();
-        else changed();
-      }
+      if (!valid()) return close();
+      if (!sending && !reply.raw.writableNeedDrain)
+        reply.raw.write(": keep-alive\n\n");
     }, 10000);
     streamClosers.add(close);
     service.notifications.add(changed);
@@ -939,17 +985,43 @@ export async function createServer(
     });
     await send();
   });
-  for (const [path, name, type] of [
-    ["/", "index.html", "text/html; charset=utf-8"],
-    ["/app.js", "app.js", "text/javascript; charset=utf-8"],
-    ["/style.css", "style.css", "text/css; charset=utf-8"],
-    ["/bootstrap.css", "bootstrap.css", "text/css; charset=utf-8"],
-    ["/terminal", "terminal.html", "text/html; charset=utf-8"],
-    ["/terminal.js", "terminal.js", "text/javascript; charset=utf-8"],
-    ["/terminal.css", "terminal.css", "text/css; charset=utf-8"],
+  // Use explicit routes so the build directory is never exposed.
+  await app.register(fastifyStatic, {
+    serve: false,
+    preCompressed: true,
+    cacheControl: false,
+  });
+  for (const name of [
+    "app.js",
+    "style.css",
+    "bootstrap.css",
+    "terminal.js",
+    "terminal.css",
   ]) {
-    app.get(path!, async (_request, reply) =>
-      reply.type(type!).send(await readFile(webRoot + name!)),
+    app.get("/" + name, async (_request, reply) =>
+      reply
+        .header("Cache-Control", "private, no-cache")
+        .sendFile(name, webRoot),
+    );
+  }
+  app.get<{ Params: { name: string } }>(
+    "/chunks/:name",
+    async (request, reply) => {
+      const { name } = request.params;
+      if (!/^[A-Z0-9]+\.js$/.test(name)) return reply.callNotFound();
+      return reply
+        .header("Cache-Control", "private, max-age=31536000, immutable")
+        .sendFile("chunks/" + name, webRoot);
+    },
+  );
+  for (const [path, name] of [
+    ["/", "index.html"],
+    ["/terminal", "terminal.html"],
+  ] as const) {
+    app.get(path, async (_request, reply) =>
+      reply
+        .type("text/html; charset=utf-8")
+        .send(await readFile(webRoot + name)),
     );
   }
   return app;

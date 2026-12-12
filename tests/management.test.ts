@@ -670,6 +670,7 @@ test("conversation model selection survives restart, preserves history and canno
     });
     assert.equal(result.statusCode, 200);
     assert.equal(result.json().conversation.modelConfigId, one);
+    assert.ok(!("transcript" in result.json()));
     assert.ok(!result.body.includes("model-one-secret"));
     f.faux.setResponses([answer("second model")]);
     await f.service.send(id, randomUUID(), "continue");

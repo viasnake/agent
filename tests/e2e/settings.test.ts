@@ -24,6 +24,7 @@ async function saveSettings(page: Page) {
     .locator(".notification")
     .filter({ hasText: "保存しました。" })
     .waitFor();
+  return (await response).request();
 }
 async function assertDropdowns(page: Page) {
   const controls = await page
@@ -491,7 +492,9 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
     await page
       .getByLabel("環境変数の値 2", { exact: true })
       .fill("extra-value");
-    await saveSettings(page);
+    const update = await saveSettings(page);
+    assert.ok(!update.postData()!.includes("browser-stdio-secret"));
+    assert.deepEqual(update.postDataJSON().mcp[0].envKeep, ["FIXTURE_KEY"]);
     assert.equal(
       f.service.settings.snapshot().mcp[0]!.env!.FIXTURE_KEY,
       "browser-stdio-secret",
@@ -544,7 +547,7 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
     await page.getByLabel("共通指示", { exact: true }).fill("Unsaved settings");
     page.once("dialog", (dialog) => void dialog.dismiss());
     await page
-      .getByRole("button", { name: "新しいセッション", exact: true })
+      .getByRole("button", { name: "新しいチャット", exact: true })
       .click();
     assert.equal(
       await page.getByLabel("共通指示", { exact: true }).inputValue(),
@@ -580,7 +583,7 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
     );
     await page.screenshot({ path: "test-results/settings-mobile.png" });
     await page
-      .getByRole("button", { name: "セッション一覧を開く", exact: true })
+      .getByRole("button", { name: "ナビゲーションを開く", exact: true })
       .click();
     await page.locator(".sidebar-close").click();
     assert.equal(
@@ -597,7 +600,7 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
     ]);
     await returnToSession(page);
     await page
-      .getByRole("button", { name: "セッションのモデル", exact: true })
+      .getByRole("button", { name: "使用するモデル", exact: true })
       .click();
     const search = page.getByRole("searchbox", { name: "モデルを検索" });
     await page
@@ -627,7 +630,7 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
     await until(async () => (await f.service.list())[0]?.status === "idle");
     await page.getByText("完了しました", { exact: true }).waitFor();
     const picker = page.getByRole("button", {
-      name: "セッションのモデル",
+      name: "使用するモデル",
       exact: true,
     });
     await picker.click();
@@ -658,10 +661,10 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
 
     await page.reload();
     await page.locator("#app").waitFor();
-    await page.getByRole("button", { name: "セッション一覧を開く" }).click();
+    await page.getByRole("button", { name: "ナビゲーションを開く" }).click();
     await page.locator(".conversation-item").first().click();
     await page
-      .getByRole("button", { name: "セッションのモデル", exact: true })
+      .getByRole("button", { name: "使用するモデル", exact: true })
       .filter({ hasText: "gpt-4.1-mini" })
       .waitFor();
     await page.getByText("完了しました", { exact: true }).waitFor();

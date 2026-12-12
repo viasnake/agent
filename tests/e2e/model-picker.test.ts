@@ -56,7 +56,7 @@ test("model search focuses immediately and recent choices follow the user across
   });
   const browser = await chromium.launch({ args: ["--no-sandbox"] });
   const page = await browser.newPage();
-  const picker = page.getByRole("button", { name: "セッションのモデル" });
+  const picker = page.getByRole("button", { name: "使用するモデル" });
   const search = page.getByRole("searchbox", { name: "モデルを検索" });
   const recent = page.getByRole("group", { name: "最近選択したモデル" });
   const effort = page.getByRole("combobox", { name: "推論強度" });
@@ -100,14 +100,6 @@ test("model search focuses immediately and recent choices follow the user across
       true,
     );
 
-    assert.equal(
-      await page.evaluate(
-        () => document.documentElement.scrollHeight <= innerHeight,
-      ),
-      true,
-      "the closed picker must not extend the page",
-    );
-
     await choose("Primary", "gpt-4.1-mini");
     await choose("Secondary", "gpt-4.1");
     await choose("Secondary", "gpt-4.1-mini");
@@ -133,7 +125,17 @@ test("model search focuses immediately and recent choices follow the user across
         .count(),
       5,
     );
-    await page.keyboard.press("Escape");
+    // Measure in the same turn as native close, before React unmounts the portal.
+    assert.equal(
+      await page
+        .locator("dialog[open]")
+        .evaluate((dialog: HTMLDialogElement) => {
+          dialog.close();
+          return document.documentElement.scrollHeight <= innerHeight;
+        }),
+      true,
+      "the closed picker must not extend the page",
+    );
 
     await page
       .getByRole("button", { name: "保存済みセッション", exact: true })
@@ -141,6 +143,9 @@ test("model search focuses immediately and recent choices follow the user across
     await picker.filter({ hasText: "gpt-4.1-mini" }).waitFor();
     await choose("最近選択したモデル", "gpt-4.1-mini Secondary");
     await page.reload();
+    await page
+      .getByRole("button", { name: "新しいチャット", exact: true })
+      .click();
     await picker.filter({ hasText: "gpt-4.1-mini" }).click();
     await assertRecent([
       "gpt-4.1-mini Secondary",
@@ -168,6 +173,9 @@ test("model search focuses immediately and recent choices follow the user across
       models: settings.models.slice(0, 1),
     });
     await page.reload();
+    await page
+      .getByRole("button", { name: "新しいチャット", exact: true })
+      .click();
     await picker.filter({ hasText: "gpt-4.1" }).click();
     await assertRecent(["gpt-4.1 Primary"]);
     assert.equal(
@@ -202,7 +210,16 @@ test("model search focuses immediately and recent choices follow the user across
     await effort.selectOption("low");
     await applySelection();
     assert.equal((await f.service.conversation(session.id)).effort, "low");
-    await page.getByText("faux-1 · high", { exact: true }).waitFor();
+    const info = page
+      .locator("details")
+      .filter({ has: page.locator('summary[aria-label="回答の情報"]') })
+      .last();
+    const usedModel = info.getByText("faux-1", { exact: true });
+    const usedEffort = info.getByText("high", { exact: true });
+    assert.equal(await usedModel.isVisible(), false);
+    await info.locator(":scope > summary").press("Enter");
+    await usedModel.waitFor();
+    await usedEffort.waitFor();
     await picker.click();
     await option("最近選択したモデル", "gpt-4.1 Primary").click();
     assert.equal(await effort.count(), 0);

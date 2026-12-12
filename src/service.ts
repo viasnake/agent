@@ -1,15 +1,26 @@
 import {
   appendPost,
+  readDeliveries,
   readPosts,
   type PortfolioPost,
 } from "./project-timeline.js";
+import {
+  projectReviewSources,
+  browseProjectSources,
+  type sourceQuery,
+} from "./project-sources.js";
 import { ProjectTeam } from "./project-team.js";
 import { projectTools } from "./project-tools.js";
 import {
   ProjectDoc,
   ProjectEvidenceDoc,
   projectRow,
+  dashboardRow,
+  type DashboardRow,
   type TeamInput,
+  type ProjectInput,
+  type Project,
+  type ResultFile,
   type adoptInput,
   type projectReportInput,
 } from "./projects.js";
@@ -23,7 +34,12 @@ import {
 } from "./parallel-work.js";
 import type { z } from "zod";
 import { autoModelId, matchAutoRule } from "./model-routing.js";
-import { pendingQuestion, questionTool, type Choice } from "./choices.js";
+import {
+  pendingQuestion,
+  questionDetails,
+  questionTool,
+  type Choice,
+} from "./choices.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { stat } from "node:fs/promises";
@@ -43,7 +59,6 @@ import {
   chatgptTestModel,
   copilotAccountModels,
   openaiAccountModels,
-  modelCatalogs,
   modelEfforts,
   modelProvider,
   modelTestFailure,
@@ -78,8 +93,18 @@ import { SettingsStore, modelCredential } from "./settings.js";
 import type { AutoModelConfig, McpConfig, ModelConfig } from "./settings.js";
 import { RemoteMcp } from "./mcp.js";
 import type { McpStatus, RemoteOptions } from "./mcp.js";
-import { ConversationsDoc, promoteRecentModel } from "./state.js";
-import type { Conversation, ModelSelection } from "./state.js";
+import {
+  ConversationsDoc,
+  conversationView,
+  promoteRecentModel,
+  ReceiptDoc,
+} from "./state.js";
+import type {
+  Conversation,
+  ModelSelection,
+  Interruption,
+  State,
+} from "./state.js";
 import { AppError, byteHash, hash, safeRelative } from "./security.js";
 import { WorkerCleanupError, WorkerClient } from "./execution/client.js";
 import { maxLongCommandSeconds } from "./execution/protocol.js";
@@ -116,7 +141,16 @@ import { skillsTools, skillWriteTool } from "./skills-tools.js";
 import { sharedCredentials } from "./work-credentials.js";
 import { openSshAgent } from "./ssh-agent.js";
 import { readInstallation } from "./installation.js";
-import { isConversationMessage, messageText } from "./transcript.js";
+import {
+  encodeCursor,
+  transcriptCursor,
+  transcriptEntries,
+  reasoningText,
+  isConversationMessage,
+  messageText,
+  recordedMessages,
+  resumePrompt,
+} from "./transcript.js";
 
 export type ServiceOptions = {
   skills?: SkillsLoader;
@@ -130,7 +164,21 @@ export type ServiceOptions = {
   modelCatalog?: (model: ModelConfig, signal: AbortSignal) => Promise<string[]>;
   classifyRoute?: typeof matchAutoRule;
 };
+function checkProjectInput(current: Readonly<Project>, input: ProjectInput) {
+  if (
+    current.revision !== input.revision ||
+    current.question?.entryId !== input.questionId ||
+    (input.intent === "supplement" &&
+      (current.delivered || current.question || !current.revision))
+  )
+    throw new AppError(
+      409,
+      "依頼の状況が変わりました。内容を確認してから送信してください。",
+    );
+}
+
 type SendOptions = {
+  project?: ProjectInput;
   continuing?: boolean;
   source?: { sessionId: string; entryId: number };
   choice?: Choice;
@@ -183,8 +231,6 @@ type Active = {
   skillMaintenance?: SkillMaintenance;
   deadlineAt: number;
 };
-const interrupted =
-  "実行を中断しました。Shell・CLI・外部更新は完了した可能性があります。履歴と作業ファイルを確認し、通常の CLI/API で状態を調べてから続けてください。判断できない場合は利用者に確認し、同じ更新を無条件に再送しないでください。";
 export class AgentService {
   readonly memory = new SessionMemory(this);
   readonly skills: SkillsLoader;
@@ -208,7 +254,7 @@ export class AgentService {
   readonly team: ProjectTeam;
   private readonly projectExtension = projectTools(this);
   private readonly fileWorkExtension = workTools(this);
-  readonly notifications = new Set<() => void>();
+  readonly notifications = new Set<(id?: string) => void>();
   private registry: Registry = createRegistry();
   private readonly autoAdmissions = new Map<string, AutoAdmission>();
   private readonly runs = new Map<string, Active>();
@@ -225,7 +271,6 @@ export class AgentService {
     this.resolveClosed = resolve;
   });
 
-  private secrets: string[] = [];
   private preparation?: Promise<void>;
   private readonly monitors = new Set<Promise<void>>();
   private constructor(
@@ -237,14 +282,14 @@ export class AgentService {
     this.team = new ProjectTeam({
       harness: () => this.harness,
       runner: this.runner,
-      notify: () => this.notify(),
+      notify: (id) => this.notify(id),
       fatal: () => this.fail(),
       redact: (text) => this.redact(text),
     });
     this.work = new WorkAnchor({
       harness: () => this.harness,
       runner: this.runner,
-      notify: () => this.notify(),
+      notify: (id) => this.notify(id),
       fatal: () => this.fail(),
       redact: (text) => this.redact(text),
       bind: async (id, work, signal, reserve) => {
@@ -323,26 +368,18 @@ export class AgentService {
       if (state.schemaVersion !== 1)
         throw new Error("Incompatible conversation storage");
       for (const conversation of state.conversations) {
-        // Remove retired management metadata from records exposed as regular sessions.
-        for (const field of [
-          "role",
-          "coordinatorId",
-          "directiveVersion",
-          "controlEpoch",
-          "paused",
-          "budgetId",
-          "dispatchSequence",
-        ])
-          Reflect.deleteProperty(conversation, field);
-        if (!conversation.deletedAt && conversation.status !== "idle") {
+        if (
+          !conversation.deletedAt &&
+          conversation.status !== "idle" &&
+          conversation.status !== "interrupted"
+        ) {
           if (conversation.managedProject) {
             const p = await tx.doc(ProjectDoc, conversation.piId);
-            if (conversation.status !== "interrupted")
-              await appendPost(tx, conversation.piId, p, {
-                kind: "interrupted",
-                actor: "system",
-                text: "サービスの再起動で作業を中断しました。",
-              });
+            await appendPost(tx, conversation.piId, p, {
+              kind: "interrupted",
+              actor: "system",
+              text: "サービスの再起動で作業を中断しました。",
+            });
             for (const m of p.members)
               if (m.status === "running" || m.status === "queued") {
                 m.status = "interrupted";
@@ -350,20 +387,19 @@ export class AgentService {
               }
           }
           conversation.status = "interrupted";
-          conversation.detail = "応答が中断されました";
+          conversation.detail = "サービスの再起動で作業が中断しました。";
+          conversation.interruption = "restart";
         }
       }
     }, ctx);
-    // Opening never grants execution. Abort recovered scopes behind closed provider/tool gates before any user request can resume scheduling.
-    for (const conversation of (await this.harness.snapshot(
-      ConversationsDoc,
-      ctx,
-    ))!.conversations)
-      if (!conversation.deletedAt && conversation.status === "interrupted")
+    // Abort recovered scopes before any session can resume scheduling.
+    const state = (await this.harness.snapshot(ConversationsDoc, ctx))!;
+    this.priorRequests = state.receipts;
+    const live = state.conversations.filter((c) => !c.deletedAt);
+    for (const conversation of live)
+      if (conversation.status === "interrupted")
         await this.abortRetainingInput(await this.pi(conversation));
-    for (const session of (await this.harness.snapshot(ConversationsDoc, ctx))!
-      .conversations)
-      if (!session.deletedAt) await this.work.recover(session);
+    for (const session of live) await this.work.recover(session);
     const harness = this.harness;
     void harness.closed.then(() => {
       if (!this.closing && !this.reopening && this.harness === harness)
@@ -371,8 +407,9 @@ export class AgentService {
     });
   }
   management() {
-    const settings = this.settings.public();
-    const projection = {
+    const snapshot = this.settings.snapshot();
+    const settings = this.settings.public(snapshot);
+    return {
       ...settings,
       pending: this.appliedRevision !== settings.revision,
       mcp: settings.mcp.map((s) => ({
@@ -385,11 +422,11 @@ export class AgentService {
               tools: [],
             }),
       })),
-      models: settings.models.map((m) => ({
+      models: settings.models.map((m, index) => ({
         ...m,
         status:
           this.modelStatuses.get(
-            `${m.id}:${this.settings.snapshot().models.find((model) => model.id === m.id)?.authVersion ?? ""}`,
+            `${m.id}:${snapshot.models[index]!.authVersion ?? ""}`,
           ) ??
           (m.auth === "oauth"
             ? m.authorized
@@ -402,14 +439,10 @@ export class AgentService {
                 : "API キー未登録"),
       })),
     };
-    return projection;
   }
   async saveSettings(input: unknown) {
     this.assertHealthy();
     await this.settings.save(input);
-    this.secrets.push(
-      ...this.settings.secrets().filter((s) => !this.secrets.includes(s)),
-    );
     this.mcpStatuses.clear();
     this.modelStatuses.clear();
     this.accountCatalogs.clear();
@@ -452,34 +485,8 @@ export class AgentService {
     if (!server) throw new AppError(404, "MCP がありません");
     return server;
   }
-  modelOptions() {
-    const s = this.settings.snapshot();
-    return this.sanitize({
-      catalog: openaiProvider()
-        .getModels()
-        .map((m) => m.id),
-      catalogs: modelCatalogs(),
-      models: s.models.map((m) => ({
-        id: m.id,
-        name:
-          m.name ||
-          (m.provider === "github-copilot"
-            ? "GitHub Copilot"
-            : m.auth === "oauth"
-              ? "ChatGPT"
-              : m.provider === "openai"
-                ? "OpenAI API"
-                : m.provider),
-        provider: m.provider,
-        model: m.model,
-        available: !!modelCredential(m),
-      })),
-      initialModel: s.defaultModel ?? s.models[0]?.id ?? null,
-    });
-  }
   async conversationModelOptions() {
     const snapshot = this.settings.snapshot();
-    const options = this.modelOptions();
     const currentKeys = new Set(
       snapshot.models.map((model) => `${model.id}:${model.authVersion ?? ""}`),
     );
@@ -487,31 +494,54 @@ export class AgentService {
       if (!currentKeys.has(key) || entry.expires <= Date.now())
         this.accountCatalogs.delete(key);
     const models = await Promise.all(
-      options.models.map(async (connection) => {
-        const config = snapshot.models.find((m) => m.id === connection.id)!;
-        const account = connection.available
-          ? await this.connectionCatalog(config)
-          : { catalog: [] };
+      snapshot.models.map(async (config) => {
+        const { id, name, provider, model } = config;
+        const source = modelCredential(config)
+          ? modelProvider(config)
+          : undefined;
+        const account = source
+          ? await this.connectionCatalog(config, source)
+          : { catalog: [], error: undefined };
         const visible = new Set(account.catalog);
-        const efforts = Object.fromEntries(
-          (this.options.provider ?? modelProvider(config))
-            .getModels()
-            .filter((model) => visible.has(model.id))
-            .map((model) => [model.id, modelEfforts(model)]),
-        );
-        return { ...connection, ...account, efforts };
+        const efforts =
+          source && visible.size
+            ? Object.fromEntries(
+                (this.options.provider ?? source)
+                  .getModels()
+                  .filter((model) => visible.has(model.id))
+                  .map((model) => [model.id, modelEfforts(model)]),
+              )
+            : {};
+        return {
+          id,
+          name:
+            name ||
+            (provider === "github-copilot"
+              ? "GitHub Copilot"
+              : config.auth === "oauth"
+                ? "ChatGPT"
+                : provider === "openai"
+                  ? "OpenAI API"
+                  : provider),
+          provider,
+          model,
+          available: !!source,
+          catalog: [...visible],
+          error: account.error,
+          efforts,
+        };
       }),
     );
     this.assertHealthy();
     const state = await this.harness.snapshot(ConversationsDoc, ctx);
-    if (this.settings.snapshot().revision !== snapshot.revision)
+    if (this.settings.revision !== snapshot.revision)
       throw new AppError(409, "接続が変更されました。再読み込みしてください");
     const auto = snapshot.autoModel;
     const autoConnection = models.find(
       (model) => model.id === auto?.connectionId,
     );
     return this.sanitize({
-      ...options,
+      initialModel: snapshot.defaultModel ?? snapshot.models[0]?.id ?? null,
       models,
       autoAvailable:
         !!auto && !!autoConnection?.catalog.includes(auto.fallback),
@@ -519,12 +549,13 @@ export class AgentService {
       recentModels: state?.recentModels ?? [],
     });
   }
-  private async connectionCatalog(config: ModelConfig) {
+  private async connectionCatalog(
+    config: ModelConfig,
+    provider: Provider,
+  ): Promise<{ catalog: string[]; error?: string }> {
     if (!["openai", "github-copilot"].includes(config.provider))
       return {
-        catalog: modelProvider(config)
-          .getModels()
-          .map((model) => model.id),
+        catalog: provider.getModels().map((model) => model.id),
       };
     const key = `${config.id}:${config.authVersion ?? ""}`;
     let entry = this.accountCatalogs.get(key);
@@ -544,7 +575,7 @@ export class AgentService {
               fileExists: async () => false,
             },
           });
-          models.setProvider(modelProvider(config));
+          models.setProvider(provider);
           if (config.provider === "github-copilot") {
             const catalog = await copilotAccountModels(
               models,
@@ -600,14 +631,13 @@ export class AgentService {
     revision: number,
     effort?: ModelThinkingLevel,
   ) {
-    const { catalog } = await this.connectionCatalog(connection);
-    const models = (
-      this.options.provider ??
-      modelProvider({ ...connection, model: undefined })
-    ).getModels();
+    const source = modelProvider({ ...connection, model: undefined });
+    const { catalog } = await this.connectionCatalog(connection, source);
+    const visible = new Set(catalog);
+    const models = (this.options.provider ?? source).getModels();
     const available = new Map(
       models
-        .filter((model) => catalog.includes(model.id))
+        .filter((model) => visible.has(model.id))
         .map((model) => [model.id, model]),
     );
     const fallback = available.get(config.fallback);
@@ -633,11 +663,7 @@ export class AgentService {
       compatible.some((rule) => rule.model === reusableModel)
     )
       return reusableModel;
-    if (
-      !text ||
-      !this.healthy() ||
-      this.settings.snapshot().revision !== revision
-    )
+    if (!text || !this.healthy() || this.settings.revision !== revision)
       return fallback.id;
     const rules = compatible.filter(
       (rule) => this.redact(rule.condition) === rule.condition,
@@ -679,9 +705,6 @@ export class AgentService {
   }
   private applySettings(s = this.settings.snapshot()) {
     if (this.appliedRevision === s.revision) return;
-    this.secrets.push(
-      ...this.settings.secrets().filter((s) => !this.secrets.includes(s)),
-    );
     this.config.instructions = s.instructions;
     Object.assign(this.config.limits, s.limits);
     this.appliedRevision = s.revision;
@@ -1035,7 +1058,7 @@ export class AgentService {
     this.resolveClosed();
     this.notify();
   }
-  private assertHealthy(): void {
+  assertHealthy(): void {
     if (!this.healthy())
       throw new AppError(
         503,
@@ -1052,26 +1075,25 @@ export class AgentService {
       ) as T;
     return value;
   }
-  redact(text: string): string {
-    for (const secret of [...this.secrets, ...(this.settings?.secrets() ?? [])])
-      if (secret) {
-        // Short environment values must not corrupt UUIDs or identifiers in API projections.
-        const escaped = secret.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        text =
-          secret.length < 8
-            ? text.replace(
-                new RegExp(`(?<![\\w-])${escaped}(?![\\w-])`, "g"),
-                "[REDACTED]",
-              )
-            : text.split(secret).join("[REDACTED]");
-      }
-    return text.replace(
-      /(authorization|cookie)(\s*[:=]\s*)[^\r\n]+/gi,
-      "$1$2[REDACTED]",
-    );
+  redact(text: string) {
+    return this.settings.redact(text);
   }
-  private notify(): void {
-    for (const listener of this.notifications) listener();
+  // A process restart or an expired cursor forces a full resync. Keep no project content here.
+  private readonly dashboardEpoch = randomUUID();
+  private dashboardVersion = 0;
+  private readonly dashboardChanges = new Map<string, number>();
+  private dashboardFloor = 0;
+  private notify(id?: string): void {
+    if (id) {
+      this.dashboardChanges.delete(id);
+      this.dashboardChanges.set(id, ++this.dashboardVersion);
+      if (this.dashboardChanges.size > 1024) {
+        const [oldest, version] = this.dashboardChanges.entries().next().value!;
+        this.dashboardChanges.delete(oldest);
+        this.dashboardFloor = version;
+      }
+    }
+    for (const listener of this.notifications) listener(id);
   }
   get busy() {
     return (
@@ -1281,23 +1303,43 @@ export class AgentService {
           : undefined,
     };
   }
-  async list(): Promise<Conversation[]> {
+  private async records() {
     this.assertHealthy();
-    return structuredClone(
-      (
-        await this.harness.snapshot(ConversationsDoc, ctx)
-      )?.conversations.filter((conversation) => !conversation.deletedAt) ?? [],
-    );
+    return (await this.harness.snapshot(ConversationsDoc, ctx))!.conversations;
+  }
+  private async visibleRecords() {
+    return (await this.records()).filter((c) => !c.deletedAt);
+  }
+  async list(): Promise<Conversation[]> {
+    return structuredClone(await this.visibleRecords());
+  }
+  async summaries() {
+    return (await this.visibleRecords()).map(conversationView);
+  }
+  async visibleSessionIds() {
+    return new Set((await this.visibleRecords()).map((c) => c.id));
   }
   async conversation(id: string): Promise<Conversation> {
-    const value = (await this.list()).find((item) => item.id === id);
-    if (!value) throw new AppError(404, "セッションがありません");
-    return value;
+    const value = (await this.records()).find((item) => item.id === id);
+    if (!value || value.deletedAt)
+      throw new AppError(404, "セッションがありません");
+    return structuredClone(value);
   }
   private async pi(conversation: Conversation): Promise<PiConversation> {
     const pi = await this.harness.conversation(conversation.piId, ctx);
     if (!pi) throw new AppError(503, "保存されたセッションがありません");
     return pi;
+  }
+  // Historical request hashes are immutable. Read them once on open so a
+  // previously accepted request cannot be replayed after a restart or deletion.
+  private priorRequests?: State["receipts"];
+  private async receipt(requestId: string, digest: string) {
+    const previous =
+      this.priorRequests?.[requestId] ??
+      (await this.harness.snapshot(ReceiptDoc, requestId, ctx));
+    if (previous && previous.hash !== digest)
+      throw new AppError(409, "requestId の内容が一致しません");
+    return previous?.id;
   }
   async create(
     requestId: string,
@@ -1316,26 +1358,21 @@ export class AgentService {
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
       });
+      const previous = await this.receipt(requestId, digest);
+      if (previous) {
+        if ((await this.records()).find((c) => c.id === previous)?.deletedAt)
+          throw new AppError(410, "セッションは削除されています");
+        return { id: previous };
+      }
       const result = await this.harness.commit(async (tx) => {
-        const state = await tx.doc(ConversationsDoc),
-          previous = state.receipts[requestId];
-        if (previous) {
-          if (previous.hash !== digest)
-            throw new AppError(409, "requestId の内容が一致しません");
-          if (state.conversations.find((c) => c.id === previous.id)?.deletedAt)
-            throw new AppError(410, "セッションは削除されています");
-          return { id: previous.id };
-        }
+        const state = await tx.doc(ConversationsDoc);
         const settings = this.settings.snapshot();
         const connectionId =
           modelId ?? settings.defaultModel ?? settings.models[0]?.id;
         const selectedModel = connectionId
           ? this.configuredModel(connectionId, model, effort)
           : this.selectedModel(undefined, model, effort);
-        if (
-          state.conversations.filter((c) => !c.deletedAt).length >= 1000 ||
-          Object.keys(state.receipts).length >= 10000
-        )
+        if (state.conversations.filter((c) => !c.deletedAt).length >= 1000)
           throw new AppError(413, "保存上限に達しました");
         const pi = await tx.createConversation({
             ownership: { kind: "ownerless" },
@@ -1360,10 +1397,10 @@ export class AgentService {
           requests: 0,
           deadlineAt: null,
         });
-        state.receipts[requestId] = { hash: digest, id };
+        await tx.doc(ReceiptDoc, requestId, { hash: digest, id });
         return { id };
       }, ctx);
-      this.notify();
+      this.notify(result.id);
       return result;
     });
   }
@@ -1390,7 +1427,7 @@ export class AgentService {
         if (change.pinned !== undefined) record.pinned = change.pinned;
         if (change.archived !== undefined) record.archived = change.archived;
       }, ctx);
-      this.notify();
+      this.notify(id);
       return this.conversation(id);
     });
   }
@@ -1406,13 +1443,10 @@ export class AgentService {
       if (parent.status === "running" || parent.status === "stopping")
         throw new AppError(409, "応答を停止してから分岐してください");
       const digest = hash({ id, entryId, mode });
-      const previous = (await this.harness.snapshot(ConversationsDoc, ctx))!
-        .receipts[requestId];
+      const previous = await this.receipt(requestId, digest);
       if (previous) {
-        if (previous.hash !== digest)
-          throw new AppError(409, "requestId の内容が一致しません");
-        await this.conversation(previous.id);
-        return { id: previous.id };
+        await this.conversation(previous);
+        return { id: previous };
       }
       const pi = await this.pi(parent);
       const target = (
@@ -1424,8 +1458,9 @@ export class AgentService {
         )
       ).items[0];
       if (
-        !target?.model?.some(
-          (message) =>
+        !target ||
+        !recordedMessages(target).some(
+          ({ message }) =>
             message.role === "user" ||
             (message.role === "assistant" &&
               message.content.some((part) => part.type === "text") &&
@@ -1464,7 +1499,14 @@ export class AgentService {
             entry.model?.some((message) => message.role === "user"),
           );
           if (input) {
-            if (input.kind === "agent.skill-input")
+            if (
+              input.data &&
+              [
+                "agent.skill-input",
+                "agent.user-input",
+                "agent.resume",
+              ].includes(input.kind)
+            )
               branchSkills = skillVersions.parse(input.data);
             anchor = input.id;
             found = true;
@@ -1477,9 +1519,7 @@ export class AgentService {
       const result = await this.harness.commit(async (tx) => {
         const state = await tx.doc(ConversationsDoc);
         if (
-          state.conversations.filter((item) => !item.deletedAt).length >=
-            1000 ||
-          Object.keys(state.receipts).length >= 10000
+          state.conversations.filter((item) => !item.deletedAt).length >= 1000
         )
           throw new AppError(413, "保存上限に達しました");
         const fork =
@@ -1518,19 +1558,19 @@ export class AgentService {
           requests: 0,
           deadlineAt: null,
         });
-        state.receipts[requestId] = { id: branchId, hash: digest };
+        await tx.doc(ReceiptDoc, requestId, { id: branchId, hash: digest });
         return { id: branchId };
       }, ctx);
-      this.notify();
+      this.notify(result.id);
       return result;
     });
   }
   async deleteConversation(id: string): Promise<{ id: string }> {
     return this.exclusive(async () => {
       this.assertHealthy();
-      const conversation = (
-        await this.harness.snapshot(ConversationsDoc, ctx)
-      )?.conversations.find((item) => item.id === id);
+      const conversation = (await this.records()).find(
+        (item) => item.id === id,
+      );
       if (!conversation) throw new AppError(404, "セッションがありません");
       if (conversation.purgedAt) return { id };
       if (
@@ -1560,7 +1600,7 @@ export class AgentService {
       } finally {
         this.reopening = false;
       }
-      this.notify();
+      this.notify(id);
       return { id };
     });
   }
@@ -1672,12 +1712,8 @@ export class AgentService {
         ),
       active.controller.signal,
       seconds * 1000,
-      (preview) =>
-        redactCommandPreview(preview, [
-          ...this.secrets,
-          ...this.settings.secrets(),
-        ]),
-      () => this.notify(),
+      (preview) => redactCommandPreview(preview, this.settings.secrets()),
+      () => this.notify(id),
       (error) => {
         if (!(error instanceof WorkerCleanupError)) return false;
         this.fail();
@@ -1685,7 +1721,7 @@ export class AgentService {
       },
     );
     active.command = command;
-    this.notify();
+    this.notify(id);
     await command.wait(750, signal);
     return command.snapshot();
   }
@@ -1765,6 +1801,7 @@ export class AgentService {
       const recentModels = await this.harness.commit(async (tx) => {
         const state = await tx.doc(ConversationsDoc);
         const record = state.conversations.find((c) => c.id === id)!;
+        if (record.interruption === "model") delete record.interruption;
         record.modelConfigId = modelId;
         if (modelId === autoModelId) delete record.model;
         else if (selectedModel) record.model = selectedModel;
@@ -1781,8 +1818,11 @@ export class AgentService {
             })
           : undefined;
       }, ctx);
-      this.notify();
-      return { ...(await this.view(id)), recentModels };
+      this.notify(id);
+      return {
+        conversation: conversationView(await this.conversation(id)),
+        recentModels,
+      };
     });
   }
   private async workspace(id: string): Promise<void> {
@@ -1881,17 +1921,25 @@ ${this.config.instructions}${this.redact(catalog)}`;
         ...(options.continuing ? { continuing: true } : {}),
         ...(options.source ? { source: options.source } : {}),
         ...(options.choice ? { choice: options.choice } : {}),
+        ...(options.project && { project: options.project }),
         ...(attachments.length ? { attachments } : {}),
       });
-      const previous = (await this.harness.snapshot(ConversationsDoc, ctx))!
-        .receipts[requestId];
+      const previous = await this.receipt(requestId, digest);
       if (previous) {
-        if (previous.hash !== digest)
-          throw new AppError(409, "requestId の内容が一致しません");
-        return { id: previous.id };
+        return { id: previous };
       }
       let active = this.runs.get(id);
       const starting = !active;
+      if (options.project) {
+        if (
+          !conversation.managedProject ||
+          options.choice ||
+          resume ||
+          options.continuing
+        )
+          throw new AppError(400, "プロジェクトの依頼を指定してください");
+        checkProjectInput(await this.team.read(conversation), options.project);
+      }
       if (options.choice) {
         if (!starting || conversation.status !== "idle")
           throw new AppError(409, "この質問には回答できません");
@@ -2110,16 +2158,23 @@ ${this.config.instructions}${this.redact(catalog)}`;
       if (images.length && !model.acceptsImages)
         throw new AppError(400, "画像入力に対応するモデルを選択してください");
       const input: UserMessage["content"] = resume
-        ? `${interrupted}\n\n状態を確認して、前の依頼を続けてください。`
+        ? text
+          ? [
+              { type: "text", text: resumePrompt },
+              { type: "text", text: this.redact(text) },
+            ]
+          : resumePrompt
         : images.length
           ? [{ type: "text", text: this.redact(text) }, ...images]
           : this.redact(text);
       const pi = await this.pi(conversation);
       const admittedSkills = skillState ?? conversation.skills;
-      const skillEntry =
-        admittedSkills && Object.keys(admittedSkills.versions).length
-          ? { kind: "agent.skill-input", data: admittedSkills }
-          : undefined;
+      const inputEntry = {
+        kind: resume ? "agent.resume" : "agent.user-input",
+        ...(admittedSkills && Object.keys(admittedSkills.versions).length
+          ? { data: admittedSkills }
+          : {}),
+      };
       const extensions = starting
         ? await this.prepareMcp(id, settings.mcp)
         : [];
@@ -2177,9 +2232,11 @@ ${this.config.instructions}${this.redact(catalog)}`;
             deadlineAt: Date.now() + limits.runSeconds * 1000,
             controller,
             timer: setTimeout(() => {
-              void this.stop(id, "実行時間の上限に達しました").catch(() => {
-                this.fail();
-              });
+              void this.stop(id, "実行時間の上限に達しました", "timeout").catch(
+                () => {
+                  this.fail();
+                },
+              );
             }, limits.runSeconds * 1000),
           };
           this.runs.set(id, active);
@@ -2187,16 +2244,20 @@ ${this.config.instructions}${this.redact(catalog)}`;
         await this.harness.commit(async (tx) => {
           const state = await tx.doc(ConversationsDoc),
             record = state.conversations.find((item) => item.id === id)!;
-          if (Object.keys(state.receipts).length >= 10000)
-            throw new AppError(413, "入力の保存上限に達しました");
-          await pi.submit(
+          // A running team can finish its review while attachments are being read.
+          if (options.project)
+            checkProjectInput(
+              await tx.doc(ProjectDoc, record.piId),
+              options.project,
+            );
+          await pi.admit(
             tx,
             options.continuing
               ? { type: "continue", requestId }
               : {
                   type: "input",
                   content: input,
-                  ...(skillEntry ? { entry: skillEntry } : {}),
+                  entry: inputEntry,
                   whenBusy: "steer",
                   requestId,
                 },
@@ -2216,18 +2277,50 @@ ${this.config.instructions}${this.redact(catalog)}`;
                 this.redact(text)
               ).slice(-64000);
             } else if (!resume && !options.continuing) {
+              const intent = options.project?.intent;
+              const supplement = intent === "supplement";
+              if (supplement) {
+                const reports = p.members.map(
+                  ({ id, task, status, report }) => ({
+                    id,
+                    task,
+                    status:
+                      status === "running" || status === "queued"
+                        ? ("interrupted" as const)
+                        : status,
+                    ...(report && { report }),
+                  }),
+                );
+                if (reports.length) p.previousWork = reports;
+              } else delete p.previousWork;
+              if (
+                p.members.some(
+                  (m) => m.status === "running" || m.status === "queued",
+                )
+              )
+                await appendPost(tx, record.piId, p, {
+                  kind: "interrupted",
+                  actor: "system",
+                  text: "新しい指示を受け取り、進行中の作業を止めました。",
+                });
               p.revision++;
               const directive = this.redact(text).slice(0, 64000);
               await appendPost(tx, record.piId, p, {
                 kind: "directive",
+                ...(intent && { intent }),
                 actor: "user",
                 text: directive,
               });
-              if (!p.brief) p.brief = directive;
-              p.instruction = directive;
+              if (!p.brief || intent === "new") p.brief = directive;
+              p.instruction = supplement
+                ? (p.instruction + "\n" + directive).slice(-64000)
+                : directive;
+              delete p.resultPost;
+              delete p.completedAt;
+              delete p.files;
               p.members = [];
               delete p.assessment;
-              p.summary = "";
+              if (!supplement) p.summary = "";
               delete p.deliveryPost;
               delete p.nextStep;
               p.delivered = false;
@@ -2245,6 +2338,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
           record.status = "running";
           record.archived = false;
           record.detail = "";
+          delete record.interruption;
           record.updatedAt = Date.now();
           if (starting) {
             delete record.skillNotice;
@@ -2261,7 +2355,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
             record.requests = 0;
             record.deadlineAt = active!.deadlineAt;
           }
-          state.receipts[requestId] = { hash: digest, id };
+          await tx.doc(ReceiptDoc, requestId, { hash: digest, id });
         }, ctx);
       } catch (error) {
         if (starting) {
@@ -2284,7 +2378,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
         void monitor.finally(() => this.monitors.delete(monitor));
       }
       this.harness.resume();
-      this.notify();
+      this.notify(id);
       return { id };
     });
   }
@@ -2345,8 +2439,8 @@ ${this.config.instructions}${this.redact(catalog)}`;
                       m.check.output,
                     ]),
                   );
-                if (m.file)
-                  evidence.add(hash(["adopt", m.check?.tree ?? m.file]));
+                if (m.patch)
+                  evidence.add(hash(["adopt", m.check?.tree ?? m.patch.path]));
               }
               if (p.assessment?.verdict === "revise")
                 evidence.add(hash(["review", p.assessment.reason]));
@@ -2370,7 +2464,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
                 conversation.requests < active.limits.modelRequests &&
                 Date.now() < active.deadlineAt;
               if (progressed && withinBudget) {
-                await pi.submit(tx, {
+                await pi.admit(tx, {
                   type: "input",
                   content:
                     "Agent 自動進行：依頼の完了報告がありません。直近の担当報告・検証・差し戻しを読み、残った作業を進めてください。成果物の中身を確認し、根拠とともに project_report で納品してください。依頼の範囲で解決できない判断のみ request_user_input で質問してください。",
@@ -2380,6 +2474,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
                 return new Set([...(prior ?? []), ...evidence]);
               }
               conversation.status = "interrupted";
+              conversation.interruption = withinBudget ? "stalled" : "limit";
               conversation.detail = withinBudget
                 ? "自動で続行しましたが、新しい作業結果や完了報告を取得できませんでした"
                 : "実行時間またはモデル呼び出しの上限に達しました";
@@ -2398,7 +2493,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
                 actor: "lead",
                 text: p.question.question,
                 questionId: question.entryId,
-                detail: p.question.options.join(" / "),
+                detail: questionDetails(p.question),
               });
             } else delete p.question;
             for (const m of p.members)
@@ -2408,6 +2503,17 @@ ${this.config.instructions}${this.redact(catalog)}`;
               }
           }
           conversation.status = live?.runFailure ? "interrupted" : "idle";
+          if (live?.runFailure) {
+            const reason = live.runFailure.reason;
+            conversation.interruption =
+              reason === "no_model"
+                ? "model"
+                : reason === "model_error"
+                  ? "provider"
+                  : reason === "turn_limit"
+                    ? "limit"
+                    : "unknown";
+          }
           conversation.detail = live?.runFailure
             ? live.runFailure.reason === "no_model"
               ? "モデルを選び直してください"
@@ -2433,14 +2539,14 @@ ${this.config.instructions}${this.redact(catalog)}`;
         if (continued) {
           active.projectFollowup = { version, evidence: continued };
           this.harness.resume();
-          this.notify();
+          this.notify(active.id);
           return false;
         }
         clearTimeout(active.timer);
         if (!live?.runFailure && draft) this.skillWrites.set(active.id, draft);
         this.releaseRun(active.id, active.model.provider, active.extensions);
         await this.publishSkillWrites();
-        this.notify();
+        this.notify(active.id);
         return true;
       });
       if (settled) return;
@@ -2479,12 +2585,18 @@ ${this.config.instructions}${this.redact(catalog)}`;
   async stop(
     id: string,
     detail = "応答を停止しました",
+    cause: Interruption = "manual",
   ): Promise<{ id: string }> {
     return this.exclusive(async () => {
       this.assertHealthy();
       const conversation = await this.conversation(id);
       const active = this.runs.get(id);
-      if (!active && conversation.status === "idle") return { id };
+      if (
+        !active &&
+        (conversation.status === "idle" ||
+          conversation.status === "interrupted")
+      )
+        return { id };
       await this.harness.commit(async (tx) => {
         const value = (await tx.doc(ConversationsDoc)).conversations.find(
           (item) => item.id === id,
@@ -2493,7 +2605,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
         value.detail = "停止を確認しています";
       }, ctx);
       if (active) clearTimeout(active.timer);
-      this.notify();
+      this.notify(id);
       active?.controller.abort();
       for (const signer of active?.signers ?? []) await signer.close();
       await this.abortRetainingInput(await this.pi(conversation));
@@ -2527,11 +2639,12 @@ ${this.config.instructions}${this.redact(catalog)}`;
         }
         value.status = "interrupted";
         value.detail = detail;
+        value.interruption = cause;
         value.updatedAt = Date.now();
       }, ctx);
       if (active) this.releaseRun(id, active.model.provider, active.extensions);
       await this.publishSkillWrites();
-      this.notify();
+      this.notify(id);
       return { id };
     });
   }
@@ -2590,21 +2703,59 @@ ${this.config.instructions}${this.redact(catalog)}`;
       throw new AppError(400, "プロジェクトを指定してください");
     return c;
   }
-  async projects() {
-    const projects = [];
-    for (const c of await this.list())
-      if (c.managedProject)
-        projects.push(projectRow(c, await this.team.read(c)));
-    return projects.sort((a, b) => b.updatedAt - a.updatedAt);
+  async dashboard(cursor?: string) {
+    this.assertHealthy();
+    const version = this.dashboardVersion;
+    const since = Number(cursor?.split("/")[1]);
+    const reset =
+      !cursor ||
+      cursor !== this.dashboardEpoch + "/" + since ||
+      !Number.isSafeInteger(since) ||
+      since < this.dashboardFloor ||
+      since > version;
+    const changed = new Set<string>();
+    if (!reset)
+      for (const [id, at] of this.dashboardChanges)
+        if (at > since) changed.add(id);
+    const projects: DashboardRow[] = [];
+    if (reset || changed.size) {
+      for (const c of await this.records()) {
+        if (c.deletedAt || !c.managedProject || (!reset && !changed.has(c.id)))
+          continue;
+        projects.push(dashboardRow(c, await this.team.read(c)));
+        changed.delete(c.id);
+      }
+    }
+    return {
+      reset,
+      projects,
+      removed: [...changed],
+      cursor: this.dashboardEpoch + "/" + version,
+    };
   }
   async timeline(id: string, before?: number, limit?: number) {
     const c = await this.conversation(id),
       p = await this.team.read(c);
     return readPosts(this.harness, c.piId, p.lastPost?.id ?? 0, before, limit);
   }
+  async projectReference(id: string, entryId: number, offset: number) {
+    const conversation = await this.conversation(id);
+    if (!conversation.managedProject)
+      throw new AppError(404, "プロジェクトがありません");
+    return browseProjectSources(
+      await this.pi(conversation),
+      { entryId, offset },
+      (text) => this.redact(text),
+    );
+  }
+  async deliveries(id: string, before?: number) {
+    const c = await this.conversation(id),
+      p = await this.team.read(c);
+    return readDeliveries(this.harness, c.piId, p.lastPost?.id ?? 0, before);
+  }
   async recentProjectPosts() {
-    const owners = (await this.list()).filter(
-      (c) => c.managedProject && !c.archived,
+    const owners = (await this.records()).filter(
+      (c) => !c.deletedAt && c.managedProject && !c.archived,
     );
     const projects = await Promise.all(
       owners.map(async (c) => ({
@@ -2681,6 +2832,15 @@ ${this.config.instructions}${this.redact(catalog)}`;
       ),
     );
   }
+  async projectSources(
+    piId: ConversationId,
+    query: z.infer<typeof sourceQuery>,
+  ) {
+    const owner = await this.projectOwner(piId);
+    return browseProjectSources(await this.pi(owner), query, (s) =>
+      this.redact(s),
+    );
+  }
   async reportProject(
     piId: ConversationId,
     input: z.infer<typeof projectReportInput>,
@@ -2692,45 +2852,29 @@ ${this.config.instructions}${this.redact(catalog)}`;
       async (owner, active, bounded) => {
         if (input.stage === "working") return this.team.progress(owner, input);
         const pi = await this.pi(owner);
-        const page = await pi.entries(
-          { order: "descending" },
-          50,
-          undefined,
-          ctx,
+        const records = await projectReviewSources(
+          pi,
+          input.sources ?? [],
+          (s) => this.redact(s),
         );
-        const records = page.items
-          .flatMap((e) =>
-            (e.model ?? []).flatMap((m) =>
-              m.role === "user" && e.kind !== "agent.project-followup"
-                ? [
-                    {
-                      tool: "user input",
-                      output: this.redact(messageText(m)).slice(0, 2200),
-                    },
-                  ]
-                : m.role === "toolResult" &&
-                    !m.isError &&
-                    ![
-                      "project_report",
-                      "project_team",
-                      "project_status",
-                    ].includes(m.toolName)
-                  ? [
-                      {
-                        tool: m.toolName,
-                        output: this.redact(messageText(m)).slice(0, 2200),
-                      },
-                    ]
-                  : [],
-            ),
-          )
-          .slice(0, 10);
+        const files: ResultFile[] = [];
+        for (const path of new Set(input.files ?? [])) {
+          if (!path.startsWith("outputs/") || this.redact(path) !== path)
+            throw new AppError(
+              400,
+              "この依頼で作成した出力ファイルを指定してください",
+            );
+          bounded.throwIfAborted();
+          const bytes = await this.download(owner.id, path);
+          files.push({ path, sha256: byteHash(bytes) });
+        }
         return this.team.assess(
           owner,
           input,
           records,
           bounded,
           active.model.specialist,
+          files,
         );
       },
     );
@@ -2851,7 +2995,9 @@ ${this.config.instructions}${this.redact(catalog)}`;
     if (conversation.workspaceCreated === false)
       return { files: [], truncated: false };
     await this.runner.ready();
-    return this.runner.call(id, "list", {});
+    const { files, truncated = false } = await this.runner.call(id, "list", {});
+    if (!files) throw new AppError(503, "ファイル一覧を取得できませんでした");
+    return { files, truncated };
   }
   async gitReview(
     id: string,
@@ -2929,7 +3075,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
         path,
         data: data.toString("base64"),
       });
-      this.notify();
+      this.notify(id);
       return { path };
     });
   }
@@ -2953,17 +3099,18 @@ ${this.config.instructions}${this.redact(catalog)}`;
     const { mimeType } = await validateImage(bytes, block.mimeType);
     return { bytes, mimeType };
   }
-  async search(id: string, query: string, cursor?: Cursor) {
+  async search(id: string, query: string, cursor?: string) {
     const pi = await this.pi(await this.conversation(id));
-    const page = await pi.entries({ order: "descending" }, 80, cursor, ctx);
+    const page = await pi.entries(
+      { order: "descending" },
+      80,
+      transcriptCursor(cursor),
+      ctx,
+    );
     const needle = query.toLocaleLowerCase();
     const matches = page.items.flatMap((entry) =>
-      (entry.model ?? []).flatMap((message) => {
-        if (
-          entry.kind === "agent.project-followup" ||
-          !isConversationMessage(message)
-        )
-          return [];
+      recordedMessages(entry).flatMap(({ message }) => {
+        if (!isConversationMessage(message)) return [];
         const text = this.redact(messageText(message));
         const index = text.toLocaleLowerCase().indexOf(needle);
         if (index < 0) return [];
@@ -2976,7 +3123,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
         ];
       }),
     );
-    return { matches, cursor: page.next ?? null };
+    return { matches, cursor: encodeCursor(page.next) };
   }
   async exportConversation(id: string) {
     const conversation = await this.conversation(id),
@@ -2994,7 +3141,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
     for (let pageNumber = 0; pageNumber < 500; pageNumber++) {
       const page = await pi.entries({ order: "ascending" }, 80, cursor, ctx);
       for (const entry of page.items)
-        for (const [index, message] of (entry.model ?? []).entries()) {
+        for (const { index, message } of recordedMessages(entry)) {
           if (
             message.role !== "user" &&
             message.role !== "assistant" &&
@@ -3019,8 +3166,17 @@ ${this.config.instructions}${this.redact(catalog)}`;
                     : [],
                 );
           if (!text && !images.length) continue;
+          const heading =
+            message.role === "toolResult"
+              ? `ツールの出力（${this.redact(message.toolName)}）`
+              : message.role === "user"
+                ? "あなた"
+                : isConversationMessage(message)
+                  ? "アシスタント"
+                  : "作業中のメモ";
+          const body = this.redact(text);
           append(
-            `## ${entry.kind === "agent.project-followup" ? "Agent 自動進行" : message.role === "user" ? "あなた" : message.role === "assistant" ? "アシスタント" : "ツール"}\n\n${this.redact(text)}\n\n${images.join("\n")}\n\n`,
+            `## ${heading}\n\n${message.role === "toolResult" ? body.replace(/^/gm, "    ") : body}\n\n${images.join("\n")}\n\n`,
           );
         }
       if (!page.next) return Buffer.from(chunks.join(""));
@@ -3034,7 +3190,9 @@ ${this.config.instructions}${this.redact(catalog)}`;
   ) {
     const harness = this.harness;
     const sessions =
-      "id" in target ? [await this.conversation(target.id)] : await this.list();
+      "id" in target
+        ? [await this.conversation(target.id)]
+        : await this.visibleRecords();
     const labels = new Map<string, string>();
     for (const server of this.settings.snapshot().mcp)
       for (const tool of this.mcpStatuses.get(server.id)?.tools ?? [])
@@ -3054,78 +3212,36 @@ ${this.config.instructions}${this.redact(catalog)}`;
       throw new AppError(503, "セッションが更新されました。再試行してください");
     return result;
   }
-  async view(id: string, cursor?: Cursor) {
-    const conversation = await this.conversation(id),
-      pi = await this.pi(conversation),
-      entries = await pi.entries({ order: "descending" }, 40, cursor, ctx);
-    const transcript = entries.items.map((entry) => ({
-      id: entry.id,
-      messages: (entry.model ?? [])
-        .map((message, messageIndex) => ({
-          role: message.role,
-          visibleInTranscript:
-            entry.kind !== "agent.project-followup" &&
-            isConversationMessage(message),
-          timestamp: message.timestamp,
-          ...(message.role === "assistant" && message.model
-            ? { model: message.model }
-            : {}),
-          ...(message.role === "assistant" &&
-          message.thinkingLevel &&
-          message.thinkingLevel !== "off"
-            ? { effort: message.thinkingLevel }
-            : {}),
-          isError: message.role === "toolResult" ? message.isError : false,
-          toolName: message.role === "toolResult" ? message.toolName : null,
-          toolCallId: message.role === "toolResult" ? message.toolCallId : null,
-          reasoning:
-            message.role === "assistant"
-              ? this.redact(
-                  message.content
-                    .flatMap((block) =>
-                      block.type === "thinking" && !block.redacted
-                        ? [block.thinking]
-                        : [],
-                    )
-                    .join("\n"),
-                ).slice(-16000)
-              : "",
-          toolCalls:
-            message.role === "assistant"
-              ? message.content
-                  .filter((block) => block.type === "toolCall")
-                  .map((block) => ({
-                    id: block.id,
-                    name: block.name,
-                    argsText: this.redact(
-                      JSON.stringify(this.sanitize(block.arguments)),
-                    ).slice(0, 2000),
-                  }))
-              : [],
-          images:
-            typeof message.content === "string"
-              ? []
-              : message.content.flatMap((block, blockIndex) =>
-                  block.type === "image"
-                    ? [
-                        {
-                          url: `/api/conversations/${id}/images?entry=${entry.id}&message=${messageIndex}&block=${blockIndex}`,
-                        },
-                      ]
-                    : [],
-                ),
-          content: messageText(message),
-        }))
-        .map((message) => ({
-          ...message,
-          content:
-            message.role === "user"
-              ? this.redact(message.content).slice(0, 64000)
-              : this.redact(message.content).slice(-16000),
-        })),
-    }));
+  private async readTranscript(conversation: Conversation, cursor?: string) {
+    const pi = await this.pi(conversation);
+    const entries = await pi.entries(
+      { order: "descending" },
+      40,
+      transcriptCursor(cursor),
+      ctx,
+    );
+    return {
+      transcript: transcriptEntries(conversation.id, entries.items, this),
+      cursor: encodeCursor(entries.next),
+      question:
+        cursor === undefined && conversation.status === "idle"
+          ? this.sanitize(pendingQuestion(entries.items, conversation.piId))
+          : undefined,
+    };
+  }
+  async history(id: string, cursor: string) {
+    const { transcript, cursor: next } = await this.readTranscript(
+      await this.conversation(id),
+      cursor,
+    );
+    return { transcript, cursor: next };
+  }
+  async view(id: string) {
+    const conversation = await this.conversation(id);
+    const page = await this.readTranscript(conversation);
     const live = await this.harness.snapshot(LiveDoc, conversation.piId, ctx),
       inbox = await this.harness.snapshot(InboxDoc, conversation.piId, ctx);
+    const generatingParts = live?.generation?.message?.content ?? [];
     const work =
       (await this.harness.snapshot(WorkDoc, conversation.piId, ctx))?.items ??
       [];
@@ -3133,7 +3249,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
       ? await this.team.read(conversation)
       : undefined;
     return {
-      conversation,
+      conversation: conversationView(conversation),
       ...(project
         ? {
             project: {
@@ -3150,7 +3266,7 @@ ${this.config.instructions}${this.redact(catalog)}`;
           }
         : {}),
       work: work.map(workView),
-      transcript,
+      ...page,
       usage: conversationUsage(
         await this.harness.snapshot(UsageDoc, conversation.piId, ctx),
         work,
@@ -3164,45 +3280,27 @@ ${this.config.instructions}${this.redact(catalog)}`;
             )?.usage
           : undefined,
       ),
-      cursor: entries.next ?? null,
       modelConfigured:
         conversation.modelConfigId === autoModelId
-          ? this.modelOptions().models.some(
-              (m) =>
-                m.id === this.settings.snapshot().autoModel?.connectionId &&
-                m.available,
-            )
+          ? this.settings.autoModelAvailable()
           : !!this.options.provider ||
-            this.modelOptions().models.some(
-              (m) =>
-                m.id ===
-                  (conversation.modelConfigId ??
-                    this.modelOptions().initialModel) && m.available,
-            ),
+            this.settings.modelAvailable(conversation.modelConfigId),
       pendingInputs:
         inbox?.items.filter((item) => "content" in item).length ?? 0,
-      question:
-        !cursor && conversation.status === "idle"
-          ? this.sanitize(pendingQuestion(entries.items, conversation.piId))
-          : undefined,
       command: this.runs.get(id)?.command?.snapshot(),
       progress: {
         generating: !!live?.generation,
-        reasoning: this.redact(
-          live?.generation?.message?.content
-            .flatMap((block) =>
-              block.type === "thinking" && !block.redacted
-                ? [block.thinking]
-                : [],
-            )
-            .join("\n") ?? "",
-        ).slice(-16000),
-        partial: this.redact(
-          live?.generation?.message?.content
-            .filter((block) => block.type === "text")
-            .map((block) => block.text)
-            .join("") ?? "",
-        ).slice(-16000),
+        reasoning: this.redact(reasoningText(generatingParts)).slice(-16000),
+        // Once the model starts a tool call, its narration belongs to the
+        // activity record for this step. Plain answers can continue streaming.
+        partial: generatingParts.some((block) => block.type === "toolCall")
+          ? ""
+          : this.redact(
+              generatingParts
+                .filter((block) => block.type === "text")
+                .map((block) => block.text)
+                .join(""),
+            ).slice(-16000),
         tools:
           live?.tools?.map((tool) => ({
             callId: tool.callId,
@@ -3221,7 +3319,12 @@ ${this.config.instructions}${this.redact(catalog)}`;
     try {
       await this.exclusive(() => this.work.close());
       for (const active of this.runs.values()) {
-        if (!this.fatal) await this.stop(active.id);
+        if (!this.fatal)
+          await this.stop(
+            active.id,
+            "サービスの終了で作業が中断しました。",
+            "restart",
+          );
         active.controller.abort();
         clearTimeout(active.timer);
         for (const signer of active.signers) await signer.close();

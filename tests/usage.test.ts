@@ -146,7 +146,10 @@ test("session usage is read-only, cumulative beyond history pages, persistent an
       false,
     );
     assert.deepEqual(latest.usage, own);
-    assert.deepEqual((await f.service.view(id, latest.cursor)).usage, own);
+    const previous = await f.service.history(id, latest.cursor);
+    assert.deepEqual(Object.keys(previous).sort(), ["cursor", "transcript"]);
+    assert.ok(previous.transcript.length);
+    assert.deepEqual((await f.service.view(id)).usage, own);
     assert.equal(
       (await f.service.usageStatistics({ id }, ctx)).models[0]?.calls,
       2,
