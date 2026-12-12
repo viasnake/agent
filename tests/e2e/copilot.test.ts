@@ -132,7 +132,7 @@ test("Copilot device UI, reauthentication, disconnect and model picker in light 
     assert.equal(credentials.refresh, "browser-copilot-refresh-secret");
     await returnToSession(page);
     await page
-      .getByRole("button", { name: "セッションのモデル", exact: true })
+      .getByRole("button", { name: "使用するモデル", exact: true })
       .click();
     const group = page.getByRole("group", {
       name: "GitHub Copilot",
@@ -157,7 +157,7 @@ test("Copilot device UI, reauthentication, disconnect and model picker in light 
     assert.equal(f.service.management().models[0]!.authorized, false);
     await returnToSession(page);
     await page
-      .getByRole("button", { name: "セッションのモデル", exact: true })
+      .getByRole("button", { name: "使用するモデル", exact: true })
       .click();
     await page
       .getByText("選択できるモデルがありません", { exact: true })

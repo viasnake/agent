@@ -26,6 +26,8 @@ import {
   TestRunner,
 } from "./support.js";
 import { assertFileDescriptorPath } from "../src/execution/worker.js";
+import { resumePrompt } from "../src/transcript.js";
+import { browseProjectSources } from "../src/project-sources.js";
 
 test("CSV and Markdown use unmodified Pi file/edit/bash tools, outputs are downloadable without registration, and an answered conversation continues", async () => {
   const { service, runner, root, faux } = await fixture(csvResponses());
@@ -148,10 +150,66 @@ test("independent sessions execute bash concurrently; stopping one retains its i
     await service.send(id, randomUUID(), "", true);
     await until(async () => (await service.conversation(id)).status === "idle");
     assert.match(JSON.stringify(await service.view(id)), /resumed/);
+    assert.doesNotMatch(
+      JSON.stringify(await service.view(id)),
+      /外部更新は完了した可能性/,
+    );
     assert.equal((await service.conversation(other.id)).status, "idle");
   } finally {
     await service.close();
   }
+});
+
+test("resume notes retain their author across conversation views, exports and evidence", async (t) => {
+  const f = await fixture([answer("続けました")]);
+  t.after(() => f.service.close());
+  const { id } = await f.service.create(randomUUID(), "再開時の補足");
+  const note = "先に表を仕上げてください。";
+  await f.service.send(id, randomUUID(), note, true);
+  await until(async () => (await f.service.conversation(id)).status === "idle");
+  const conversation = await f.service.conversation(id);
+  const pi = (await f.service.harness.conversation(conversation.piId, ctx))!;
+  const resume = (await pi.entries({}, 40, undefined, ctx)).items.find(
+    (e) => e.kind === "agent.resume",
+  )!;
+  assert.match(
+    JSON.stringify(resume.model),
+    /状態を確認して、前の依頼を続けてください/,
+  );
+  assert.deepEqual(
+    (await f.service.view(id)).transcript.flatMap((entry) =>
+      entry.messages.filter((m) => m.role === "user").map((m) => m.content),
+    ),
+    [note],
+  );
+  assert.equal((await f.service.search(id, "外部更新")).matches.length, 0);
+  assert.equal((await f.service.search(id, "先に表")).matches[0]?.text, note);
+  assert.equal(
+    (await f.service.memory.search({ query: "外部更新" }, true)).matches.length,
+    0,
+  );
+  const exported = (await f.service.exportConversation(id)).toString();
+  assert.ok(exported.includes(note));
+  assert.ok(!exported.includes(resumePrompt));
+  const sources = await browseProjectSources(
+    pi,
+    { entryId: resume.id },
+    (x) => x,
+  );
+  assert.deepEqual(sources.records, [
+    { entryId: resume.id, tool: "user input", output: note },
+  ]);
+  await f.service.harness.commit(async (tx) => {
+    await tx.appendEntry(conversation.piId, {
+      kind: "pi.user",
+      model: [{ role: "user", content: resumePrompt, timestamp: Date.now() }],
+    });
+  }, ctx);
+  assert.equal((await f.service.search(id, "外部更新")).matches.length, 0);
+  f.faux.setResponses([answer("引用を受け取りました")]);
+  await f.service.send(id, randomUUID(), resumePrompt);
+  await until(async () => (await f.service.conversation(id)).status === "idle");
+  assert.equal((await f.service.search(id, "外部更新")).matches.length, 1);
 });
 
 test("command failures and dispatch/time limits do not claim guaranteed success or retry indefinitely", async () => {
@@ -437,9 +495,8 @@ test("session deletion purges history and files and survives restart without cre
       readFile(join(f.root, "work/conversations", id, "outputs/keep.txt")),
       { code: "ENOENT" },
     );
-    const { BACKGROUND_CONTEXT: context } = await import(
-      "@earendil-works/chord/context"
-    );
+    const { BACKGROUND_CONTEXT: context } =
+      await import("@earendil-works/chord/context");
     const pi = await f.service.harness.conversation(piId, context);
     assert.equal(pi, undefined);
   } finally {

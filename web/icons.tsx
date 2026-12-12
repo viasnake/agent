@@ -1,4 +1,7 @@
 const paths = {
+  folder: "M3 7V5h7l2 2h9v12H3z",
+  overview: "M3 4h7v7H3zM14 4h7v4h-7zM3 15h7v5H3zM14 12h7v8h-7z",
+  list: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
   timeline: "M5 3v18M9 6h11M9 12h8M9 18h11M3 6h4M3 12h4M3 18h4",
   usage: "M4 3v18h17M8 17v-4M13 17V9M18 17V5",
   sidebar: "M3 4h18v16H3zM9 4v16",
@@ -35,16 +38,25 @@ const paths = {
   down: "M12 4v16m-6-6 6 6 6-6",
   terminal: "m4 6 6 6-6 6m9 0h7",
 };
-export function Icon({ name }: { name: keyof typeof paths }) {
+export function Icon({
+  name,
+  size = 16,
+  className,
+}: {
+  name: keyof typeof paths;
+  size?: number;
+  className?: string;
+}) {
   return (
     <svg
       aria-hidden="true"
-      width="20"
-      height="20"
+      className={className}
+      width={size}
+      height={size}
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.6"
+      strokeWidth={name === "more" ? 3.2 : 1.6}
       strokeLinecap="round"
       strokeLinejoin="round"
     >

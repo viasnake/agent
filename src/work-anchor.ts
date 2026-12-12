@@ -26,7 +26,7 @@ type ResponseBudget = { deadline: number; limit: number };
 type Options = {
   harness: () => Harness;
   runner: Runner;
-  notify: () => void;
+  notify: (id: string) => void;
   fatal: () => void;
   redact: (text: string) => string;
   bind: (
@@ -95,7 +95,7 @@ export class WorkAnchor {
       work.revision = (work.revision ?? 0) + 1;
       return result;
     }, ctx);
-    this.options.notify();
+    this.options.notify(owner.id);
     return result;
   }
   async recover(owner: Owner) {
@@ -286,10 +286,10 @@ export class WorkAnchor {
       .catch(() => this.options.fatal())
       .finally(() => {
         this.live.delete(owner.id);
-        this.options.notify();
+        this.options.notify(owner.id);
       });
     this.live.set(owner.id, { id, controller, done });
-    this.options.notify();
+    this.options.notify(owner.id);
   }
   private async execute(
     owner: Owner,

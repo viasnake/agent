@@ -1,16 +1,79 @@
 import { SettingsDisclosure, SettingsEmpty } from "./settings-layout.js";
-import { useRef } from "react";
+import { useRef, type ReactNode } from "react";
 import type { WorkCredentialInput } from "../src/work-credentials.js";
 import type { WorkCredential } from "../src/work-credentials.js";
 
-type Row = { name: string; value?: string };
+export type EnvironmentRow = { name: string; value?: string };
+
+export function EnvironmentFields({
+  draft,
+  saved = {},
+  onChange,
+}: {
+  draft?: EnvironmentRow[];
+  saved?: Record<string, string>;
+  onChange: (next: EnvironmentRow[]) => void;
+}) {
+  // Omit unedited values from the request. The server retains them by name.
+  const rows: EnvironmentRow[] =
+    draft ?? Object.keys(saved).map((name) => ({ name }));
+  function replace(index: number, row: EnvironmentRow) {
+    onChange(rows.with(index, row));
+  }
+  return (
+    <div className="environment-fields settings-span-all">
+      {rows.map(({ name, value }, index) => {
+        const displayed = value ?? saved[name] ?? "";
+        return (
+          <div className="environment-row" key={index}>
+            <input
+              className="form-control mt-1"
+              aria-label={`環境変数名 ${index + 1}`}
+              placeholder="TOKEN"
+              value={name}
+              onChange={(e) =>
+                replace(index, { name: e.target.value, value: displayed })
+              }
+            />
+            <input
+              className="form-control mt-1"
+              aria-label={`環境変数の値 ${index + 1}`}
+              type="text"
+              autoComplete="new-password"
+              placeholder="値"
+              value={displayed}
+              onFocus={(e) => e.target.select()}
+              onChange={(e) => replace(index, { name, value: e.target.value })}
+            />
+            <button
+              type="button"
+              className="btn-text theme-danger btn-sm"
+              aria-label={`環境変数 ${index + 1} を削除`}
+              onClick={() => onChange(rows.toSpliced(index, 1))}
+            >
+              削除
+            </button>
+          </div>
+        );
+      })}
+      <button
+        type="button"
+        className="btn-outline theme-secondary btn-sm"
+        disabled={rows.length >= 100}
+        onClick={() => onChange([...rows, { name: "", value: "" }])}
+      >
+        環境変数を追加
+      </button>
+    </div>
+  );
+}
+
 export function CredentialSettings({
   expanded,
   onToggle,
   entries,
   saved,
-  environments,
-  onEnvironments,
+  renderEnvironment,
   onChange,
   onError,
 }: {
@@ -18,8 +81,10 @@ export function CredentialSettings({
   onToggle: (id: string, open: boolean) => void;
   entries: WorkCredentialInput[];
   saved: WorkCredential[];
-  environments: Record<string, Row[]>;
-  onEnvironments: (id: string, rows: Row[]) => void;
+  renderEnvironment: (
+    entry: WorkCredentialInput,
+    saved?: Record<string, string>,
+  ) => ReactNode;
   onChange: (entries: WorkCredentialInput[]) => void;
   onError: (message: string) => void;
 }) {
@@ -34,14 +99,6 @@ export function CredentialSettings({
         const current = saved.find((c) => c.id === entry.id);
         const update = (next: WorkCredentialInput) =>
           onChange(entries.map((c) => (c.id === entry.id ? next : c)));
-        const rows: Row[] =
-          environments[entry.id] ??
-          (current?.kind === "env"
-            ? Object.entries(current.env).map(([name, value]) => ({
-                name,
-                value,
-              }))
-            : []);
         return (
           <SettingsDisclosure
             key={entry.id}
@@ -66,75 +123,10 @@ export function CredentialSettings({
               <fieldset className="settings-form-section">
                 <legend>{entry.kind === "env" ? "環境変数" : "SSH 鍵"}</legend>
                 {entry.kind === "env" ? (
-                  <div className="environment-fields">
-                    {rows.map((row, index) => (
-                      <div className="environment-row" key={index}>
-                        <input
-                          className="form-control mt-1"
-                          aria-label={`環境変数名 ${index + 1}`}
-                          placeholder="GH_TOKEN"
-                          value={row.name}
-                          onChange={(e) =>
-                            onEnvironments(
-                              entry.id,
-                              rows.map((r, i) =>
-                                i === index
-                                  ? {
-                                      name: e.target.value,
-                                      value: r.value ?? "",
-                                    }
-                                  : r,
-                              ),
-                            )
-                          }
-                        />
-                        <input
-                          className="form-control mt-1"
-                          type="text"
-                          autoComplete="new-password"
-                          aria-label={`環境変数の値 ${index + 1}`}
-                          placeholder={"値"}
-                          value={row.value ?? ""}
-                          onChange={(e) =>
-                            onEnvironments(
-                              entry.id,
-                              rows.map((r, i) =>
-                                i === index
-                                  ? { ...r, value: e.target.value }
-                                  : r,
-                              ),
-                            )
-                          }
-                        />
-                        <button
-                          type="button"
-                          className="btn-text theme-danger btn-sm"
-                          aria-label={`環境変数 ${index + 1} を削除`}
-                          onClick={() =>
-                            onEnvironments(
-                              entry.id,
-                              rows.filter((_, i) => i !== index),
-                            )
-                          }
-                        >
-                          削除
-                        </button>
-                      </div>
-                    ))}
-                    <button
-                      type="button"
-                      className="btn-outline theme-secondary btn-sm"
-                      disabled={rows.length >= 100}
-                      onClick={() =>
-                        onEnvironments(entry.id, [
-                          ...rows,
-                          { name: "", value: "" },
-                        ])
-                      }
-                    >
-                      環境変数を追加
-                    </button>
-                  </div>
+                  renderEnvironment(
+                    entry,
+                    current?.kind === "env" ? current.env : undefined,
+                  )
                 ) : (
                   <div className="settings-form-grid">
                     {!current && (

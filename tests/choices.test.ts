@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { test } from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { questionInput } from "../src/choices.js";
 import { answer, call, fixture, until } from "./support.js";
 
 const question = {
@@ -49,6 +50,75 @@ test("a choice ends the response and is validated, deduplicated, and recorded as
         message.role === "user" && message.content.startsWith("選択：release"),
     ).length,
     1,
+  );
+});
+
+test("decision context and option effects survive in project history after an answer", async (t) => {
+  const prompt = {
+    question: "移行の案内をいつ送りますか？",
+    context: "切り替え日は金曜日です。",
+    options: [
+      {
+        label: "今日送る",
+        description: "利用者は事前に移行手順を確認できます。",
+      },
+      "金曜日に送る",
+    ],
+  };
+  assert.equal(
+    questionInput.safeParse({
+      ...prompt,
+      options: [prompt.options[0], "今日送る"],
+    }).success,
+    false,
+  );
+  const f = await fixture([call("request_user_input", prompt)]);
+  t.after(async () => {
+    await f.service.close();
+    await rm(f.root, { recursive: true, force: true });
+  });
+  const { id } = await f.service.create(
+    randomUUID(),
+    "移行のお知らせ",
+    undefined,
+    undefined,
+    true,
+  );
+  await f.service.send(id, randomUUID(), "移行の案内を準備してください");
+  await until(
+    async () =>
+      (await f.service.dashboard()).projects[0]?.status === "decision",
+  );
+  const pending = (await f.service.view(id)).question!;
+  assert.deepEqual(pending.options, ["今日送る", "金曜日に送る"]);
+  assert.equal(pending.context, prompt.context);
+  assert.deepEqual(pending.optionDetails, [
+    "利用者は事前に移行手順を確認できます。",
+    null,
+  ]);
+  assert.deepEqual(
+    (await f.service.dashboard()).projects[0]?.question,
+    pending,
+  );
+  f.faux.setResponses([call("request_user_input", question)]);
+  await f.service.send(id, randomUUID(), "", false, [], {
+    choice: { entryId: pending.entryId, option: 0 },
+  });
+  await until(
+    async () =>
+      (await f.service.view(id)).question?.question === question.question,
+  );
+  const { posts } = await f.service.timeline(id);
+  const asked = posts.find(
+    (p) => p.questionId === pending.entryId && p.kind === "question",
+  );
+  assert.ok(asked?.detail);
+  assert.ok(asked.detail.includes(prompt.context));
+  assert.ok(asked.detail.includes("利用者は事前に移行手順を確認できます。"));
+  assert.equal(
+    posts.find((p) => p.questionId === pending.entryId && p.kind === "decision")
+      ?.text,
+    "選択：今日送る",
   );
 });
 

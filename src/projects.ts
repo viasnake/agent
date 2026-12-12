@@ -1,10 +1,24 @@
 import { defineDoc } from "@earendil-works/pi-durable";
 import type { Usage } from "@earendil-works/pi-ai";
 import { z } from "zod";
+import { sourceCitation } from "./project-sources.js";
 import { edit, planInput, objectId } from "./parallel-work.js";
 import type { PendingQuestion } from "./choices.js";
 import type { Conversation } from "./state.js";
 
+export const projectInput = z
+  .object({
+    intent: z.enum(["supplement", "change", "new"]),
+    revision: z.number().int().nonnegative(),
+    questionId: z.number().int().positive().optional(),
+  })
+  .strict();
+export type ProjectInput = z.infer<typeof projectInput>;
+export type ResultFile = {
+  path: string;
+  sha256?: string;
+  base?: string;
+};
 const revision = z.number().int().positive();
 export const teamInput = z
   .object({
@@ -38,8 +52,10 @@ export const projectReportInput = z
     stage: z.enum(["working", "delivered"]),
     summary: z.string().trim().min(1).max(1200),
     nextStep: z.string().trim().min(1).max(500).optional(),
+    files: z.array(z.string().min(1).max(240)).max(12).optional(),
     deliverable: z.string().trim().min(1).max(12000).optional(),
     evidence: z.string().trim().min(1).max(2000).optional(),
+    sources: z.array(sourceCitation).max(6).optional(),
   })
   .strict();
 export const adoptInput = z
@@ -62,6 +78,7 @@ export const memberAction = z.discriminatedUnion("action", [
     .object({
       action: z.literal("read"),
       paths: z.array(edit.shape.path).min(1).max(4),
+      offset: z.number().int().nonnegative().optional(),
     })
     .strict(),
   z
@@ -89,10 +106,16 @@ export type Member = {
   activity: string;
   report?: string;
   check?: { tree: string; passed: boolean; output: string; command?: string };
-  file?: string;
+  patch?: ResultFile;
+  checkPost?: number;
 };
 export type Project = {
   revision: number;
+  requestPost?: number;
+  previousWork?: Pick<Member, "id" | "task" | "report" | "status">[];
+  completedAt?: number;
+  resultPost?: number;
+  files?: ResultFile[];
   lastPost?: { id: number; at: number };
   brief: string;
   instruction: string;
@@ -154,7 +177,7 @@ export const ProjectEvidenceDoc = defineDoc<{
   initial: () => ({ patches: {}, usage: [] }),
   checkpointWhen: (_v, _ops, info) => info.deltasSinceBase >= 32,
 });
-export function projectRow(c: Conversation, p: Readonly<Project>) {
+export function dashboardRow(c: Conversation, p: Readonly<Project>) {
   const status =
     c.status === "interrupted"
       ? "interrupted"
@@ -170,8 +193,14 @@ export function projectRow(c: Conversation, p: Readonly<Project>) {
   return {
     id: c.id,
     title: c.title,
-    detail: c.detail,
+    interruption: c.interruption,
+    stopping: c.status === "stopping",
+    requestPost: p.requestPost,
+    resultPost: p.delivered ? p.resultPost : undefined,
+    completedAt: p.delivered ? p.completedAt : undefined,
+    files: p.delivered ? p.files : undefined,
     archived: !!c.archived,
+    pinned: !!c.pinned,
     status,
     revision: p.revision,
     postCount: p.lastPost?.id ?? 0,
@@ -180,9 +209,16 @@ export function projectRow(c: Conversation, p: Readonly<Project>) {
     summary: p.summary,
     nextStep: p.nextStep,
     deliveryPost: p.delivered ? p.deliveryPost : undefined,
-    evidence: p.evidence,
     updatedAt: Math.max(c.updatedAt, p.updatedAt),
     question: p.question,
+  } as const;
+}
+export type DashboardRow = ReturnType<typeof dashboardRow>;
+export function projectRow(c: Conversation, p: Readonly<Project>) {
+  return {
+    ...dashboardRow(c, p),
+    detail: c.detail,
+    evidence: p.evidence,
     assessment:
       c.status === "interrupted" && p.assessment?.verdict === "checking"
         ? { verdict: "revise" as const, reason: "照合中に応答が中断しました" }

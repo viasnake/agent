@@ -1,9 +1,19 @@
 import type { SkillVersions } from "./skills.js";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import { defineDoc } from "@earendil-works/pi-durable";
+import { defineDoc, defineDocFamily } from "@earendil-works/pi-durable";
 import type { ConversationId } from "@earendil-works/pi-durable";
 
+export type Interruption =
+  | "manual"
+  | "restart"
+  | "model"
+  | "provider"
+  | "timeout"
+  | "limit"
+  | "stalled"
+  | "unknown";
 export type Conversation = {
+  interruption?: Interruption;
   id: string;
   piId: ConversationId;
   title: string;
@@ -30,12 +40,44 @@ export type Conversation = {
   requests: number;
   deadlineAt: number | null;
 };
+// Only expose fields used by the browser, independent of the stored record's shape.
+export function conversationView(c: Conversation) {
+  return {
+    id: c.id,
+    title: c.title,
+    status: c.status,
+    detail: c.detail,
+    updatedAt: c.updatedAt,
+    interruption: c.interruption,
+    skillNotice: c.skillNotice,
+    modelConfigId: c.modelConfigId,
+    model: c.model,
+    effort: c.effort,
+    autoResolvedModel: c.autoResolvedModel,
+    parentId: c.parentId,
+    forkEntry: c.forkEntry,
+    branchSource: c.branchSource,
+    managedProject: c.managedProject,
+    pinned: c.pinned,
+    archived: c.archived,
+  };
+}
+
 export type State = {
   schemaVersion: 1;
   conversations: Conversation[];
-  receipts: Record<string, { hash: string; id: string }>;
+  receipts?: Record<string, Receipt>;
   recentModels?: ModelSelection[];
 };
+type Receipt = { hash: string; id: string };
+export const ReceiptDoc = defineDocFamily<Receipt, Receipt>({
+  kind: "agent.request-receipt",
+  version: 1,
+  scope: "session",
+  family: true,
+  initial: (receipt) => receipt,
+  checkpointWhen: () => true,
+});
 export type ModelSelection = {
   modelId: string;
   model: string;
@@ -60,7 +102,7 @@ export const ConversationsDoc = defineDoc<State>({
   kind: "agent.conversations",
   version: 1,
   scope: "session",
-  initial: () => ({ schemaVersion: 1, conversations: [], receipts: {} }),
+  initial: () => ({ schemaVersion: 1, conversations: [] }),
   checkpointWhen: () => true,
 });
 export const DEFAULT_LIMITS = {

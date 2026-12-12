@@ -7,11 +7,11 @@ const states = {
   running: "実行中",
   pausing: "一時停止待ち",
   paused: "一時停止",
-  cancelling: "取消中",
-  cancelled: "取消済み",
+  cancelling: "取り消し中",
+  cancelled: "取り消し済み",
   failed: "失敗",
-  passed: "検証済み",
-  ready: "変更を作成済み",
+  passed: "完了",
+  ready: "変更を作成しました",
   interrupted: "中断",
 };
 function CandidateDiff({
@@ -69,7 +69,7 @@ function CandidateDiff({
           <>
             <GitPatch text={value.patch} showFiles />
             {value.checks.length > 0 && (
-              <ol aria-label="検証履歴">
+              <ol aria-label="確認コマンドの履歴">
                 {value.checks.map((c, i) => (
                   <li key={i}>
                     {states[c.status]}
@@ -150,33 +150,42 @@ export function ParallelWork({
           {states[work.status]}
         </span>
       </header>
-      <ul className="parallel-work-files">
-        {work.assignments.map((a) => {
-          const t = a.attempts.at(-1);
-          return (
-            <li key={a.path}>
-              <code>{a.path}</code>
-              <span>
-                {t ? `${states[t.state]}（${t.number}回目）` : "待機中"}
-              </span>
-            </li>
-          );
-        })}
-      </ul>
-      {work.detail && <span>{work.detail}</span>}
       <details>
-        <summary>検証内容</summary>
+        <summary>ファイルごとの進捗</summary>
+        <ul className="parallel-work-files">
+          {work.assignments.map((a) => {
+            const t = a.attempts.at(-1);
+            return (
+              <li key={a.path}>
+                <code>{a.path}</code>
+                <span>
+                  {t ? `${states[t.state]}（${t.number}回目）` : "待機中"}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      </details>
+      <details>
+        <summary>実行記録</summary>
+        {work.detail && <p>{work.detail}</p>}
         <p>
-          基点 <code>{work.base}</code>
+          元のコミット <code>{work.base}</code>
         </p>
-        <code>{work.check}</code>
+        <p>確認コマンド</p>
+        <pre className="overflow-auto">{work.check}</pre>
         {work.candidate && (
           <p>
             対象ツリー <code>{work.candidate.tree}</code>
           </p>
         )}
         {check && <p>{states[check.status]}</p>}
-        {check?.output && <pre className="overflow-auto">{check.output}</pre>}
+        {check?.output && (
+          <>
+            <p>コマンドの出力</p>
+            <pre className="overflow-auto">{check.output}</pre>
+          </>
+        )}
       </details>
       {work.candidates.map((c) => (
         <CandidateDiff
@@ -192,7 +201,7 @@ export function ParallelWork({
       ))}
       {work.status === "failed" && (
         <details>
-          <summary>担当に修正を依頼</summary>
+          <summary>ファイルの修正を依頼</summary>
           <form
             className="parallel-work-repair"
             onSubmit={(e) => {
@@ -203,7 +212,7 @@ export function ParallelWork({
             <label>
               修正対象
               <select
-                className="form-select"
+                className="form-control"
                 required
                 value={repairPath}
                 onChange={(e) => setRepairPath(e.target.value)}
@@ -230,7 +239,7 @@ export function ParallelWork({
               className="btn-outline theme-primary btn-sm"
               disabled={pending || !repairPath || !guidance.trim()}
             >
-              この担当を再実行
+              修正を依頼する
             </button>
           </form>
         </details>
@@ -238,7 +247,7 @@ export function ParallelWork({
       <div className="parallel-work-actions">
         {work.status === "passed" && check?.status === "passed" && (
           <a href={url + "/patch/" + work.candidate!.id} download>
-            検証済みの差分を保存
+            パッチをダウンロード
           </a>
         )}
         {work.status === "passed" &&
@@ -272,7 +281,7 @@ export function ParallelWork({
             onClick={() => void action("resume")}
           >
             {work.status === "failed" && work.candidate
-              ? "同じ差分を再検証"
+              ? "確認コマンドを再実行"
               : "再開"}
           </button>
         )}

@@ -16,11 +16,15 @@ import type { MessageAction } from "./message-actions.js";
 import { Icon } from "./icons.js";
 import { useNotify } from "./notifications.js";
 
-export const SessionBranches = createContext<{
-  current: Conversation | null;
-  sessions: Conversation[];
+type BranchGroup = {
+  parent: Conversation;
+  choices: Conversation[];
+  index: number;
+};
+const Branches = createContext<{
+  groups: Map<string, BranchGroup[]>;
   onSelect: (id: string) => void;
-}>({ current: null, sessions: [], onSelect: () => {} });
+}>({ groups: new Map(), onSelect: () => {} });
 
 // These clients adapt only the controls. Pi owns history and branch creation;
 // assistant-ui must never edit its local message repository in their place.
@@ -81,66 +85,91 @@ export function MessageControlScope({
   );
 }
 
+export function SessionBranches({
+  current,
+  sessions,
+  onSelect,
+  children,
+}: {
+  current?: Conversation;
+  sessions: Conversation[];
+  onSelect: (id: string) => void;
+  children: ReactNode;
+}) {
+  const messages = useAuiState((state) => state.thread.messages);
+  const hasEarlier = useAuiState((state) => state.thread.hasEarlier);
+  const groups = useMemo(() => {
+    const result = new Map<string, BranchGroup[]>();
+    if (!current) return result;
+
+    const childrenByEntry = new Map<number, Conversation[]>();
+    const siblings: Conversation[] = [];
+    let parent: Conversation | undefined;
+    const source = current.branchSource;
+    for (const session of sessions) {
+      if (session.id === current.parentId) parent = session;
+      if (!session.branchSource) continue;
+      const entry = session.branchSource.entryId;
+      if (session.parentId === current.id) {
+        const choices = childrenByEntry.get(entry) ?? [current];
+        choices.push(session);
+        childrenByEntry.set(entry, choices);
+      } else if (
+        session.parentId === current.parentId &&
+        entry === source?.entryId
+      ) {
+        siblings.push(session);
+      }
+    }
+    if (!parent && !childrenByEntry.size) return result;
+    const entryId = (id: string) => Number(id.split("-")[0]);
+    for (const message of messages) {
+      const choices = childrenByEntry.get(entryId(message.id));
+      if (choices)
+        result.set(message.id, [{ parent: current, choices, index: 0 }]);
+    }
+    if (!parent || !source) return result;
+    const anchor = messages.find(
+      (item) => entryId(item.id) === current.forkEntry,
+    );
+    if (!anchor && hasEarlier) return result;
+    const target =
+      source.mode === "fork"
+        ? anchor
+        : messages.find(
+            (item) =>
+              entryId(item.id) > (current.forkEntry ?? 0) &&
+              (source.mode === "edit"
+                ? item.role === "user"
+                : item.role === "assistant" &&
+                  item.content.some((part) => part.type === "text") &&
+                  !item.content.some((part) => part.type === "tool-call")),
+          );
+    const choices = [parent, ...siblings];
+    const index = choices.findIndex((session) => session.id === current.id);
+    if (target && index > 0)
+      result.set(target.id, [
+        ...(result.get(target.id) ?? []),
+        { parent, choices, index },
+      ]);
+    return result;
+  }, [current, sessions, messages, hasEarlier]);
+  return (
+    <Branches.Provider value={{ groups, onSelect }}>
+      {children}
+    </Branches.Provider>
+  );
+}
+
 export function MessageBranches() {
   const aui = useAui();
   const message = useAuiState((state) => state.message);
-  const thread = useAuiState((state) => state.thread);
-  const { current, sessions, onSelect } = useContext(SessionBranches);
+  const { groups, onSelect } = useContext(Branches);
   const { disabled } = useContext(MessageActions);
-  if (!current) return null;
-  const entryId = Number(message.id.split("-")[0]);
-  const groups: { parent: Conversation; choices: Conversation[] }[] = [];
-  const sourceEntry = (session: Conversation) =>
-    session.branchSource?.entryId ?? session.forkEntry;
-  const children = sessions.filter(
-    (session) =>
-      session.parentId === current.id && sourceEntry(session) === entryId,
-  );
-  if (children.length)
-    groups.push({ parent: current, choices: [current, ...children] });
-
-  const parent = sessions.find((session) => session.id === current.parentId);
-  if (parent) {
-    const source = current.branchSource;
-    const anchorLoaded =
-      !thread.hasEarlier ||
-      thread.messages.some(
-        (item) => Number(item.id.split("-")[0]) === current.forkEntry,
-      );
-    // Older branches have only the inherited anchor. Never guess an edit target.
-    const target =
-      !source || source.mode === "fork"
-        ? thread.messages.find(
-            (item) => Number(item.id.split("-")[0]) === current.forkEntry,
-          )
-        : anchorLoaded
-          ? thread.messages.find(
-              (item) =>
-                Number(item.id.split("-")[0]) > (current.forkEntry ?? 0) &&
-                item.role === (source.mode === "edit" ? "user" : "assistant") &&
-                (source.mode === "edit" ||
-                  (item.content.some((part) => part.type === "text") &&
-                    !item.content.some((part) => part.type === "tool-call"))),
-            )
-          : undefined;
-    if (target?.id === message.id) {
-      groups.push({
-        parent,
-        choices: [
-          parent,
-          ...sessions.filter(
-            (session) =>
-              session.parentId === parent.id &&
-              sourceEntry(session) === sourceEntry(current),
-          ),
-        ],
-      });
-    }
-  }
-  return groups.map(({ parent, choices }) => {
-    const index = choices.findIndex((session) => session.id === current.id);
-    // The selected view can arrive before the refreshed session list.
-    if (index < 0) return null;
+  const choicesHere = groups.get(message.id);
+  if (!choicesHere) return null;
+  const thread = aui.thread().getState();
+  return choicesHere.map(({ parent, choices, index }) => {
     const state = {
       ...message,
       branchNumber: index + 1,

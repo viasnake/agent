@@ -1,91 +1,32 @@
-import type { PendingQuestion } from "../src/choices.js";
-import type { LongCommand } from "../src/long-command.js";
-import type { ConversationUsage } from "../src/usage.js";
-import type { ModelSelection } from "../src/state.js";
-import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { AgentService } from "../src/service.js";
 
-export type Message = {
-  role: string;
-  model?: string;
-  effort?: ModelThinkingLevel;
-  visibleInTranscript: boolean;
-  content: string;
-  reasoning: string;
-  isError: boolean;
-  toolName: string | null;
-  toolCallId: string | null;
-  toolCalls: { id: string; name: string; argsText: string }[];
-  images?: { url: string }[];
-  timestamp?: number;
-};
-export type Entry = { id: number; messages: Message[] };
-export type Conversation = {
-  id: string;
-  title: string;
-  status: string;
-  detail: string;
-  skillNotice?: string;
-  updatedAt: number;
-  modelConfigId?: string;
-  model?: string;
-  effort?: ModelThinkingLevel;
-  parentId?: string;
-  forkEntry?: number;
-  branchSource?: { entryId: number; mode: "fork" | "edit" | "regenerate" };
-  managedProject?: boolean;
-  pinned?: boolean;
-  archived?: boolean;
-};
-export type View = {
-  timeline?: import("../src/project-timeline.js").TimelinePage;
-  project?: import("../src/projects.js").ProjectRow & {
-    brief: string;
-    currentInstruction?: string;
-  };
-  work?: import("../src/parallel-work.js").WorkView[];
-  conversation: Conversation;
-  transcript: Entry[];
-  usage: ConversationUsage;
-  cursor: unknown;
-  modelConfigured: boolean;
-  pendingInputs: number;
-  question?: PendingQuestion;
-  command?: ReturnType<LongCommand["snapshot"]>;
-  progress: {
-    generating: boolean;
-    partial: string;
-    reasoning: string;
-    tools: {
-      callId: string;
-      name: string;
-      status: "pending" | "running" | "done";
-      output: string;
-    }[];
-  };
-};
-export type Files = {
-  files: { path: string; size: number }[];
-  truncated?: boolean;
-};
-export type MemoryNote = {
-  id: string;
-  text: string;
-  source?: { sessionId: string; entryId?: number };
-  createdAt: number;
-  updatedAt: number;
-  revision: number;
-};
-export type HistoryResults = {
-  matches: {
-    sessionId: string;
-    title: string;
-    entryId: number;
-    role: string;
-    text: string;
-    timestamp: number;
-  }[];
-  cursor: string | null;
-};
+export type View = Awaited<ReturnType<AgentService["view"]>>;
+export type Conversation = View["conversation"];
+export type Entry = View["transcript"][number];
+export type Message = Entry["messages"][number];
+export type Files = Awaited<ReturnType<AgentService["files"]>>;
+export type MemoryNote = Awaited<
+  ReturnType<AgentService["memory"]["list"]>
+>[number];
+export type HistoryResults = Pick<
+  Awaited<ReturnType<AgentService["memory"]["search"]>>,
+  "matches" | "cursor"
+>;
+export type SearchResults = Awaited<ReturnType<AgentService["search"]>>;
+
+export function historyPage(id: string, cursor: string) {
+  return api<Awaited<ReturnType<AgentService["history"]>>>(
+    `/api/conversations/${id}?cursor=${cursor}`,
+  );
+}
+
+// Pi pages arrive newest first. Keep this order on overlap, preferring live entries.
+export function mergeEntries(newer: Entry[], older: Entry[]) {
+  if (!newer.length) return older;
+  const first = newer.at(-1)!.id;
+  return newer.concat(older.filter((entry) => entry.id < first));
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -113,15 +54,19 @@ export async function api<T>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
+  const payload =
+    body instanceof File
+      ? { type: "application/octet-stream", data: body }
+      : { type: "application/json", data: JSON.stringify(body) };
   for (let attempt = 0; attempt < 2; attempt++) {
     const sentCsrf = csrf;
     const response = await fetch(path, {
       method,
       headers: {
-        "Content-Type": "application/json",
+        "Content-Type": payload.type,
         ...(method === "GET" ? {} : { "X-CSRF-Token": sentCsrf }),
       },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      body: payload.data,
       ...(signal ? { signal } : {}),
     });
     const value = await response.json();
@@ -142,18 +87,16 @@ export async function api<T>(
   }
   throw new Error("接続を更新できませんでした");
 }
-// Persist request identity, never message text or attachment contents. A lost response reuses the same ID.
+async function sha256(data: BufferSource) {
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(digest), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+// Persist only the digest and request ID so a manual retry after a lost response is safe.
 export async function requestId(key: string, body: unknown): Promise<string> {
-  const digest = Array.from(
-    new Uint8Array(
-      await crypto.subtle.digest(
-        "SHA-256",
-        new TextEncoder().encode(JSON.stringify(body)),
-      ),
-    ),
-  )
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+  const digest = await sha256(new TextEncoder().encode(JSON.stringify(body)));
   const stored = sessionStorage.getItem(`agent-request-${key}`);
   if (stored) {
     const value = JSON.parse(stored);
@@ -169,26 +112,42 @@ export async function requestId(key: string, body: unknown): Promise<string> {
 export function forget(key: string) {
   sessionStorage.removeItem(`agent-request-${key}`);
 }
-export async function upload(id: string, file: File): Promise<string> {
+async function upload(id: string, file: File, key: string): Promise<string> {
   if (file.size > 20 * 1024 * 1024) throw new Error("添付は1件20 MiBまでです");
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 32768)
-    binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
-  const data = btoa(binary);
+  const name = file.name;
+  const hash = await sha256(await file.arrayBuffer());
+  const query = new URLSearchParams({
+    name,
+    requestId: await requestId(key, { name, hash }),
+  });
   const result = await api<{ path: string }>(
-    `/api/conversations/${id}/uploads`,
+    `/api/conversations/${id}/uploads?${query}`,
     "POST",
-    {
-      requestId: await requestId(`upload-${id}-${file.name}`, {
-        name: file.name,
-        data,
-      }),
-      name: file.name,
-      data,
-    },
+    file,
   );
   return result.path;
+}
+export async function sendMessage(
+  id: string,
+  text: string,
+  files: File[],
+  project?: import("../src/projects.js").ProjectInput,
+) {
+  const keys = files.map((_, index) => `upload-${id}-${index}`);
+  const paths: string[] = [];
+  for (const [index, file] of files.entries())
+    paths.push(await upload(id, file, keys[index]!));
+  const content = paths.length
+    ? { text: `${text}\n\n添付：\n${paths.join("\n")}`, attachments: paths }
+    : { text };
+  const body = project ? { ...content, project } : content;
+  const key = `message-${id}`;
+  await api(`/api/conversations/${id}/messages`, "POST", {
+    requestId: await requestId(key, body),
+    ...body,
+  });
+  forget(key);
+  for (const key of keys) forget(key);
 }
 export const statuses: Record<string, string> = {
   idle: "応答終了",
@@ -200,24 +159,9 @@ export function fileSize(size: number) {
   return size < 1024 ? `${size} B` : `${(size / 1024).toFixed(1)} KiB`;
 }
 
-export type ModelOptions = {
-  catalog: string[];
-  catalogs?: Record<string, string[]>;
-  models: {
-    id: string;
-    name: string;
-    model?: string;
-    provider?: string;
-    available: boolean;
-    catalog?: string[];
-    efforts?: Record<string, ModelThinkingLevel[]>;
-    error?: string;
-  }[];
-  initialModel: string | null;
-  autoAvailable?: boolean;
-  autoEfforts?: ModelThinkingLevel[];
-  recentModels: ModelSelection[];
-};
+export type ModelOptions = Awaited<
+  ReturnType<AgentService["conversationModelOptions"]>
+>;
 
 export function modelChoiceId(modelId: string, model?: string) {
   return JSON.stringify([modelId, model]);
@@ -229,22 +173,13 @@ export function modelChoices(options: ModelOptions) {
   const manual = options.models
     .filter((connection) => connection.available)
     .flatMap((connection) =>
-      [
-        ...new Set(
-          connection.catalog ?? [
-            ...(connection.model ? [connection.model] : []),
-            ...(options.catalogs?.[connection.provider ?? "openai"] ??
-              options.catalog),
-          ],
-        ),
-      ].map((model) => ({
+      connection.catalog.map((model) => ({
         id: modelChoiceId(connection.id, model),
         name: model,
         group: connection.name,
         connectionId: connection.id,
         model,
-        efforts: connection.efforts?.[model] ?? [],
-        available: connection.available,
+        efforts: connection.efforts[model] ?? [],
       })),
     );
   const choices = options.autoAvailable
@@ -255,8 +190,7 @@ export function modelChoices(options: ModelOptions) {
           group: "自動選択",
           connectionId: "auto",
           model: "auto",
-          efforts: options.autoEfforts ?? [],
-          available: true,
+          efforts: options.autoEfforts,
         },
         ...manual,
       ]

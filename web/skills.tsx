@@ -163,7 +163,7 @@ export function Skills({
       )}
       {view?.busy && (
         <p role="status">
-          変更するには実行中のセッションやターミナルを停止してください
+          実行中の作業を停止し、ターミナルを閉じてから変更してください
         </p>
       )}
       {view?.errors.map((message) => (

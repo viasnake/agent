@@ -4,6 +4,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { awaitWithContext } from "@earendil-works/chord/context";
 import { z } from "zod";
+import { sourceQuery } from "./project-sources.js";
 import { adoptInput, projectReportInput, teamInput } from "./projects.js";
 import type { AgentService } from "./service.js";
 
@@ -22,10 +23,11 @@ export function projectTools(service: AgentService) {
       name,
       description,
       parameters: z.toJSONSchema(schema),
-      replay:
-        name === "project_status" || name === "project_review"
-          ? ("safe" as const)
-          : ("unsafe" as const),
+      replay: ["project_status", "project_review", "project_sources"].includes(
+        name,
+      )
+        ? ("safe" as const)
+        : ("unsafe" as const),
       execute: async (
         value: unknown,
         api: { conversationId: ConversationId },
@@ -50,7 +52,7 @@ export function projectTools(service: AgentService) {
     tools: [
       tool(
         "project_status",
-        "Get the current directive revision, brief, progress and team results. Read at the start of a project response and after steering.",
+        "Get the current directive revision, brief, progress and team results. Read at the start of a project response and after steering. Use previousWork as background only. Recheck any affected proposals and test results at the current revision.",
         z.object({}).strict(),
         async (id) => service.team.read(await service.projectOwner(id)),
       ),
@@ -61,8 +63,14 @@ export function projectTools(service: AgentService) {
         (id, input, signal) => service.delegateProject(id, input, signal),
       ),
       tool(
+        "project_sources",
+        "Find primary records in this project for a delivery citation. Page backwards using before even for empty pages. Read a specific entryId and continue with nextOffset to inspect long output.",
+        sourceQuery,
+        (id, input) => service.projectSources(id, input),
+      ),
+      tool(
         "project_report",
-        "Post a concise progress update or deliver the requested outcome with evidence. The dashboard displays this to the manager. For working include nextStep when the next action is known. For delivered put the actual requested text, analysis or document in deliverable (Markdown), and describe what you verified in evidence; export the selected patch if relevant. A reviewer checks the proposed delivery before publishing. Correct revision_requested feedback and resubmit.",
+        "Write the summary for the person who made the request, in their language. Describe the concrete result or blocker in a short sentence. Keep commands, raw output and handoffs out of the summary. Give the next concrete action in nextStep when known. For delivered, put the requested text, analysis or document in deliverable (Markdown), and explain how the result was checked in evidence. Export the selected patch if relevant. In files list only the exact outputs/ paths that are final deliverables for this request, in order of importance. Use sources with entryId and a verbatim quote from project_sources to cite earlier results or long output. A reviewer checks the delivery before publication. Correct revision_requested feedback and resubmit.",
         projectReportInput,
         (id, input, signal) => service.reportProject(id, input, signal),
       ),

@@ -308,9 +308,26 @@ export function connectionIdentity(s: McpConfig): string {
     s.authVersion,
   ]);
 }
+function mergeEnvironment(
+  { env, envKeep }: Pick<McpConfig, "env" | "envKeep">,
+  saved: Record<string, string> = {},
+): Record<string, string> {
+  if (!envKeep) return env ?? saved;
+  const retained = envKeep.map((name) => {
+    if (!Object.hasOwn(saved, name))
+      throw new AppError(
+        409,
+        "保存済みの環境変数がありません。設定を読み直してください",
+      );
+    return [name, saved[name]!];
+  });
+  return { ...Object.fromEntries(retained), ...env };
+}
+
 export class SettingsStore {
   private value!: Settings;
-  private retainedSecrets = new Set<string>();
+  private masks: (string | RegExp)[] = [];
+  private knownSecrets: string[] = [];
   private serial: Promise<unknown> = Promise.resolve();
   private constructor(private path: string) {}
   static async open(config: Config): Promise<SettingsStore> {
@@ -347,7 +364,7 @@ export class SettingsStore {
             : c,
         ),
       });
-      store.value = {
+      const value: Settings = {
         ...parsed,
         autoModel: parsed.autoModel?.token
           ? { ...parsed.autoModel, token: parsed.autoModel.token }
@@ -357,18 +374,19 @@ export class SettingsStore {
           parsed.workCredentials ?? [],
         ),
         hostId: saved.hostId ? identifier.parse(saved.hostId) : randomUUID(),
-        models: parsed.models.map((s) => ({
+        models: parsed.models.map((s, index) => ({
           ...s,
-          oauth: saved.models.find((v) => v.id === s.id)?.oauth,
-          authVersion: saved.models.find((v) => v.id === s.id)?.authVersion,
+          oauth: saved.models[index]!.oauth,
+          authVersion: saved.models[index]!.authVersion,
         })),
-        mcp: parsed.mcp.map((s) => ({
+        mcp: parsed.mcp.map((s, index) => ({
           ...s,
-          oauth: saved.mcp.find((v) => v.id === s.id)?.oauth,
-          authVersion: saved.mcp.find((v) => v.id === s.id)?.authVersion,
+          oauth: saved.mcp[index]!.oauth,
+          authVersion: saved.mcp[index]!.authVersion,
         })),
       };
-      if (!saved.hostId) await store.write(store.value);
+      if (saved.hostId) store.publish(value);
+      else await store.write(value);
     } else {
       let key = "";
       if (config.model)
@@ -378,7 +396,7 @@ export class SettingsStore {
           /* Configure missing credentials through the local UI. */
         }
       const modelId = config.model ? randomUUID() : null;
-      store.value = {
+      const value: Settings = {
         schemaVersion: 1,
         hostId: randomUUID(),
         revision: 0,
@@ -404,15 +422,15 @@ export class SettingsStore {
           commandSeconds: config.limits.commandSeconds,
         },
       };
-      await store.write(store.value);
+      await store.write(value);
     }
     return store;
   }
   snapshot(): Settings {
     return structuredClone(this.value);
   }
-  public() {
-    const { hostId: _, ...s } = this.snapshot();
+  public(snapshot = this.snapshot()) {
+    const { hostId: _, ...s } = snapshot;
     return {
       ...s,
       schemaVersion: undefined,
@@ -431,34 +449,69 @@ export class SettingsStore {
       })),
     };
   }
-  secrets(): string[] {
-    return [
-      ...this.retainedSecrets,
-      this.value.autoModel?.token ?? "",
-      ...this.value.workCredentials.flatMap((c) =>
-        c.kind === "env"
-          ? Object.values(c.env)
-          : [
-              c.privateKey,
-              ...c.privateKey
-                .split("\n")
-                .filter((line) => line && !line.startsWith("-----")),
-            ],
-      ),
-      ...this.value.models.flatMap((m) => [
-        m.key ?? "",
-        m.oauth?.access ?? "",
-        m.oauth?.refresh ?? "",
-      ]),
-      ...this.value.mcp.flatMap((m) => [
-        m.bearer ?? "",
-        m.clientSecret ?? "",
-        ...Object.values(m.env ?? {}),
-        m.oauth?.tokens?.access_token ?? "",
-        m.oauth?.tokens?.refresh_token ?? "",
-        m.oauth?.client?.client_secret ?? "",
-      ]),
-    ].filter(Boolean);
+  get revision() {
+    return this.value.revision;
+  }
+  modelAvailable(id?: string) {
+    const { models, defaultModel } = this.value;
+    const connection = id ?? defaultModel ?? models[0]?.id;
+    const config = models.find((m) => m.id === connection);
+    return !!config && !!modelCredential(config);
+  }
+  autoModelAvailable() {
+    const id = this.value.autoModel?.connectionId;
+    return !!id && this.modelAvailable(id);
+  }
+  secrets(): readonly string[] {
+    return this.knownSecrets;
+  }
+  // Keep masking rotated values for the lifetime of this process. Build the
+  // matchers once per settings change, outside the transcript projection.
+  private publish(value: Settings) {
+    this.value = value;
+    const secrets = new Set(
+      [
+        ...this.knownSecrets,
+        this.value.autoModel?.token ?? "",
+        ...this.value.workCredentials.flatMap((c) =>
+          c.kind === "env"
+            ? Object.values(c.env)
+            : [
+                c.privateKey,
+                ...c.privateKey
+                  .split("\n")
+                  .filter((line) => line && !line.startsWith("-----")),
+              ],
+        ),
+        ...this.value.models.flatMap((m) => [
+          m.key ?? "",
+          m.oauth?.access ?? "",
+          m.oauth?.refresh ?? "",
+        ]),
+        ...this.value.mcp.flatMap((m) => [
+          m.bearer ?? "",
+          m.clientSecret ?? "",
+          ...Object.values(m.env ?? {}),
+          m.oauth?.tokens?.access_token ?? "",
+          m.oauth?.tokens?.refresh_token ?? "",
+          m.oauth?.client?.client_secret ?? "",
+        ]),
+      ].filter(Boolean),
+    );
+    this.knownSecrets = [...secrets].sort((a, b) => b.length - a.length);
+    this.masks = this.knownSecrets.map((secret) => {
+      if (secret.length >= 8) return secret;
+      // Do not replace short environment values inside identifiers.
+      const escaped = secret.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return new RegExp("(?<![\\w-])" + escaped + "(?![\\w-])", "g");
+    });
+  }
+  redact(text: string) {
+    for (const mask of this.masks) text = text.replaceAll(mask, "[REDACTED]");
+    return text.replace(
+      /(authorization|cookie)(\s*[:=]\s*)[^\r\n]+/gi,
+      "$1$2[REDACTED]",
+    );
   }
   private exclusive<T>(fn: () => Promise<T>): Promise<T> {
     const result = this.serial.then(fn);
@@ -468,29 +521,19 @@ export class SettingsStore {
   private async mergeCredentials(
     input: NonNullable<SettingsInput["workCredentials"]>,
   ): Promise<WorkCredential[]> {
+    const previousById = new Map(
+      this.value?.workCredentials.map((c) => [c.id, c]),
+    );
     const result: WorkCredential[] = [];
     for (const c of input) {
-      const old = this.value?.workCredentials.find(
-        (entry) => entry.id === c.id,
-      );
+      const old = previousById.get(c.id);
       if (old && old.kind !== c.kind)
         throw new AppError(409, "クレデンシャルの種類は変更できません");
       if (c.kind === "env") {
-        const previous = old?.kind === "env" ? old.env : {};
-        if (c.envKeep?.some((name) => !Object.hasOwn(previous, name)))
-          throw new AppError(
-            409,
-            "保存済みの環境変数がありません。設定を読み直してください",
-          );
-        const env =
-          c.envKeep === undefined
-            ? (c.env ?? previous)
-            : {
-                ...Object.fromEntries(
-                  c.envKeep.map((name) => [name, previous[name]!]),
-                ),
-                ...c.env,
-              };
+        const env = mergeEnvironment(
+          c,
+          old?.kind === "env" ? old.env : undefined,
+        );
         workEnvironment.parse(env);
         if (!Object.keys(env).length)
           throw new AppError(400, "環境変数を追加してください");
@@ -540,6 +583,8 @@ export class SettingsStore {
           400,
           "Auto のモデル接続と Workers AI のトークンを確認してください",
         );
+      const modelsById = new Map(this.value.models.map((m) => [m.id, m]));
+      const mcpById = new Map(this.value.mcp.map((m) => [m.id, m]));
       const next: Settings = {
         ...parsed,
         autoModel: auto && token ? { ...auto, token } : undefined,
@@ -551,7 +596,7 @@ export class SettingsStore {
             ? this.value.workCredentials
             : await this.mergeCredentials(parsed.workCredentials),
         models: parsed.models.map((m) => {
-          const old = this.value.models.find((v) => v.id === m.id);
+          const old = modelsById.get(m.id);
           const same =
             old?.provider === m.provider &&
             (old?.auth ?? "api_key") === (m.auth ?? "api_key") &&
@@ -570,7 +615,7 @@ export class SettingsStore {
           };
         }),
         mcp: parsed.mcp.map(({ envKeep, ...m }) => {
-          const old = this.value.mcp.find((v) => v.id === m.id);
+          const old = mcpById.get(m.id);
           const sameTarget =
             old?.transport === m.transport &&
             old?.url === m.url &&
@@ -578,18 +623,8 @@ export class SettingsStore {
           const merged = {
             ...m,
             env:
-              envKeep !== undefined
-                ? {
-                    ...Object.fromEntries(
-                      envKeep
-                        .filter(
-                          (key) =>
-                            sameTarget && Object.hasOwn(old?.env ?? {}, key),
-                        )
-                        .map((key) => [key, old!.env![key]!]),
-                    ),
-                    ...m.env,
-                  }
+              sameTarget && envKeep
+                ? mergeEnvironment({ env: m.env, envKeep }, old?.env)
                 : (m.env ?? (sameTarget ? old?.env : undefined)),
             bearer: m.bearer ?? (sameTarget ? old?.bearer : undefined),
             clientSecret:
@@ -611,7 +646,6 @@ export class SettingsStore {
       };
       sharedCredentials(next.workCredentials);
       await this.write(next);
-      this.value = next;
     });
   }
   async setModelOAuth(
@@ -631,7 +665,6 @@ export class SettingsStore {
       model.authVersion = randomUUID();
       next.revision++;
       await this.write(next);
-      this.value = next;
     });
   }
   // Pi serializes refresh through this store. Persist rotated tokens before releasing
@@ -668,7 +701,6 @@ export class SettingsStore {
             const next = this.snapshot();
             next.models.find((m) => m.id === model.id)!.oauth = updated;
             await this.write(next);
-            this.value = next;
             snapshot = structuredClone(updated);
           }
           return updated ?? modelCredential(saved);
@@ -691,7 +723,6 @@ export class SettingsStore {
       server.oauth ??= {};
       update(server.oauth);
       await this.write(next);
-      this.value = next;
     });
   }
   async beginOAuth(id: string): Promise<McpConfig> {
@@ -703,7 +734,6 @@ export class SettingsStore {
       server.authVersion = (server.authVersion ?? 0) + 1;
       server.oauth = { client: server.oauth?.client };
       await this.write(next);
-      this.value = next;
       return structuredClone(server);
     });
   }
@@ -719,19 +749,17 @@ export class SettingsStore {
       server.env = {};
       next.revision++;
       await this.write(next);
-      this.value = next;
     });
   }
   private async write(value: Settings): Promise<void> {
-    if (Buffer.byteLength(JSON.stringify(value)) > 1024 * 1024)
+    const json = JSON.stringify(value);
+    if (Buffer.byteLength(json) > 1024 * 1024)
       throw new AppError(413, "設定の保存上限に達しました");
-    for (const secret of this.value ? this.secrets() : [])
-      this.retainedSecrets.add(secret);
     const temporary = `${this.path}.${randomUUID()}.tmp`;
     try {
       const file = await open(temporary, "wx", 0o600);
       try {
-        await file.writeFile(JSON.stringify(value));
+        await file.writeFile(json);
         await file.sync();
       } finally {
         await file.close();
@@ -746,5 +774,6 @@ export class SettingsStore {
     } finally {
       await unlink(temporary).catch(() => {});
     }
+    this.publish(value);
   }
 }

@@ -6,8 +6,11 @@ import {
   fauxAssistantMessage,
   fauxText,
   fauxThinking,
+  fauxToolCall,
   fauxProvider,
 } from "@earendil-works/pi-ai";
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { LiveDoc } from "@earendil-works/pi-durable";
 import { fixture, until } from "./support.js";
 
 test("effort is bound to the response, inherited by forks and cleared independently after restart", async (t) => {
@@ -150,5 +153,57 @@ test("live reasoning reaches the view while generation is still running", async 
     );
   } finally {
     await f.service.close();
+  }
+});
+
+test("narration accompanying a live tool call is kept out of the answer preview", async () => {
+  const faux = fauxProvider({
+    tokensPerSecond: 200,
+    models: [{ id: "faux-1" }],
+  });
+  const narration = "ファイルを保存します。";
+  const answer = "保存しました。";
+  faux.setResponses([
+    fauxAssistantMessage(
+      [
+        fauxText(narration),
+        fauxToolCall("write", { path: "note.txt", content: "x".repeat(2400) }),
+      ],
+      { stopReason: "toolUse" },
+    ),
+    fauxAssistantMessage(answer),
+  ]);
+  const f = await fixture([], { provider: faux.provider });
+  try {
+    const session = await f.service.create(randomUUID(), "ストリーミング");
+    const { piId } = await f.service.conversation(session.id);
+    await f.service.send(session.id, randomUUID(), "メモを保存して");
+    await until(async () => {
+      const live = await f.service.harness.snapshot(LiveDoc, piId, ctx);
+      return !!live?.generation?.message?.content.some(
+        (block) => block.type === "toolCall",
+      );
+    });
+    const during = await f.service.view(session.id);
+    assert.equal(during.progress.generating, true);
+    assert.equal(during.progress.partial, "");
+    await until(
+      async () => (await f.service.conversation(session.id)).status === "idle",
+    );
+    const { transcript } = await f.service.view(session.id);
+    const messages = transcript.flatMap((entry) => entry.messages);
+    assert.equal(
+      messages.find((message) => message.content === narration)
+        ?.visibleInTranscript,
+      false,
+    );
+    assert.equal(
+      messages.find((message) => message.content === answer)
+        ?.visibleInTranscript,
+      true,
+    );
+  } finally {
+    await f.service.close();
+    await rm(f.root, { recursive: true, force: true });
   }
 });

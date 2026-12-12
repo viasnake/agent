@@ -209,7 +209,11 @@ printf 'CSV verified'`,
     const intermediate = runDetails.getByText("途中経過の報告です。", {
       exact: true,
     });
+    await runSummary.waitFor();
+    assert.equal(await intermediate.isVisible(), false);
+    await runSummary.press("Enter");
     await intermediate.waitFor();
+    await runSummary.press("Enter");
     continueRun();
     await page.getByRole("tab", { name: "ファイル", exact: true }).click();
     await page.getByRole("link", { name: /clean.csv/ }).waitFor();
@@ -375,7 +379,7 @@ printf 'CSV verified'`,
       );
       await assertReadable(page.locator("#message"), "::placeholder");
       const create = page.getByRole("button", {
-        name: "新しいセッション",
+        name: "新しいチャット",
         exact: true,
       });
       await assertReadable(create);
@@ -426,6 +430,16 @@ printf 'CSV verified'`,
       }),
       answer("Markdown だけを保存しました。\n\n[文章を取得](outputs/note.md)"),
     ]);
+    // A late HTTP response used to overwrite the completed live answer.
+    let reloads = 0;
+    const countReload = (request: import("playwright").Request) => {
+      if (
+        request.method() === "GET" &&
+        request.url() === `${origin}/api/conversations/${id}`
+      )
+        reloads++;
+    };
+    page.on("request", countReload);
     await page.locator("#message").fill("続けて Markdown を作って");
     await page.locator("#message").press("Control+Enter");
     await page.getByRole("tab", { name: "ファイル", exact: true }).click();
@@ -433,6 +447,12 @@ printf 'CSV verified'`,
     await page.getByRole("tab", { name: "会話", exact: true }).click();
     assert.equal((await f.service.list()).length, 1);
     await page.getByRole("link", { name: "文章を取得", exact: true }).waitFor();
+    await page
+      .locator("#state")
+      .getByText("応答終了", { exact: true })
+      .waitFor();
+    page.off("request", countReload);
+    assert.equal(reloads, 0);
     assert.match(
       (await page
         .getByRole("link", { name: "文章を取得", exact: true })
@@ -465,11 +485,16 @@ printf 'CSV verified'`,
       ),
     );
     await page.locator("#state").filter({ hasText: "実行中" }).waitFor();
-    await page.locator("#live").getByText("コマンドを実行中…").waitFor();
+    await page.locator("#live").getByText("応答中", { exact: true }).waitFor();
     const activeRun = runDetails.last();
-    await activeRun
-      .getByText("実行途中のメッセージです。", { exact: true })
-      .waitFor();
+    const activeSummary = activeRun.locator(":scope > summary");
+    await activeSummary.waitFor();
+    const transient = activeRun.getByText("実行途中のメッセージです。", {
+      exact: true,
+    });
+    assert.equal(await transient.isVisible(), false);
+    await activeSummary.press("Enter");
+    await transient.waitFor();
     const activeTool = activeRun.locator(".tool-card").last();
     await activeTool.getByText("実行中", { exact: true }).waitFor();
     await activeTool.locator("summary").click();
@@ -493,6 +518,9 @@ printf 'CSV verified'`,
     ]);
     assert.equal(steeringResponse.status(), 202);
     await until(async () => (await f.service.view(id)).pendingInputs === 1);
+    await page.locator("#message").fill("更新前のファイルも残してください");
+    await page.locator("#message").press("Control+Enter");
+    await until(async () => (await f.service.view(id)).pendingInputs === 2);
     await page.getByRole("button", { name: "停止", exact: true }).click();
     await page.getByRole("button", { name: "再開", exact: true }).waitFor();
     assert.equal(
@@ -509,6 +537,10 @@ printf 'CSV verified'`,
     ]);
     await page.getByRole("button", { name: "再開", exact: true }).click();
     await page.getByText("再開しました。", { exact: true }).waitFor();
+    assert.doesNotMatch(
+      await page.locator("#transcript").innerText(),
+      /実行を中断しました。Shell・CLI|Agent 自動進行：/,
+    );
     assert.equal((await f.service.list()).length, 1);
     await mkdir("test-results", { recursive: true });
     await page.screenshot({
@@ -537,10 +569,10 @@ printf 'CSV verified'`,
       "The composer stays inside the mobile viewport",
     );
     await page
-      .getByRole("button", { name: "セッション一覧を開く", exact: true })
+      .getByRole("button", { name: "ナビゲーションを開く", exact: true })
       .click();
     await page
-      .getByRole("navigation", { name: "セッション一覧" })
+      .getByRole("navigation", { name: "チャット一覧" })
       .waitFor({ state: "visible" });
     await page.locator("#conversations button").first().click();
     assert.equal(await page.locator("#sidebar").isVisible(), false);
@@ -700,13 +732,13 @@ test("conversation navigation preserves selection, ignores stale loads and conta
     ]);
     await page.locator("#send").click();
     await page.locator("#state").filter({ hasText: "実行中" }).waitFor();
-    await page.locator("#live").getByText("コマンドを実行中…").waitFor();
+    await page.locator("#live").getByText("応答中", { exact: true }).waitFor();
     await page
       .getByRole("button", { name: "「会話 A」の操作", exact: true })
       .click();
     assert.equal(
       await page
-        .getByRole("button", { name: "セッションを削除", exact: true })
+        .getByRole("button", { name: "チャットを削除", exact: true })
         .isDisabled(),
       true,
     );
@@ -734,10 +766,23 @@ test("conversation navigation preserves selection, ignores stale loads and conta
     assert.equal((await f.service.conversation(a.id)).status, "running");
     await selectA.click();
     await page.getByRole("button", { name: "停止", exact: true }).waitFor();
-    await page.locator("#live").getByText("コマンドを実行中…").waitFor();
+    await page.locator("#live").getByText("応答中", { exact: true }).waitFor();
     await selectA.click({ clickCount: 3 });
     await page.getByRole("button", { name: "停止", exact: true }).click();
-    await page.locator("#transcript #detail").waitFor();
+    const interrupted = page.locator("#transcript #detail");
+    await interrupted
+      .getByText("作業を続けるには「再開」を選んでください。", { exact: true })
+      .waitFor();
+    const stoppedReason = (await f.service.conversation(a.id)).detail;
+    assert.ok(stoppedReason);
+    const originalReason = interrupted.getByText(stoppedReason, {
+      exact: true,
+    });
+    assert.equal(await originalReason.isVisible(), false);
+    const reasonToggle = interrupted.getByText("中断の詳細", { exact: true });
+    await reasonToggle.press("Enter");
+    await originalReason.waitFor();
+    await reasonToggle.press("Enter");
     assert.equal(await page.locator(".workspace > #detail").count(), 0);
     for (const colorScheme of ["light", "dark"] as const) {
       await page.emulateMedia({ colorScheme });
@@ -826,10 +871,10 @@ test("conversation navigation preserves selection, ignores stale loads and conta
       .getByRole("button", { name: "「会話 A」の操作", exact: true })
       .click();
     await page
-      .getByRole("button", { name: "セッションを削除", exact: true })
+      .getByRole("button", { name: "チャットを削除", exact: true })
       .click();
     const deletion = page.getByRole("dialog", {
-      name: "セッションを削除",
+      name: "チャットを削除",
       exact: true,
     });
     await deletion
@@ -875,7 +920,7 @@ test("conversation navigation preserves selection, ignores stale loads and conta
       .getByRole("button", { name: "「会話 A」の操作", exact: true })
       .click();
     await page
-      .getByRole("button", { name: "セッションを削除", exact: true })
+      .getByRole("button", { name: "チャットを削除", exact: true })
       .click();
     await deletion.getByRole("button", { name: "削除", exact: true }).click();
     await deletion.getByRole("alert").waitFor();
@@ -888,7 +933,7 @@ test("conversation navigation preserves selection, ignores stale loads and conta
     await deletion.getByRole("button", { name: "削除", exact: true }).click();
     await page
       .locator("#title")
-      .filter({ hasText: "新しいセッション" })
+      .filter({ hasText: "新しいチャット" })
       .waitFor();
     await selectA.waitFor({ state: "detached" });
     assert.equal((await f.service.list()).length, 1);
@@ -942,10 +987,10 @@ test("sidebar scrolling stays within the session list at short desktop and mobil
       await page.setViewportSize({ width, height: 400 });
       if (width < 768)
         await page
-          .getByRole("button", { name: "セッション一覧を開く", exact: true })
+          .getByRole("button", { name: "ナビゲーションを開く", exact: true })
           .click();
       const fixed = page.locator(
-        ".sidebar-header, .session-list-controls, .sidebar-footer",
+        ".workspace-nav, #new-conversation, .session-list-controls, .sidebar-footer",
       );
       const bounds = () =>
         fixed.evaluateAll((nodes) =>
@@ -977,7 +1022,7 @@ test("sidebar scrolling stays within the session list at short desktop and mobil
         await list.evaluate((node) => node.scrollWidth <= node.clientWidth),
         true,
       );
-      await page.locator(".sidebar-header").hover();
+      await page.locator(".workspace-nav").hover();
       await page.mouse.wheel(0, 5000);
       assert.deepEqual(await bounds(), before);
       assert.equal(

@@ -1,34 +1,52 @@
+import { ProjectDeliveries } from "./project-deliveries.js";
 import { ProjectTimeline } from "./project-timeline.js";
+import { ProjectAnswer, clearAnswerDraft } from "./project-response.js";
+import { ProjectTeamStatus } from "./project-team.js";
 import {
   ProjectDashboard,
-  ProjectTeamStatus,
-  projectStatusLabels,
+  dashboardMode,
+  dashboardTitles,
+  ProjectStatus,
 } from "./projects.js";
 import { ParallelWork } from "./parallel-work.js";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./tabs.js";
 import { useReadingPosition } from "./reading-position.js";
 import { NotificationProvider, useNotify } from "./notifications.js";
 import { ModelPicker } from "./model-picker.js";
-import { SessionList } from "./sessions.js";
+import { SessionActions, SessionList } from "./sessions.js";
 import { SessionUsage, UsageStatistics } from "./usage.js";
 import { GitReview } from "./git-review.js";
 import { MessageActions, MessageActionDialog } from "./message-actions.js";
 import { SelectionToolbar, SessionBranches } from "./message-controls.js";
 import type { MessageAction } from "./message-actions.js";
-import { readDraft, saveDraft } from "./drafts.js";
+import type { ProjectInput } from "../src/projects.js";
+import { interruptionText } from "./project-response.js";
+import {
+  readDraft,
+  saveDraft,
+  readDraftAction,
+  saveDraftAction,
+} from "./drafts.js";
 import { ConversationSearch } from "./search.js";
 import type { MemoryDraft, MemorySource } from "./memory.js";
 import type { ReactNode } from "react";
+import { followLink } from "./project-link.js";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { Settings, confirmSettingsExit } from "./settings.js";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createRoot } from "react-dom/client";
 import {
   AssistantRuntimeProvider,
   ComposerPrimitive,
   ThreadPrimitive,
   useExternalStoreRuntime,
-  useAui,
   useAuiState,
 } from "@assistant-ui/react";
 import type { AppendMessage } from "@assistant-ui/react";
@@ -41,10 +59,12 @@ import {
   setCsrf,
   renewBrowserSession,
   fileSize,
+  historyPage,
+  mergeEntries,
   forget,
   requestId,
   statuses,
-  upload,
+  sendMessage,
 } from "./api.js";
 import type { Conversation, Entry, Files, View, ModelOptions } from "./api.js";
 import {
@@ -55,15 +75,22 @@ import {
 } from "./messages.js";
 import { Icon } from "./icons.js";
 
+const projectActions = {
+  supplement: "補足を送る",
+  change: "依頼を変更",
+  new: "新しい依頼",
+} as const;
 type ThreadProps = {
+  sessions: Conversation[];
+  onSelect: (id: string) => void;
   projectDraft: boolean;
   timelineVisible: boolean;
-  onHistory: () => void;
-  onBoard: () => void;
+  onOpenChat: () => void;
+  onOpenTimeline: () => void;
   draftId: string | null;
   view: View | null;
   entries: Entry[];
-  cursor: unknown;
+  cursor: string | null;
   modelPicker: ReactNode;
   loading: boolean;
   loadError: string;
@@ -72,40 +99,41 @@ type ThreadProps = {
   waitingForModel: boolean;
   attachments: File[];
   setAttachments: (files: File[]) => void;
-  onSend: (message: AppendMessage) => Promise<void>;
+  onSend: (message: AppendMessage, project?: ProjectInput) => Promise<void>;
   onChoice: (entryId: number, option: number | string) => Promise<void>;
   onEarlier: () => Promise<void>;
 };
 function SendButton({
   sending,
   waitingForModel,
+  label = "送る",
 }: {
+  label?: string;
   sending: boolean;
   waitingForModel: boolean;
 }) {
-  const aui = useAui();
   const canSend = useAuiState((state) => state.composer.canSend);
-  // Pi already accepts steering in its durable inbox; do not introduce a browser queue.
   return (
     <button
       id="send"
-      type="button"
-      className="btn-solid theme-primary btn-sm ms-auto icon-button send-button"
-      aria-label={sending ? "送信中…" : "送る"}
-      title="送信（Ctrl / ⌘ + Enter）"
+      type="submit"
+      className="btn-solid theme-primary btn-icon rounded-circle ms-auto flex-shrink-0 send-button"
+      aria-label={sending ? "送信中…" : label}
+      title={label + "（Ctrl / ⌘ + Enter）"}
       aria-busy={sending}
       disabled={!canSend || sending || waitingForModel}
-      onClick={() => aui.composer().send()}
     >
       <Icon name={sending ? "retry" : "send"} />
     </button>
   );
 }
 function Chat({
+  sessions,
+  onSelect,
   projectDraft,
   timelineVisible,
-  onHistory,
-  onBoard,
+  onOpenChat,
+  onOpenTimeline,
   draftId,
   view,
   entries,
@@ -126,19 +154,51 @@ function Chat({
   const viewport = useReadingPosition();
   const draftFailure = useRef(false);
   const previousScrollTop = useRef(0);
-  const { messages, runningTools } = useMemo(
+  const messages = useMemo(
     () => conversationThread(entries, view),
     [entries, view],
   );
+  const project = view?.project;
+  const pendingDirective = project?.question?.entryId;
+  const [chosen, setChosen] = useState<ProjectInput | undefined>(() =>
+    draftId && readDraft(draftId) ? readDraftAction(draftId) : undefined,
+  );
+  const defaultIntent = pendingDirective
+    ? "change"
+    : project?.status === "delivered"
+      ? "new"
+      : "supplement";
+  function actionFor(intent: ProjectInput["intent"]): ProjectInput {
+    return {
+      intent,
+      revision: project?.revision ?? 0,
+      ...(pendingDirective && { questionId: pendingDirective }),
+    };
+  }
+  const directive =
+    chosen ??
+    (project?.revision
+      ? actionFor(defaultIntent)
+      : project || projectDraft
+        ? actionFor("new")
+        : undefined);
+  function rememberAction(value?: ProjectInput) {
+    if (draftId) saveDraftAction(draftId, value);
+    setChosen(value);
+  }
+  const running = view?.conversation.status === "running";
   const runtime = useExternalStoreRuntime({
     messages,
     convertMessage: (message) => message,
-    isRunning: view?.conversation.status === "running",
+    isRunning: running,
     isSendDisabled:
       sending || waitingForModel || view?.conversation.status === "stopping",
     onNew: async (message) => {
       try {
-        await onSend(message);
+        await onSend(message, directive);
+        rememberAction();
+        if (pendingDirective)
+          setDirectiveEditor({ question: pendingDirective, open: false });
       } catch {
         // A transport failure may follow durable admission. Restore only for an explicit
         // retry with the saved request ID; never classify it as an unexecuted operation.
@@ -156,9 +216,31 @@ function Chat({
   });
   const input = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const questionHeading = useRef<HTMLHeadingElement>(null);
+
+  const [directiveEditor, setDirectiveEditor] = useState<{
+    question: number;
+    open: boolean;
+  }>();
+  const composerOpen =
+    pendingDirective === undefined ||
+    (directiveEditor?.question === pendingDirective
+      ? directiveEditor.open
+      : Boolean(
+          attachments.length ||
+          runtime.thread.composer.getState().text ||
+          readDraft(draftId) ||
+          document.activeElement?.id === "message",
+        ));
+
+  const onDraftChange = useEffectEvent((text: string) => {
+    if (text && !chosen && directive) rememberAction(directive);
+  });
   useEffect(() => {
     runtime.thread.composer.setText(readDraft(draftId));
     return runtime.thread.composer.subscribe(() => {
+      onDraftChange(runtime.thread.composer.getState().text);
       if (
         !saveDraft(draftId, runtime.thread.composer.getState().text) &&
         !draftFailure.current
@@ -201,14 +283,16 @@ function Chat({
             <ProjectTimeline
               key={view.project.id}
               project={view.project}
-              onBoard={onBoard}
               latest={view.timeline}
               question={view.question}
               active={view.conversation.status === "running"}
               visible={timelineVisible}
+              historyOpen={historyOpen}
+              onHistoryChange={setHistoryOpen}
+              questionHeading={questionHeading}
               disabled={sending || waitingForModel}
               onChoice={onChoice}
-              onHistory={onHistory}
+              onOpenChat={onOpenChat}
             />
           )}
           <ThreadPrimitive.Viewport
@@ -252,40 +336,52 @@ function Chat({
                   </h2>
                 </div>
               )}
-              <ThreadPrimitive.Messages>
-                {({ message }) =>
-                  message.role === "user" ? (
-                    <UserMessage />
-                  ) : (
-                    <AssistantMessage />
-                  )
-                }
-              </ThreadPrimitive.Messages>
-              {view?.question && (
-                <div
-                  className="conversation-notice d-grid gap-2"
-                  role="group"
-                  aria-labelledby="pending-question"
-                >
-                  <span id="pending-question" className="text-break">
-                    {view.question.question}
-                  </span>
-                  <div className="d-flex flex-wrap gap-2">
-                    {view.question.options.map((option, index) => (
-                      <button
-                        key={index}
-                        type="button"
-                        className="btn-outline theme-primary btn-sm text-break"
-                        disabled={sending || waitingForModel}
-                        onClick={() =>
-                          void onChoice(view.question!.entryId, index)
-                        }
-                      >
-                        {option}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+              <SessionBranches
+                current={view?.conversation}
+                sessions={sessions}
+                onSelect={onSelect}
+              >
+                <ThreadPrimitive.Messages>
+                  {({ message }) =>
+                    message.role === "user" ? (
+                      <UserMessage />
+                    ) : (
+                      <AssistantMessage />
+                    )
+                  }
+                </ThreadPrimitive.Messages>
+              </SessionBranches>
+              {view?.project &&
+                view.timeline &&
+                view.question &&
+                view.project.status === "decision" && (
+                  <button
+                    type="button"
+                    className="btn-outline theme-primary btn-sm"
+                    onClick={() => {
+                      setHistoryOpen(false);
+                      onOpenTimeline();
+                      requestAnimationFrame(() =>
+                        questionHeading.current?.focus(),
+                      );
+                    }}
+                  >
+                    進捗で質問に回答
+                  </button>
+                )}
+              {view?.question && !view.project && (
+                <section className="conversation-question">
+                  <h2>{view.question.question}</h2>
+                  <ProjectAnswer
+                    key={view.question.entryId}
+                    session={view.conversation.id}
+                    question={view.question}
+                    busy={sending || waitingForModel}
+                    onAnswer={(value) =>
+                      onChoice(view.question!.entryId, value)
+                    }
+                  />
+                </section>
               )}
               {view?.command?.state === "running" && (
                 <details
@@ -319,16 +415,24 @@ function Chat({
                 </div>
               )}
               {view?.conversation.status === "interrupted" && (
-                <div id="detail" className="conversation-notice" role="status">
-                  {view.conversation.detail}
+                <div id="detail" className="conversation-notice">
+                  <p className="mb-0" role="status">
+                    {view.project || view.conversation.interruption === "model"
+                      ? interruptionText(view.conversation.interruption)
+                      : "作業を続けるには「再開」を選んでください。"}
+                  </p>
+                  {view.conversation.detail && (
+                    <details className="activity-details">
+                      <summary>中断の詳細</summary>
+                      <pre>{view.conversation.detail}</pre>
+                    </details>
+                  )}
                 </div>
               )}
               {view?.conversation.status === "running" && (
                 <div id="live" role="status" className="live-status">
                   <span className="running-dot" />
-                  {runningTools.length
-                    ? `${runningTools.join("・")}を実行中…`
-                    : "応答中"}
+                  応答中
                 </div>
               )}
             </div>
@@ -337,33 +441,130 @@ function Chat({
           <div className="composer-dock">
             {!timelineVisible && (
               <ThreadPrimitive.ScrollToBottom
-                className="scroll-bottom btn-outline theme-secondary btn-sm"
+                className="scroll-bottom btn-outline theme-secondary btn-icon rounded-circle shadow-sm"
                 aria-label="最新のメッセージへ"
               >
                 <Icon name="down" />
               </ThreadPrimitive.ScrollToBottom>
             )}
+            {pendingDirective !== undefined && (
+              <button
+                type="button"
+                className="btn-text theme-secondary btn-sm py-4"
+                aria-controls="message-form"
+                aria-expanded={composerOpen}
+                onClick={() => {
+                  setDirectiveEditor({
+                    question: pendingDirective,
+                    open: !composerOpen,
+                  });
+                  if (!composerOpen)
+                    requestAnimationFrame(() =>
+                      document.getElementById("message")?.focus(),
+                    );
+                }}
+              >
+                <Icon name={composerOpen ? "chevron" : "edit"} />
+                {composerOpen ? "入力欄を閉じる" : "依頼を変更する"}
+              </button>
+            )}
             <ComposerPrimitive.Root
-              id="message-form"
-              className="composer"
-              onSubmit={(event) => {
-                event.preventDefault();
-                runtime.thread.composer.send();
+              hidden={!composerOpen}
+              onFocusCapture={() => {
+                if (
+                  pendingDirective !== undefined &&
+                  directiveEditor?.question !== pendingDirective
+                )
+                  setDirectiveEditor({
+                    question: pendingDirective,
+                    open: true,
+                  });
               }}
+              id="message-form"
+              className="form-control flex-column rounded-9 p-0 shadow-sm"
+              // During a run, send additional instructions to Pi's inbox without a client queue.
+              onSubmit={
+                running
+                  ? (event) => {
+                      event.preventDefault();
+                      runtime.thread.composer.send();
+                    }
+                  : undefined
+              }
             >
+              {directive && !!project?.revision && composerOpen && (
+                <div className="d-flex align-items-center gap-3 flex-wrap px-4 pt-4 text-sm">
+                  <select
+                    className="form-control form-control-sm w-auto"
+                    aria-label="送信内容の種類"
+                    disabled={sending}
+                    value={directive.intent}
+                    onChange={(event) =>
+                      rememberAction(
+                        actionFor(
+                          event.currentTarget.value as ProjectInput["intent"],
+                        ),
+                      )
+                    }
+                  >
+                    {Object.entries(projectActions).map(([value, label]) => (
+                      <option
+                        key={value}
+                        value={value}
+                        disabled={
+                          value === "supplement" &&
+                          (pendingDirective !== undefined ||
+                            project?.status === "delivered")
+                        }
+                      >
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                  {directive.revision !== project?.revision ||
+                  directive.questionId !== pendingDirective ||
+                  (directive.intent === "supplement" &&
+                    project?.status === "delivered") ? (
+                    <button
+                      type="button"
+                      className="btn-text theme-primary btn-sm"
+                      onClick={() => rememberAction(actionFor(defaultIntent))}
+                    >
+                      現在の依頼に合わせる
+                    </button>
+                  ) : pendingDirective ? (
+                    <small className="fg-2">
+                      送信すると回答待ちの質問を閉じます。
+                    </small>
+                  ) : directive.intent === "change" ? (
+                    <small className="fg-2">
+                      変更後の条件で作業結果を再確認します。
+                    </small>
+                  ) : directive.intent === "new" &&
+                    project?.status !== "delivered" ? (
+                    <small className="fg-2">
+                      現在の作業を終えて、別の依頼を始めます。
+                    </small>
+                  ) : null}
+                </div>
+              )}
               <label htmlFor="message" className="visually-hidden">
                 メッセージ
               </label>
               <ComposerPrimitive.Input
                 id="message"
                 placeholder={
-                  timelineVisible
-                    ? "追加の指示を入力…"
-                    : projectDraft
+                  directive
+                    ? !project?.revision
                       ? "依頼内容を入力…"
-                      : "メッセージを入力…"
+                      : directive.intent === "new"
+                        ? "次の依頼を入力…"
+                        : directive.intent === "change"
+                          ? "変更後の依頼内容を入力…"
+                          : "補足したい情報を入力…"
+                    : "メッセージを入力…"
                 }
-                className="composer-input"
+                className="composer-input d-block w-100 px-5 pt-4 pb-3 border-0 bg-transparent fg-body"
                 rows={2}
                 maxRows={8}
                 maxLength={64000}
@@ -371,12 +572,14 @@ function Chat({
                 submitMode="ctrlEnter"
                 onKeyDown={(event) => {
                   if (
+                    running &&
                     (event.ctrlKey || event.metaKey) &&
                     event.key === "Enter" &&
+                    !event.shiftKey &&
                     !event.nativeEvent.isComposing
                   ) {
                     event.preventDefault();
-                    runtime.thread.composer.send();
+                    event.currentTarget.form?.requestSubmit();
                   }
                 }}
                 addAttachmentOnPaste={false}
@@ -391,7 +594,7 @@ function Chat({
                     );
                   }
                 }}
-                autoFocus
+                autoFocus={draftId === null || projectDraft}
               />
               {attachments.length > 0 && (
                 <div className="attachment-chips">
@@ -416,7 +619,7 @@ function Chat({
                   ))}
                 </div>
               )}
-              <div className="composer-toolbar">
+              <div className="composer-toolbar d-flex align-items-center gap-2 p-3">
                 <input
                   id="attachments"
                   type="file"
@@ -433,7 +636,7 @@ function Chat({
                 />
                 <button
                   type="button"
-                  className="btn-text theme-secondary btn-sm"
+                  className="btn-text theme-secondary btn-icon flex-shrink-0"
                   disabled={sending}
                   aria-label="添付"
                   title="添付"
@@ -450,12 +653,26 @@ function Chat({
                       : ""}
                 </span>
                 <SendButton
+                  label={
+                    directive
+                      ? !project?.revision
+                        ? "依頼を送る"
+                        : directive.intent === "new"
+                          ? "新しい依頼を送る"
+                          : projectActions[directive.intent]
+                      : undefined
+                  }
                   sending={sending}
                   waitingForModel={waitingForModel}
                 />
               </div>
             </ComposerPrimitive.Root>
-            <div className="composer-shortcut">Ctrl / ⌘ + Enter</div>
+            <div
+              className="composer-shortcut text-end mt-3 text-xs fg-2"
+              hidden={!composerOpen}
+            >
+              Ctrl / ⌘ + Enter
+            </div>
           </div>
         </ThreadPrimitive.Root>
       </ConversationId.Provider>
@@ -489,10 +706,27 @@ function AttachmentIcon({ file }: { file: File }) {
   );
 }
 
+function conversationFromUrl(params: URLSearchParams, key: "project" | "chat") {
+  const id = params.get(key);
+  return id && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
+    ? id
+    : null;
+}
+
+function workspaceSearch(): string {
+  return new URLSearchParams(location.search).has("settings")
+    ? (history.state?.workspaceSearch ?? "")
+    : location.search;
+}
+const portfolioLinks = [
+  { mode: "home", label: "概要", icon: "overview", search: "?projects" },
+  { mode: "list", label: "一覧", icon: "list", search: "?projects=list" },
+] as const;
 function App() {
   const notify = useNotify();
   const [modelOptions, setModelOptions] = useState<ModelOptions>({
-    catalog: [],
+    autoAvailable: false,
+    autoEfforts: [],
     models: [],
     initialModel: null,
     recentModels: [],
@@ -521,11 +755,67 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(
     new URLSearchParams(location.search).has("settings"),
   );
-  const [dashboard, setDashboard] = useState(
-    new URLSearchParams(location.search).has("projects"),
+  const [dashboardSearch, setDashboardSearch] = useState<string | null>(() =>
+    new URLSearchParams(workspaceSearch()).has("projects")
+      ? workspaceSearch()
+      : null,
   );
+  const dashboard = dashboardSearch !== null;
+  const [focusProject, setFocusProject] = useState<string | null>(null);
+  const historyIndex = useRef<number>(history.state?.agentIndex ?? 0);
+  const revertingNavigation = useRef(false);
+  const dashboardOrigin = history.state?.fromDashboard ?? "?projects=list";
+  const returnMode = dashboardMode(dashboardOrigin);
+  const lastDashboard = useRef<string>(
+    dashboardSearch ?? history.state?.lastDashboard ?? "?projects",
+  );
+  const lastChat = useRef<string | null>(
+    conversationFromUrl(new URLSearchParams(workspaceSearch()), "chat") ??
+      history.state?.lastChat ??
+      null,
+  );
+  const dashboardLabel = {
+    home: "概要",
+    list: "プロジェクト一覧",
+    activity: "活動履歴",
+  }[returnMode];
+  function writeLocation(
+    search: string,
+    replace: boolean,
+    state: {
+      sessionId?: string | null;
+      fromDashboard?: string | null;
+      workspaceSearch?: string;
+    } = {},
+  ) {
+    if (!replace) historyIndex.current++;
+    history[replace ? "replaceState" : "pushState"](
+      {
+        ...state,
+        agentIndex: historyIndex.current,
+        lastChat: lastChat.current,
+        lastDashboard: lastDashboard.current,
+      },
+      "",
+      location.pathname + search,
+    );
+  }
+  function navigateDashboard(
+    search: string,
+    replace = false,
+    focus: string | null = null,
+  ) {
+    cancelSourceNavigation();
+    lastDashboard.current = search;
+    setFocusProject(focus);
+    if (search !== location.search) writeLocation(search, replace);
+    setDashboardSearch(search);
+    setSettingsOpen(false);
+    setSearchOpen(false);
+    setSidebar(false);
+  }
   const [newProject, setNewProject] = useState(
-    new URLSearchParams(location.search).has("new-project"),
+    new URLSearchParams(workspaceSearch()).has("new-project"),
   );
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -534,17 +824,25 @@ function App() {
   const memoryTarget = useRef<{ sessionId: string; entryId?: number } | null>(
     null,
   );
+  const sourceVersion = useRef(0);
+  function cancelSourceNavigation() {
+    sourceVersion.current++;
+    memoryTarget.current = null;
+  }
   const [ready, setReady] = useState(false);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [selected, setSelected] = useState<string | null>(() => {
-    const id = new URLSearchParams(location.search).get("project");
-    return id && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
-      ? id
-      : null;
+    const params = new URLSearchParams(workspaceSearch());
+    return (
+      conversationFromUrl(params, "project") ??
+      conversationFromUrl(params, "chat")
+    );
   });
-  const openHomeOnArrival = useRef(!location.search && !readDraft(null));
+  const openHomeOnArrival = useRef(!location.search);
   const selectedRef = useRef(selected);
   const selectionVersion = useRef(0);
+  const liveConversation = useRef<string | null>(null);
+  const viewRevision = useRef(0);
   const [reload, setReload] = useState(0);
   const [loadError, setLoadError] = useState("");
   const [view, setView] = useState<View | null>(null);
@@ -555,8 +853,8 @@ function App() {
   const [activeEntry, setActiveEntry] = useState<number | null>(null);
   const attachmentDrafts = useRef(new Map<string, File[]>());
   const [entries, setEntries] = useState<Entry[]>([]);
-  const [cursor, setCursor] = useState<unknown>(null);
-  const [files, setFiles] = useState<Files>({ files: [] });
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [files, setFiles] = useState<Files>({ files: [], truncated: false });
   const [chosenTab, setTab] = useState<
     "default" | "timeline" | "chat" | "changes" | "files" | "usage"
   >("default");
@@ -579,6 +877,8 @@ function App() {
   const [deleting, setDeleting] = useState(false);
   const [threadKey, setThreadKey] = useState(0);
   const [sidebar, setSidebar] = useState(false);
+  const sidebarOrigin = useRef<HTMLElement | null>(null);
+  const sidebarElement = useRef<HTMLElement | null>(null);
   const [connection, setConnection] = useState("接続中");
   const [error, setError] = useState("");
   const notice = useCallback(
@@ -601,12 +901,15 @@ function App() {
       if (
         openHomeOnArrival.current &&
         !selectionVersion.current &&
-        !location.search &&
-        !readDraft(null) &&
-        result.conversations.some((c) => c.managedProject && !c.archived)
+        !location.search
       ) {
-        setDashboard(true);
-        history.replaceState(null, "", location.pathname + "?projects");
+        if (
+          !readDraft(null) &&
+          result.conversations.some((c) => c.managedProject && !c.archived)
+        ) {
+          writeLocation("?projects", true);
+          setDashboardSearch("?projects");
+        } else writeLocation("?chats", true);
       }
       openHomeOnArrival.current = false;
     }
@@ -636,33 +939,62 @@ function App() {
   );
   const merge = useCallback((next: View) => {
     if (selectedRef.current !== next.conversation.id) return;
+    const id = next.conversation.id;
+    const params = new URLSearchParams(workspaceSearch());
+    const projectId = conversationFromUrl(params, "project");
+    const chatId = conversationFromUrl(params, "chat");
+    if (projectId === id || chatId === id) {
+      if (!next.project) lastChat.current = id;
+      else if (lastChat.current === id) lastChat.current = null;
+      if (next.project ? chatId === id : projectId === id) {
+        const search = (next.project ? "?project=" : "?chat=") + id;
+        if (new URLSearchParams(location.search).has("settings")) {
+          writeLocation("?settings", true, {
+            ...history.state,
+            workspaceSearch: search,
+          });
+        } else
+          writeLocation(search, true, {
+            ...history.state,
+            fromDashboard: null,
+          });
+      }
+    }
+    viewRevision.current++;
     setView(next);
-    setEntries((previous) => [
-      ...new Map(
-        [...previous, ...next.transcript].map((entry) => [entry.id, entry]),
-      ).values(),
-    ]);
+    setEntries((previous) => mergeEntries(next.transcript, previous));
   }, []);
-  function select(id: string | null, project = false) {
-    setDashboard(false);
+  function select(
+    id: string | null,
+    project = false,
+    navigation: "visit" | "restore" | "replace" = "visit",
+  ) {
+    cancelSourceNavigation();
+    setDashboardSearch(null);
     setNewProject(!id && project);
     setSearchOpen(false);
     setSettingsOpen(false);
     setMemoryDraft(null);
-    history.replaceState(
-      null,
-      "",
-      location.pathname +
-        (id &&
-        (project || conversations.some((c) => c.id === id && c.managedProject))
-          ? "?project=" + encodeURIComponent(id)
-          : project
-            ? "?new-project"
-            : ""),
-    );
+    const managed =
+      project || conversations.some((c) => c.id === id && c.managedProject);
+    if (!managed) lastChat.current = id;
+    if (navigation !== "restore") {
+      const search = id
+        ? (managed ? "?project=" : "?chat=") + encodeURIComponent(id)
+        : project
+          ? "?new-project"
+          : "?chats";
+      if (location.search !== search) {
+        writeLocation(search, navigation === "replace", {
+          fromDashboard: managed && !settingsOpen ? dashboardSearch : null,
+          sessionId: id,
+        });
+      }
+    }
     setSidebar(false);
     // Reselecting the visible conversation must preserve its subscription and draft.
-    if (id !== null && selectedRef.current === id) return;
+    if (selectedRef.current === id && (id !== null || newProject === project))
+      return;
     attachmentDrafts.current.set(
       selectedRef.current ?? (newProject ? "new-project" : "new"),
       attachments,
@@ -674,7 +1006,7 @@ function App() {
     setView(null);
     setEntries([]);
     setCursor(null);
-    setFiles({ files: [] });
+    setFiles({ files: [], truncated: false });
     setFilesLoading(false);
     setFilesError("");
     setTab("default");
@@ -687,6 +1019,52 @@ function App() {
     setLoadError("");
     setThreadKey((key) => key + 1);
   }
+  const restoreLocation = useEffectEvent((event: PopStateEvent) => {
+    const nextIndex = event.state?.agentIndex ?? 0;
+    if (revertingNavigation.current) {
+      revertingNavigation.current = false;
+      return;
+    }
+    if (
+      navigationBusy ||
+      (settingsOpen && !confirmSettingsExit(settingsDirty))
+    ) {
+      const distance = historyIndex.current - nextIndex;
+      if (distance) {
+        revertingNavigation.current = true;
+        history.go(distance);
+        return;
+      }
+    }
+    cancelSourceNavigation();
+    historyIndex.current = nextIndex;
+    openHomeOnArrival.current = false;
+    const settings = new URLSearchParams(location.search).has("settings");
+    const search = workspaceSearch();
+    const params = new URLSearchParams(search);
+    if (params.has("projects")) {
+      setFocusProject(dashboard || settings ? null : selectedRef.current);
+      lastDashboard.current = search;
+      setDashboardSearch(search);
+      setSearchOpen(false);
+      setSidebar(false);
+    } else {
+      const project = conversationFromUrl(params, "project");
+      select(
+        project ??
+          conversationFromUrl(params, "chat") ??
+          event.state?.sessionId ??
+          null,
+        !!project || params.has("new-project"),
+        "restore",
+      );
+    }
+    setSettingsOpen(settings);
+  });
+  useEffect(() => {
+    window.addEventListener("popstate", restoreLocation);
+    return () => window.removeEventListener("popstate", restoreLocation);
+  }, []);
   const connect = useCallback(async () => {
     setError("");
     try {
@@ -732,6 +1110,22 @@ function App() {
       active = false;
     };
   }, [ready, settingsOpen, notice, notify]);
+  // A successful mutation already produces a snapshot on the open stream.
+  async function refreshView(id: string, force = false) {
+    if (
+      id !== selectedRef.current ||
+      (!force && liveConversation.current === id)
+    )
+      return;
+    const revision = viewRevision.current,
+      version = selectionVersion.current;
+    const next = await api<View>(`/api/conversations/${id}`);
+    if (
+      version === selectionVersion.current &&
+      revision === viewRevision.current
+    )
+      merge(next);
+  }
   async function changeModel(choiceId: string, effort?: ModelThinkingLevel) {
     const choice = choices.find((m) => m.id === choiceId);
     if (!choice) return;
@@ -746,13 +1140,13 @@ function App() {
       type RecentModels = Pick<ModelOptions, "recentModels">;
       let recentModels: ModelOptions["recentModels"];
       if (id) {
-        const result = await api<View & RecentModels>(
+        const result = await api<RecentModels>(
           `/api/conversations/${id}/model`,
           "PUT",
           selection,
         );
-        merge(result);
         recentModels = result.recentModels;
+        await refreshView(id).catch(notice);
       } else {
         ({ recentModels } = await api<RecentModels>(
           "/api/recent-models",
@@ -779,7 +1173,7 @@ function App() {
   useEffect(() => {
     if (!ready || !selected) return;
     let active = true;
-    let snapshotReceived = false;
+    const revision = viewRevision.current;
     let historyInitialized = false;
     const version = selectionVersion.current;
     const isCurrent = () => active && selectionVersion.current === version;
@@ -792,7 +1186,7 @@ function App() {
       .then((next) => {
         if (isCurrent()) {
           // The initial HTTP response can arrive after a newer live snapshot.
-          if (!snapshotReceived) merge(next);
+          if (revision === viewRevision.current) merge(next);
           if (!historyInitialized) setCursor(next.cursor);
           historyInitialized = true;
         }
@@ -800,8 +1194,8 @@ function App() {
       .catch((error) => {
         if (!isCurrent()) return;
         if (error instanceof ApiError && error.status === 401) notice(error);
-        else if (!snapshotReceived)
-          setLoadError("セッションを読み込めませんでした");
+        else if (revision === viewRevision.current)
+          setLoadError("会話を読み込めませんでした");
       });
     const reconnect = () => {
       retry = setTimeout(() => {
@@ -825,7 +1219,7 @@ function App() {
         const next: View = JSON.parse((event as MessageEvent).data);
         if (!historyInitialized) setCursor(next.cursor);
         historyInitialized = true;
-        snapshotReceived = true;
+        liveConversation.current = id;
         setLoadError("");
         merge(next);
       });
@@ -834,6 +1228,7 @@ function App() {
       };
       stream.onerror = () => {
         if (!current()) return;
+        liveConversation.current = null;
         setConnection("再接続中");
         // EventSource retries transport failures but not a rejected browser session.
         if (stream.readyState === EventSource.CLOSED) {
@@ -846,6 +1241,7 @@ function App() {
     return () => {
       active = false;
       clearTimeout(retry);
+      liveConversation.current = null;
       events?.close();
     };
   }, [ready, selected, reload, merge, notice]);
@@ -862,6 +1258,9 @@ function App() {
               modelOptions.models.find((m) => m.id === connectionId)?.model,
           )
         : initialModel;
+  const openModelFor = useRef<string | null>(null);
+  const resumeLabel =
+    view?.conversation.interruption === "model" ? "モデルを変更" : "再開";
   const modelDisabled =
     sending ||
     deleting ||
@@ -870,27 +1269,35 @@ function App() {
     currentStatus === "running" ||
     currentStatus === "stopping";
   useEffect(() => {
+    if (
+      !modelDisabled &&
+      view &&
+      openModelFor.current === view.conversation.id
+    ) {
+      openModelFor.current = null;
+      if (view.conversation.interruption === "model")
+        document
+          .querySelector<HTMLButtonElement>("#message-form .model-trigger")
+          ?.click();
+    }
+  }, [modelDisabled, view]);
+  useEffect(() => {
     if (!ready || !selected) return;
     void list().catch(notice);
     void refreshFiles(selected).catch(notice);
   }, [ready, selected, currentStatus, list, refreshFiles, notice]);
-  useEffect(() => {
-    if (!sidebar) return;
-    const close = (event: KeyboardEvent) => {
-      if (
-        event.key === "Escape" &&
-        !document.querySelector(":popover-open, dialog[open]")
-      )
-        setSidebar(false);
-    };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [sidebar]);
   const [choiceFocus, setChoiceFocus] = useState<string | null>(null);
   useEffect(() => {
     if (sending || !choiceFocus) return;
-    if (selectedRef.current === choiceFocus)
-      document.getElementById("message")?.focus({ preventScroll: true });
+    if (
+      selectedRef.current === choiceFocus &&
+      document.activeElement === document.body
+    ) {
+      const target = window.matchMedia("(pointer: coarse)").matches
+        ? "title"
+        : "message";
+      document.getElementById(target)?.focus({ preventScroll: true });
+    }
     setChoiceFocus(null);
   }, [choiceFocus, sending]);
   async function sendChoice(entryId: number, option: number | string) {
@@ -910,16 +1317,18 @@ function App() {
       });
       forget(key);
       setChoiceFocus(id);
-      await api<View>(`/api/conversations/${id}`).then(merge).catch(notice);
+      await refreshView(id).catch(notice);
       await list().catch(notice);
     } catch (error) {
-      notice(error);
+      if (error instanceof ApiError && error.status === 409)
+        await refreshView(id, true).catch(notice);
+      throw error;
     } finally {
       setSending(false);
     }
   }
 
-  async function send(message: AppendMessage) {
+  async function send(message: AppendMessage, project?: ProjectInput) {
     const text = message.content
       .filter((part) => part.type === "text")
       .map((part) => part.text)
@@ -958,37 +1367,34 @@ function App() {
         id = created.id;
         setDraftAuto(false);
         saveDraft(newProject ? "new-project" : null, "");
-        if (newProject) {
-          setNewProject(false);
-          history.replaceState(null, "", location.pathname + "?project=" + id);
-        }
+        if (newProject) saveDraftAction("new-project");
+        if (newProject) setNewProject(false);
+        else lastChat.current = id;
+        writeLocation((newProject ? "?project=" : "?chat=") + id, true, {
+          fromDashboard: history.state?.fromDashboard,
+          sessionId: id,
+        });
         attachmentDrafts.current.delete(newProject ? "new-project" : "new");
         // Keep the composer mounted so a rejected/lost response can restore its draft.
         selectedRef.current = id;
         setSelected(id);
       }
-      const paths: string[] = [];
-      for (const file of attached) paths.push(await upload(id, file));
-      const content = paths.length
-        ? `${text}\n\n添付：\n${paths.join("\n")}`
-        : text;
-      const key = `message-${id}`;
-      await api(`/api/conversations/${id}/messages`, "POST", {
-        requestId: await requestId(key, {
-          text: content,
-          ...(paths.length ? { attachments: paths } : {}),
-        }),
-        text: content,
-        ...(paths.length ? { attachments: paths } : {}),
-      });
-      forget(key);
+      if (project) saveDraftAction(id, project);
+      await sendMessage(id, text, attached, project);
       forget("create");
       saveDraft(id, "");
-      for (const file of attached) forget(`upload-${id}-${file.name}`);
+      saveDraftAction(id);
       setAttachments([]);
-      await api<View>(`/api/conversations/${id}`).then(merge).catch(notice);
+      await refreshView(id).catch(notice);
       await list().catch(notice);
     } catch (error) {
+      if (
+        project &&
+        selectedRef.current &&
+        error instanceof ApiError &&
+        error.status === 409
+      )
+        await refreshView(selectedRef.current, true).catch(notice);
       if (error instanceof ApiError && error.status === 410) forget("create");
       notice(error);
       throw error;
@@ -1000,24 +1406,13 @@ function App() {
     if (!selected || !cursor) return;
     const version = selectionVersion.current;
     try {
-      const encoded = btoa(JSON.stringify(cursor))
-        .replace(/\+/g, "-")
-        .replace(/\//g, "_")
-        .replace(/=+$/, "");
-      const next = await api<View>(
-        `/api/conversations/${selected}?cursor=${encodeURIComponent(encoded)}`,
-      );
+      const next = await historyPage(selected, cursor);
       if (
         selectedRef.current !== selected ||
         selectionVersion.current !== version
       )
         return;
-      // Older pages extend the transcript without replacing the current execution state.
-      setEntries((previous) => [
-        ...new Map(
-          [...next.transcript, ...previous].map((entry) => [entry.id, entry]),
-        ).values(),
-      ]);
+      setEntries((previous) => mergeEntries(previous, next.transcript));
       setCursor(next.cursor);
     } catch (error) {
       if (selectionVersion.current === version) notice(error);
@@ -1026,6 +1421,18 @@ function App() {
   async function action() {
     if (!selected || !view) return;
     const id = selected;
+    if (
+      view.conversation.status === "interrupted" &&
+      view.conversation.interruption === "model"
+    ) {
+      setTab(view.project ? "timeline" : "chat");
+      requestAnimationFrame(() =>
+        document
+          .querySelector<HTMLButtonElement>("#message-form .model-trigger")
+          ?.click(),
+      );
+      return;
+    }
     setActing(true);
     try {
       const resume = view.conversation.status === "interrupted";
@@ -1035,7 +1442,7 @@ function App() {
         resume ? { requestId: await requestId(`resume-${id}`, {}) } : {},
       );
       forget(`resume-${id}`);
-      merge(await api<View>(`/api/conversations/${id}`));
+      await refreshView(id);
     } catch (error) {
       notice(error);
     } finally {
@@ -1057,11 +1464,22 @@ function App() {
       // A failed first send can leave its creation request saved for retry.
       if (selectedRef.current === id) forget("create");
       saveDraft(id, "");
-      if (selectedRef.current === id) select(null);
+      clearAnswerDraft(id);
+      saveDraftAction(id);
+      if (lastChat.current === id) lastChat.current = null;
+      if (selectedRef.current === id) {
+        select(null, !!session.managedProject, "restore");
+        if (session.managedProject) navigateDashboard("?projects=list", true);
+        else writeLocation("?chats", true);
+      }
       attachmentDrafts.current.delete(id);
       setConversations((items) => items.filter((item) => item.id !== id));
       await list().catch(notice);
-      notify("セッションを削除しました");
+      notify(
+        session.managedProject
+          ? "プロジェクトを削除しました"
+          : "チャットを削除しました",
+      );
     } finally {
       setDeleting(false);
     }
@@ -1138,39 +1556,28 @@ function App() {
   async function jumpTo(entryId: number) {
     if (!selected) return;
     const id = selected,
-      version = selectionVersion.current;
+      request = sourceVersion.current;
+    const isCurrent = () =>
+      selectedRef.current === id && sourceVersion.current === request;
     let nextCursor = cursor;
-    const loaded = [...entries];
-    for (
-      let page = 0;
-      !loaded.some((entry) => entry.id === entryId) && nextCursor && page < 40;
-      page++
-    ) {
-      const encoded = btoa(JSON.stringify(nextCursor))
-        .replace(/\+/g, "-")
-        .replace(/\//g, "_")
-        .replace(/=+$/, "");
-      const next = await api<View>(
-        `/api/conversations/${id}?cursor=${encodeURIComponent(encoded)}`,
-      );
-      if (selectedRef.current !== id || selectionVersion.current !== version)
-        return;
+    const loaded: Entry[] = [];
+    let found = entries.some((entry) => entry.id === entryId);
+    for (let page = 0; !found && nextCursor && page < 40; page++) {
+      const next = await historyPage(id, nextCursor);
+      if (!isCurrent()) return;
       loaded.push(...next.transcript);
+      found = next.transcript.some((entry) => entry.id === entryId);
       nextCursor = next.cursor;
     }
-    setEntries((old) => [
-      ...new Map(
-        [...old, ...loaded].map((entry) => [entry.id, entry]),
-      ).values(),
-    ]);
-    setCursor(nextCursor);
-    if (!loaded.some((entry) => entry.id === entryId))
-      throw new Error("履歴の読み込み上限に達しました");
+    if (nextCursor !== cursor) {
+      setEntries((current) => mergeEntries(current, loaded));
+      setCursor(nextCursor);
+    }
+    if (!found) throw new Error("履歴の読み込み上限に達しました");
     setTab("chat");
     setActiveEntry(entryId);
     requestAnimationFrame(() => {
-      if (selectedRef.current !== id || selectionVersion.current !== version)
-        return;
+      if (!isCurrent()) return;
       const viewport = document.getElementById("transcript");
       const target = viewport?.querySelector<HTMLElement>(
         `[data-entry-id="${entryId}"]`,
@@ -1197,24 +1604,36 @@ function App() {
     memoryTarget.current = null;
     if (target.entryId) void jumpTo(target.entryId).catch(notice);
   }, [view?.conversation.id, settingsOpen]);
-  function openMemory(draft: MemoryDraft) {
+  function openSettings(draft: MemoryDraft | null) {
+    if (navigationBusy) return;
+    if (settingsOpen && !draft) {
+      setSidebar(false);
+      return;
+    }
+    cancelSourceNavigation();
+    if (!settingsOpen)
+      writeLocation("?settings", false, {
+        workspaceSearch: location.search,
+        fromDashboard: history.state?.fromDashboard,
+        sessionId: selected,
+      });
     setMemoryDraft(draft);
     setSettingsOpen(true);
     setSidebar(false);
   }
   async function openSource(source: MemorySource) {
-    setDashboard(false);
+    if (navigationBusy) return;
     if (selectedRef.current === source.sessionId && !settingsOpen) {
+      select(source.sessionId, !!view?.project);
+      setTab("chat");
       if (source.entryId) await jumpTo(source.entryId);
-      setTab("chat");
-      setSidebar(false);
     } else {
-      await api<View>(`/api/conversations/${source.sessionId}`);
+      const request = ++sourceVersion.current;
+      const target = await api<View>(`/api/conversations/${source.sessionId}`);
+      if (request !== sourceVersion.current) return;
+      select(source.sessionId, !!target.project);
       memoryTarget.current = source;
-      setSettingsOpen(false);
       setTab("chat");
-      setSidebar(false);
-      if (selectedRef.current !== source.sessionId) select(source.sessionId);
     }
   }
   useEffect(() => {
@@ -1224,7 +1643,9 @@ function App() {
         (event.ctrlKey || event.metaKey) &&
         event.shiftKey &&
         event.key.toLowerCase() === "f" &&
-        selected
+        selected &&
+        !dashboard &&
+        !settingsOpen
       ) {
         event.preventDefault();
         setTab("chat");
@@ -1233,7 +1654,127 @@ function App() {
     };
     window.addEventListener("keydown", shortcuts);
     return () => window.removeEventListener("keydown", shortcuts);
-  }, [selected]);
+  }, [selected, dashboard, settingsOpen]);
+  const navigationBusy = sending || acting || deleting || changingModel;
+  const sessions = conversations.map((session) =>
+    session.id === view?.conversation.id ? view.conversation : session,
+  );
+  const running = (session: Conversation) =>
+    session.status === "running" || session.status === "stopping";
+  const sessionsBusy =
+    sessions.some(running) || !!(view && running(view.conversation));
+  const projectFamily =
+    dashboard ||
+    newProject ||
+    !!(
+      selected &&
+      (view
+        ? view.project
+        : new URLSearchParams(workspaceSearch()).has("project"))
+    );
+  const detailTitle =
+    view?.conversation.title ??
+    (newProject
+      ? "新しいプロジェクト"
+      : selected
+        ? "読み込み中…"
+        : "新しいチャット");
+  const currentMode = dashboardMode(dashboardSearch ?? lastDashboard.current);
+  const pageTitle = settingsOpen
+    ? "設定"
+    : dashboard
+      ? dashboardTitles[currentMode]
+      : detailTitle;
+  useEffect(() => {
+    document.title = ready ? pageTitle + " · Agent" : "Agent";
+  }, [ready, pageTitle]);
+  function canNavigate() {
+    return (
+      !navigationBusy && (!settingsOpen || confirmSettingsExit(settingsDirty))
+    );
+  }
+  function switchFamily(projects: boolean) {
+    if (!canNavigate()) return;
+    if (projects) navigateDashboard(lastDashboard.current);
+    else select(lastChat.current);
+    if (sidebar && projects !== projectFamily) setSidebar(true);
+  }
+  function openSidebar() {
+    sidebarOrigin.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    setSidebar(true);
+  }
+  function closeSidebar() {
+    setSidebar(false);
+  }
+  useEffect(() => {
+    if (!sidebar) {
+      const origin = sidebarOrigin.current;
+      if (origin) {
+        sidebarOrigin.current = null;
+        const target =
+          origin.isConnected &&
+          origin.checkVisibility() &&
+          !origin.closest("[inert]")
+            ? origin
+            : Array.from(
+                document.querySelectorAll<HTMLElement>(
+                  ".workspace-stack [aria-controls=sidebar]",
+                ),
+              ).find(
+                (item) => item.checkVisibility() && !item.closest("[inert]"),
+              );
+        target?.focus();
+      }
+      return;
+    }
+    const drawer = sidebarElement.current!;
+    drawer
+      .querySelector<HTMLElement>(".workspace-nav [aria-pressed=true]")
+      ?.focus();
+    const mobile = matchMedia("(max-width: 767px)");
+    function resize() {
+      if (!mobile.matches) {
+        sidebarOrigin.current = null;
+        closeSidebar();
+      }
+    }
+    function onKey(event: KeyboardEvent) {
+      if (
+        event.defaultPrevented ||
+        document.querySelector("dialog[open], :popover-open")
+      )
+        return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeSidebar();
+      } else if (event.key === "Tab") {
+        const targets = Array.from(
+          drawer.querySelectorAll<HTMLElement>(
+            "a[href], button:enabled, input:enabled, select:enabled, [tabindex='0']",
+          ),
+        ).filter((item) => item.tabIndex >= 0 && item.checkVisibility());
+        const first = targets[0],
+          last = targets.at(-1);
+        if (
+          event.shiftKey
+            ? document.activeElement === first
+            : document.activeElement === last
+        ) {
+          event.preventDefault();
+          (event.shiftKey ? last : first)?.focus();
+        }
+      }
+    }
+    mobile.addEventListener("change", resize);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      mobile.removeEventListener("change", resize);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [sidebar]);
   if (!ready)
     return (
       <div className="connection-page">
@@ -1252,6 +1793,12 @@ function App() {
         )}
       </div>
     );
+  const currentPortfolio = dashboardSearch ?? lastDashboard.current;
+  const portfolioConditions = new URLSearchParams(currentPortfolio);
+  portfolioConditions.delete("projects");
+  const portfolioSuffix = portfolioConditions.size
+    ? "&" + portfolioConditions.toString()
+    : "";
   return (
     <div
       id="app"
@@ -1260,71 +1807,129 @@ function App() {
       {sidebar && (
         <button
           className="sidebar-backdrop"
-          aria-label="セッション一覧を閉じる"
-          onClick={() => setSidebar(false)}
+          tabIndex={-1}
+          aria-label="ナビゲーションを閉じる"
+          onClick={closeSidebar}
         />
       )}
       <aside
         id="sidebar"
-        className={`sidebar ${sidebar ? "sidebar-open" : ""}`}
+        ref={sidebarElement}
+        role={sidebar ? "dialog" : undefined}
+        aria-modal={sidebar || undefined}
+        aria-label="ナビゲーション"
+        className={`sidebar d-flex flex-column min-w-0 min-h-0 p-4 bg-1 border-end border-muted ${sidebar ? "sidebar-open" : ""}`}
       >
-        <div className="sidebar-header">
-          <button
-            id="new-conversation"
-            aria-label="新しいセッション"
-            title="新しいセッション"
-            className="btn-text theme-secondary new-conversation"
-            disabled={sending || deleting}
-            onClick={() => {
-              if (!settingsOpen || confirmSettingsExit(settingsDirty))
-                select(null);
-            }}
-          >
-            <Icon name="plus" />
-            <span className="sidebar-label-text">新しいセッション</span>
-          </button>
-        </div>
-        <button
-          className="new-conversation btn-text theme-secondary"
-          aria-label="プロジェクト"
-          title="プロジェクト"
-          aria-pressed={dashboard && !settingsOpen}
-          disabled={sending || deleting}
-          onClick={() => {
-            if (settingsOpen && !confirmSettingsExit(settingsDirty)) return;
-            setSettingsOpen(false);
-            if (!dashboard || settingsOpen)
-              history.replaceState(null, "", location.pathname + "?projects");
-            setDashboard(true);
-            setSidebar(false);
-          }}
+        <nav
+          className="workspace-nav d-grid gap-2 p-2 mb-5 border border-muted rounded-7 bg-2 flex-shrink-0"
+          aria-label="ワークスペース"
         >
-          <Icon name="sidebar" />
-          <span className="sidebar-label-text">プロジェクト</span>
-        </button>
-        <SessionList
-          sessions={conversations.map((session) =>
-            session.id === view?.conversation.id ? view.conversation : session,
+          {(
+            [
+              { label: "プロジェクト", icon: "folder", projects: true },
+              { label: "チャット", icon: "chat", projects: false },
+            ] as const
+          ).map(({ label, icon, projects }) => (
+            <button
+              key={label}
+              className={
+                "btn-text theme-secondary text-sm px-1 min-w-0 " +
+                (projectFamily === projects
+                  ? "bg-body shadow-xs fw-semibold fg-body"
+                  : "")
+              }
+              aria-label={label}
+              title={label}
+              aria-pressed={projectFamily === projects}
+              disabled={navigationBusy}
+              onClick={() => switchFamily(projects)}
+            >
+              <Icon name={icon} />
+              <span className="sidebar-label-text">{label}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="d-flex flex-column flex-fill min-h-0">
+          {projectFamily ? (
+            <nav
+              className="sidebar-project-nav d-grid gap-2"
+              aria-label="プロジェクト内"
+            >
+              {portfolioLinks.map(({ mode, label, icon, search }) => {
+                const href = search + portfolioSuffix;
+                const origin = dashboard ? currentMode : returnMode;
+                const active =
+                  !settingsOpen &&
+                  (origin === "activity" ? "list" : origin) === mode;
+                return (
+                  <a
+                    key={mode}
+                    href={href}
+                    className={
+                      "justify-content-start text-sm border-0 px-4 gap-3 " +
+                      (active
+                        ? "btn-subtle theme-primary fg-emphasis-primary fw-semibold"
+                        : "btn-text theme-secondary")
+                    }
+                    aria-label={label}
+                    title={label}
+                    aria-current={
+                      active
+                        ? dashboard && currentMode === mode
+                          ? "page"
+                          : "location"
+                        : undefined
+                    }
+                    onClick={(event) =>
+                      followLink(event, () => {
+                        if (canNavigate()) navigateDashboard(href);
+                      })
+                    }
+                  >
+                    <Icon name={icon} />
+                    <span className="sidebar-label-text">{label}</span>
+                  </a>
+                );
+              })}
+            </nav>
+          ) : (
+            <>
+              <button
+                id="new-conversation"
+                className="new-conversation btn-text theme-secondary text-sm justify-content-start flex-shrink-0 border-0 px-4 gap-3"
+                aria-label="新しいチャット"
+                title="新しいチャット"
+                disabled={navigationBusy}
+                onClick={() => {
+                  if (canNavigate()) select(null);
+                }}
+              >
+                <Icon name="plus" />
+                <span className="sidebar-label-text">新しいチャット</span>
+              </button>
+              <SessionList
+                sessions={sessions}
+                selected={selected}
+                disabled={navigationBusy}
+                onSelect={(id) => {
+                  if (canNavigate()) select(id);
+                }}
+                onOpenSource={async (source) => {
+                  if (canNavigate()) await openSource(source);
+                }}
+                onRename={renameSession}
+                onDelete={deleteSession}
+                onUpdate={(session, change) =>
+                  updateSession(session, change).catch(notice)
+                }
+              />
+            </>
           )}
-          selected={dashboard && !settingsOpen ? null : selected}
-          disabled={sending || deleting}
-          onSelect={(id) => {
-            if (!settingsOpen || confirmSettingsExit(settingsDirty)) select(id);
-          }}
-          onOpenSource={async (source) => {
-            if (!settingsOpen || confirmSettingsExit(settingsDirty))
-              await openSource(source);
-          }}
-          onRename={renameSession}
-          onDelete={deleteSession}
-          onUpdate={(session, change) =>
-            updateSession(session, change).catch(notice)
-          }
-        />
-        <div className="sidebar-footer">
+        </div>
+        <div className="sidebar-footer d-grid align-items-center gap-2 border-top border-muted pt-4 mt-4 flex-shrink-0">
           <UsageStatistics />
           <a
-            className="sidebar-terminal btn-text theme-secondary btn-sm"
+            className="sidebar-terminal btn-text theme-secondary btn-sm justify-content-start border-0 px-4 gap-3"
             href="/terminal"
             target="_blank"
             rel="noopener"
@@ -1335,15 +1940,12 @@ function App() {
             <span className="sidebar-label-text">ターミナル</span>
           </a>
           <button
-            className="sidebar-settings btn-text theme-secondary btn-sm"
+            className="sidebar-settings btn-text theme-secondary btn-sm justify-content-start border-0 px-4 gap-3"
             aria-label="設定"
             title="設定"
             aria-pressed={settingsOpen}
-            onClick={() => {
-              setMemoryDraft(null);
-              setSettingsOpen(true);
-              setSidebar(false);
-            }}
+            disabled={navigationBusy}
+            onClick={() => openSettings(null)}
           >
             <Icon name="settings" />
             <span className="sidebar-label-text">設定</span>
@@ -1351,7 +1953,7 @@ function App() {
           <button
             className="sidebar-toggle btn-text theme-secondary btn-sm icon-button"
             aria-label={
-              collapsed ? "セッション一覧を開く" : "セッション一覧を閉じる"
+              collapsed ? "ナビゲーションを開く" : "ナビゲーションを閉じる"
             }
             title={collapsed ? "サイドバーを展開" : "サイドバーを折りたたむ"}
             aria-expanded={!collapsed}
@@ -1362,17 +1964,17 @@ function App() {
           </button>
           <button
             className="sidebar-close btn-text theme-secondary btn-sm icon-button"
-            aria-label="セッション一覧を閉じる"
-            title="一覧を閉じる"
+            aria-label="ナビゲーションを閉じる"
+            title="ナビゲーションを閉じる"
             aria-controls="sidebar"
-            onClick={() => setSidebar(false)}
+            onClick={closeSidebar}
           >
             <Icon name="left" />
           </button>
           {connection !== "接続中" && (
             <span
               id="connection"
-              className="small fg-2"
+              className="small fg-2 d-flex align-items-center gap-3"
               role="status"
               aria-label={`接続状態: ${connection}`}
               title={connection}
@@ -1383,21 +1985,27 @@ function App() {
           )}
         </div>
       </aside>
-      <div className="workspace-stack">
+      <div className="workspace-stack" inert={sidebar}>
         {dashboard && !settingsOpen && (
           <ProjectDashboard
-            onOpen={(id) => {
+            search={dashboardSearch}
+            focusProject={focusProject}
+            onNavigate={navigateDashboard}
+            onOpen={(id, changeModel) => {
+              openModelFor.current = changeModel ? id : null;
               select(id, true);
               setTab("timeline");
             }}
             onNew={() => select(null, true)}
-            onMenu={() => setSidebar(true)}
+            onMenu={openSidebar}
+            sidebarOpen={sidebar}
+            onOpenSource={openSource}
           />
         )}
         {settingsOpen && (
           <Settings
             sidebarOpen={sidebar}
-            onOpenSidebar={() => setSidebar(true)}
+            onOpenSidebar={openSidebar}
             onDirtyChange={setSettingsDirty}
             memoryDraft={memoryDraft}
             onSelectSource={openSource}
@@ -1406,6 +2014,7 @@ function App() {
         <Tabs
           value={tab}
           onValueChange={(value) => {
+            cancelSourceNavigation();
             setTab(value as typeof tab);
             if (value === "files" && selected) void refreshFiles(selected);
           }}
@@ -1416,41 +2025,85 @@ function App() {
             aria-hidden={settingsOpen || dashboard}
             inert={settingsOpen || dashboard}
           >
-            <header className="conversation-header">
+            <header className="conversation-header d-flex align-items-center flex-shrink-0 border-bottom border-muted">
               <button
                 className="mobile-only btn-text theme-secondary btn-sm"
-                aria-label="セッション一覧を開く"
+                aria-label="ナビゲーションを開く"
                 aria-expanded={sidebar}
                 aria-controls="sidebar"
-                onClick={() => setSidebar(!sidebar)}
+                onClick={openSidebar}
               >
                 <Icon name="menu" />
               </button>
-              <h1 id="title">
-                {view?.conversation.title ??
-                  (newProject ? "新しいプロジェクト" : "新しいセッション")}
-              </h1>
+              <div className="workspace-heading min-w-0">
+                {projectFamily && !dashboard && (
+                  <a
+                    className="workspace-breadcrumb d-inline-flex align-items-center gap-2 text-xs fg-2 text-nowrap text-decoration-none"
+                    href={dashboardOrigin}
+                    onClick={(event) =>
+                      followLink(event, () => {
+                        if (!canNavigate()) return;
+                        if (history.state?.fromDashboard) history.back();
+                        else navigateDashboard(dashboardOrigin);
+                      })
+                    }
+                  >
+                    <Icon name="left" />
+                    {dashboardLabel}
+                  </a>
+                )}
+                <h1
+                  id="title"
+                  className="text-md fw-semibold text-truncate min-w-0 m-0"
+                  tabIndex={-1}
+                >
+                  {detailTitle}
+                </h1>
+              </div>
               {view?.conversation.parentId && (
                 <button
                   className="btn-text theme-secondary btn-sm icon-button"
-                  aria-label="元のセッションを開く"
-                  title="元のセッション"
+                  aria-label="分岐元を開く"
+                  title="分岐元を開く"
                   onClick={() => select(view.conversation.parentId!)}
                 >
                   <Icon name="fork" />
                 </button>
               )}
-              {view && (
-                <span
-                  id="state"
-                  className={`badge badge-subtle ${currentStatus === "running" ? "theme-primary" : "theme-secondary"}`}
-                >
-                  {view.project
-                    ? projectStatusLabels[view.project.status]
-                    : (statuses[currentStatus!] ?? currentStatus)}
-                </span>
+              {view?.project ? (
+                <ProjectStatus id="state" project={view.project} />
+              ) : (
+                view && (
+                  <span
+                    id="state"
+                    className={
+                      "badge badge-subtle " +
+                      (currentStatus === "running"
+                        ? "theme-primary"
+                        : "theme-secondary")
+                    }
+                  >
+                    {statuses[currentStatus!] ?? currentStatus}
+                  </span>
+                )
               )}
-              <div id="actions" className="ms-auto">
+              <div
+                id="actions"
+                className="ms-auto d-flex align-items-center gap-3"
+              >
+                {!dashboard && !settingsOpen && view?.project && (
+                  <SessionActions
+                    key={view.conversation.id}
+                    session={view.conversation}
+                    disabled={navigationBusy}
+                    deleteDisabled={sessionsBusy}
+                    onRename={renameSession}
+                    onDelete={deleteSession}
+                    onUpdate={(session, change) =>
+                      updateSession(session, change).catch(notice)
+                    }
+                  />
+                )}
                 {selected && (
                   <button
                     className="btn-text theme-secondary btn-sm icon-button"
@@ -1467,20 +2120,32 @@ function App() {
                 {(currentStatus === "running" ||
                   currentStatus === "interrupted") && (
                   <button
-                    className="btn-outline theme-secondary btn-sm icon-button"
-                    aria-label={currentStatus === "running" ? "停止" : "再開"}
-                    title={currentStatus === "running" ? "停止" : "再開"}
+                    className={
+                      currentStatus === "interrupted"
+                        ? "btn-solid theme-primary btn-sm text-nowrap"
+                        : "btn-outline theme-secondary btn-sm icon-button"
+                    }
+                    aria-label={
+                      currentStatus === "running" ? "停止" : resumeLabel
+                    }
+                    title={currentStatus === "running" ? "停止" : resumeLabel}
                     disabled={acting || deleting}
                     onClick={() => void action()}
                   >
                     <Icon
                       name={currentStatus === "running" ? "stop" : "retry"}
                     />
+                    {currentStatus === "interrupted" && resumeLabel}
                   </button>
                 )}
               </div>
             </header>
-            <TabsList className="session-tabs" aria-label="セッションの内容">
+            <TabsList
+              className="session-tabs"
+              aria-label={
+                projectFamily ? "プロジェクトの内容" : "チャットの内容"
+              }
+            >
               {view?.project && (
                 <TabsTrigger
                   value="timeline"
@@ -1488,7 +2153,7 @@ function App() {
                   aria-controls="timeline-panel"
                 >
                   <Icon name="timeline" />
-                  スレッド
+                  進捗
                 </TabsTrigger>
               )}
               <TabsTrigger
@@ -1579,6 +2244,17 @@ function App() {
                 tabIndex={0}
               >
                 <div className="files-workspace">
+                  {tab === "files" &&
+                    !dashboard &&
+                    !settingsOpen &&
+                    selected &&
+                    view?.project?.id === selected && (
+                      <ProjectDeliveries
+                        key={selected}
+                        session={selected}
+                        deliveryPost={view.project.deliveryPost}
+                      />
+                    )}
                   <section id="files-section" aria-label="添付・生成ファイル">
                     <div className="files-section-heading">
                       <div className="d-flex align-items-center gap-2">
@@ -1657,98 +2333,82 @@ function App() {
                     onSelect={jumpTo}
                   />
                 )}
-                <SessionBranches.Provider
+                <MessageActions.Provider
                   value={{
-                    current: view?.conversation ?? null,
-                    sessions: conversations,
-                    onSelect: select,
+                    disabled:
+                      sending ||
+                      changingModel ||
+                      acting ||
+                      deleting ||
+                      currentStatus === "running" ||
+                      currentStatus === "stopping",
+                    activeEntry,
+                    onEdit: (entryId, text) =>
+                      branchMessage(entryId, "edit", text),
+                    onRemember: (entryId, text) => {
+                      if (selected)
+                        openSettings({
+                          text,
+                          source: { sessionId: selected, entryId },
+                        });
+                    },
+                    onAction: (action) => {
+                      messageActionOrigin.current =
+                        document.activeElement as HTMLElement;
+                      setMessageAction(action);
+                    },
                   }}
                 >
-                  <MessageActions.Provider
-                    value={{
-                      disabled:
-                        sending ||
-                        changingModel ||
-                        acting ||
-                        deleting ||
-                        currentStatus === "running" ||
-                        currentStatus === "stopping",
-                      activeEntry,
-                      onEdit: (entryId, text) =>
-                        branchMessage(entryId, "edit", text),
-                      onRemember: (entryId, text) => {
-                        if (selected)
-                          openMemory({
-                            text,
-                            source: { sessionId: selected, entryId },
-                          });
-                      },
-                      onAction: (action) => {
-                        messageActionOrigin.current =
-                          document.activeElement as HTMLElement;
-                        setMessageAction(action);
-                      },
+                  <Chat
+                    sessions={conversations}
+                    onSelect={select}
+                    draftId={selected ?? (newProject ? "new-project" : null)}
+                    projectDraft={newProject}
+                    timelineVisible={timelineVisible}
+                    onOpenChat={() => setTab("chat")}
+                    onOpenTimeline={() => setTab("timeline")}
+                    key={threadKey}
+                    view={view}
+                    entries={entries}
+                    cursor={cursor}
+                    sending={
+                      sending ||
+                      acting ||
+                      deleting ||
+                      changingModel ||
+                      (selected !== null && !view)
+                    }
+                    waitingForModel={selected === null && loadingModelOptions}
+                    loading={selected !== null && !view && !loadError}
+                    loadError={loadError}
+                    onRetry={() => {
+                      setLoadError("");
+                      setReload((value) => value + 1);
                     }}
-                  >
-                    <Chat
-                      draftId={selected ?? (newProject ? "new-project" : null)}
-                      projectDraft={newProject}
-                      timelineVisible={timelineVisible}
-                      onBoard={() => {
-                        history.replaceState(
-                          null,
-                          "",
-                          location.pathname + "?projects=board",
-                        );
-                        setDashboard(true);
-                      }}
-                      onHistory={() => setTab("chat")}
-                      key={threadKey}
-                      view={view}
-                      entries={entries}
-                      cursor={cursor}
-                      sending={
-                        sending ||
-                        acting ||
-                        deleting ||
-                        changingModel ||
-                        (selected !== null && !view)
-                      }
-                      waitingForModel={selected === null && loadingModelOptions}
-                      loading={selected !== null && !view && !loadError}
-                      loadError={loadError}
-                      onRetry={() => {
-                        setLoadError("");
-                        setReload((value) => value + 1);
-                      }}
-                      modelPicker={
-                        <ModelPicker
-                          label="セッションのモデル"
-                          compact
-                          value={currentModelId}
-                          effort={
-                            selected
-                              ? view?.conversation.effort
-                              : draftChoice?.recentEffort
-                          }
-                          models={choices}
-                          recent={recentChoices}
-                          disabled={modelDisabled}
-                          onChange={changeModel}
-                          onManage={() => {
-                            setMemoryDraft(null);
-                            setSettingsOpen(true);
-                          }}
-                        />
-                      }
-                      attachments={attachments}
-                      setAttachments={setAttachments}
-                      onSend={send}
-                      onChoice={sendChoice}
-                      onEarlier={earlier}
-                    />
-                  </MessageActions.Provider>
-                </SessionBranches.Provider>
+                    modelPicker={
+                      <ModelPicker
+                        label="使用するモデル"
+                        compact
+                        value={currentModelId}
+                        effort={
+                          selected
+                            ? view?.conversation.effort
+                            : draftChoice?.recentEffort
+                        }
+                        models={choices}
+                        recent={recentChoices}
+                        disabled={modelDisabled}
+                        onChange={changeModel}
+                        onManage={() => openSettings(null)}
+                      />
+                    }
+                    attachments={attachments}
+                    setAttachments={setAttachments}
+                    onSend={send}
+                    onChoice={sendChoice}
+                    onEarlier={earlier}
+                  />
+                </MessageActions.Provider>
               </TabsContent>
             </div>
             {messageAction && (

@@ -4,15 +4,15 @@
 
 This is a single-user, web-accessible Pi Durable application on prepared Ubuntu
 Server 26.04 with systemd. The application has a thin TypeScript HTTP service,
-Pi Durable 1.6.0, SQLite and separate control/work users. Machine provisioning,
+Pi Durable 1.10.0, SQLite and separate control/work users. Machine provisioning,
 virtualization, disks, OS initialization and host networking belong outside this
 repository. Agent does not depend on or invoke a VM manager, including Devbox.
-The user-facing unit is a session containing a Pi conversation and its working
-directory. An answered session accepts more input. Independent sessions execute concurrently. Bind model credentials, tools, limits
+Users open either a chat or a project. Both use a session containing a Pi
+conversation and its working directory. An answered session accepts more input. Independent sessions execute concurrently. Bind model credentials, tools, limits
 and cancellation to each admitted session.
 
-install/install.sh downloads checksum-pinned Node.js 26.13.0 and standalone
-Python 3.14.10 for Agent. Keep them root-owned under /opt/agent-node and
+install/install.sh downloads checksum-pinned Node.js 26.15.0 and standalone
+Python 3.14.11 for Agent. Keep them root-owned under /opt/agent-node and
 /opt/agent-python, including preflight checks and work-side PATH. Never depend
 on or replace host Node.js/Python. Ubuntu systemd, nftables, sudo and other
 OS utilities remain host dependencies. Build as the invoking regular user;
@@ -43,8 +43,16 @@ work/conversations/. The previous state.sqlite and work/jobs/ remain untouched.
 Retired management and Markdown documents are inert stored data. Remove their
 source-derived content when rebuilding storage for session deletion.
 
-The UI uses sessions with conversation and file tabs. Tab changes keep the composer
-and live subscription mounted. Session deletion requires all execution to be idle.
+The Projects sidebar offers the overview and project list. Open activity from the list.
+Summary updates omit tool output. Keep request identity separate from the revision used
+to invalidate stale proposals, and only link evidence and files to their recorded sources.
+A project's
+progress, conversation and files belong to its detail page. The Chats sidebar
+contains ordinary chats. On the progress tab, show the pending decision, current work,
+interruption or reviewed result first. Keep individual contributions and evidence in expandable work history.
+Question forms start with no selection. A selection or custom answer is admitted only on explicit submit.
+Keep its draft scoped to the conversation and question across the overview and detail page.
+Tab changes keep the composer and live subscription mounted. Session deletion requires all execution to be idle.
 Persist a deletion intent, close the Harness, remove the entire session workspace
 through the work UID, and rebuild SQLite through public Pi Storage reads and commits.
 Atomically replace the closed database; never directly edit SDK tables. Remove the
@@ -57,7 +65,7 @@ cleanup or storage failure must fail closed, never report successful deletion. K
 legacy state.sqlite and work/jobs/ untouched. This is application-file deletion, not
 secure erasure of storage media or user-managed backups.
 
-Session rows own search, rename, pin, archive and delete controls. Message actions
+Chat rows and the project detail header share rename, pin, archive and delete controls. Message actions
 use labeled SVG buttons with tooltips and visible feedback. Keep native dialog and
 popover keyboard behavior, restore focus and respect reduced motion. Draft text is
 browser-local; retain unsent File objects only in memory, never imply they survive reload.
@@ -92,7 +100,7 @@ redact text and never initialize work, fetch catalogs or dispatch inference. Dat
 history reads use message timestamps and an explicit IANA timezone; inherited fork entries
 are not counted twice. Summaries of prior days belong in the normal conversation,
 using bounded search and source reads, not a separate daily-report UI. Keep memory
-management in Settings and title/body searches inside the sidebar. In-conversation
+management in Settings. Scope title and body searches to the chat sidebar or project list. In-conversation
 search stays inline; opening search must preserve the composer and subscription. No background extraction, scheduler or separate model passes.
 Memory tool use stays inside the admitted conversation's dispatch and time budgets.
 
@@ -359,7 +367,7 @@ between billing sources or to ambient credentials. Persist the installation UUID
 access/refresh rotation and expiry under control ownership; serialize refresh and
 reject writes from a replaced credential version. Login is session-bound, single-use
 and bounded to ten minutes. Use the public Pi OAuth interface, not SDK patches.
-Pi 1.6.0 registers a new dynamic client on each login and does not expose a validated
+Pi 1.10.0 registers a new dynamic client on each login and does not expose a validated
 ID-token identity. Do not display account identity or claim returning-account
 verification; model authorization uses its scoped access token. Keep this SDK
 limitation distinct from successful local OAuth transport tests.
@@ -407,7 +415,7 @@ No service-specific reconciliation system is needed.
 
 ## Verification
 
-Use Node.js 26.13.0 and npm. Install separately from build:
+Use Node.js 26.15.0 and npm. Install separately from build:
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund

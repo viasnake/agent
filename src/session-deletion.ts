@@ -121,8 +121,8 @@ async function* pages<T>(scan: (cursor?: Cursor) => Promise<Page<T, Cursor>>) {
 async function write(storage: Storage, writes: StorageWrite[]) {
   if (!writes.length) return;
   const result = await storage.commit([writes], () => {}, ctx);
-  if (result.stored !== 1)
-    throw result.refused ?? new Error("Storage copy failed");
+  if (result.kind === "refused") throw result.refused;
+  if (result.stored !== 1) throw new Error("Storage copy failed");
 }
 
 async function document(storage: Storage, kind: string) {
@@ -184,7 +184,7 @@ export async function copyWithoutSession(
   ))
     records.set(record.id, record);
   // Include SDK-owned child scopes of surviving conversations.
-  for (let changed = true; changed; ) {
+  for (let changed = true; changed;) {
     changed = false;
     for (const record of records.values())
       if (

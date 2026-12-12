@@ -5,11 +5,7 @@ import type { CommandPreview, CommandProgress } from "./execution/protocol.js";
 import { AppError } from "./security.js";
 
 export type CommandState =
-  | "running"
-  | "exited"
-  | "stopped"
-  | "timed_out"
-  | "failed";
+  "running" | "exited" | "stopped" | "timed_out" | "failed";
 
 export class LongCommand {
   readonly id = randomUUID();

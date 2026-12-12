@@ -5,7 +5,11 @@ import {
   SettingsEmpty,
 } from "./settings-layout.js";
 import { Icon } from "./icons.js";
-import { CredentialSettings } from "./credentials.js";
+import {
+  CredentialSettings,
+  EnvironmentFields,
+  type EnvironmentRow,
+} from "./credentials.js";
 import { Skills } from "./skills.js";
 import { GitSettings } from "./git-settings.js";
 import { NetworkSettings } from "./network-settings.js";
@@ -18,7 +22,10 @@ import type { AgentService } from "../src/service.js";
 import type { SettingsInput } from "../src/settings.js";
 import { api } from "./api.js";
 type PublicSettings = ReturnType<AgentService["management"]>;
-type EnvironmentRow = { name: string; value?: string };
+type EnvironmentOwner = { id: string; kind?: string };
+function environmentKey(owner: EnvironmentOwner) {
+  return (owner.kind === "env" ? "work:" : "mcp:") + owner.id;
+}
 const settingsSections = [
   ["models", "モデル"],
   ["mcp", "MCP"],
@@ -269,28 +276,44 @@ export function Settings({
     setDraft((value) => (value ? update(value) : value));
     setDirty(true);
   }
+  function renderEnvironment(
+    owner: EnvironmentOwner,
+    saved?: Record<string, string>,
+  ) {
+    const key = environmentKey(owner);
+    return (
+      <EnvironmentFields
+        draft={environments[key]}
+        saved={saved}
+        onChange={(rows) => {
+          setEnvironments((old) => ({ ...old, [key]: rows }));
+          setDirty(true);
+        }}
+      />
+    );
+  }
   async function persist(value: SettingsInput) {
     const input = structuredClone(value);
     for (const server of [
       ...input.mcp,
       ...(input.workCredentials ?? []).filter((c) => c.kind === "env"),
-    ])
-      if (environments[server.id] !== undefined) {
-        const rows = environments[server.id]!;
-        if (
-          new Set(rows.map((r) => r.name)).size !== rows.length ||
-          rows.some((r) => !r.name)
-        )
-          throw new Error("環境変数の名前を確認してください");
-        server.envKeep = rows
-          .filter((r) => r.value === undefined)
-          .map((r) => r.name);
-        server.env = Object.fromEntries(
-          rows
-            .filter((r) => r.value !== undefined)
-            .map((r) => [r.name, r.value!]),
-        );
-      }
+    ]) {
+      const rows = environments[environmentKey(server)];
+      if (!rows) continue;
+      if (
+        new Set(rows.map((r) => r.name)).size !== rows.length ||
+        rows.some((r) => !r.name)
+      )
+        throw new Error("環境変数の名前を確認してください");
+      server.envKeep = rows
+        .filter((r) => r.value === undefined)
+        .map((r) => r.name);
+      server.env = Object.fromEntries(
+        rows
+          .filter((r) => r.value !== undefined)
+          .map((r) => [r.name, r.value!]),
+      );
+    }
     const result = await api<PublicSettings>("/api/settings", "PUT", input);
     accept(result);
     return result;
@@ -336,7 +359,7 @@ export function Settings({
       <header className="conversation-header">
         <button
           className="mobile-only btn-text theme-secondary btn-sm"
-          aria-label="セッション一覧を開く"
+          aria-label="ナビゲーションを開く"
           aria-controls="sidebar"
           aria-expanded={sidebarOpen}
           onClick={onOpenSidebar}
@@ -1001,11 +1024,7 @@ export function Settings({
                       onToggle={toggle}
                       entries={draft.workCredentials ?? []}
                       saved={saved?.workCredentials ?? []}
-                      environments={environments}
-                      onEnvironments={(id, rows) => {
-                        setEnvironments((old) => ({ ...old, [id]: rows }));
-                        setDirty(true);
-                      }}
+                      renderEnvironment={renderEnvironment}
                       onChange={(workCredentials) =>
                         change((s) => ({ ...s, workCredentials }))
                       }
@@ -1075,8 +1094,7 @@ export function Settings({
                                       onChange={(e) =>
                                         update({
                                           transport: e.target.value as
-                                            | "stdio"
-                                            | "http",
+                                            "stdio" | "http",
                                           auth: "none",
                                         })
                                       }
@@ -1128,119 +1146,12 @@ export function Settings({
                                           }
                                         />
                                       </label>
-                                      <div className="environment-fields settings-span-all">
+                                      <div className="settings-span-all">
                                         <span>環境変数</span>
-                                        {(
-                                          environments[server.id] ??
-                                          Object.entries(
-                                            current?.env ?? {},
-                                          ).map(([name, value]) => ({
-                                            name,
-                                            value,
-                                          })) ??
-                                          []
-                                        ).map(
-                                          (
-                                            row: EnvironmentRow,
-                                            index,
-                                            rows,
-                                          ) => {
-                                            const editRows = (
-                                              next: EnvironmentRow[],
-                                            ) => {
-                                              setEnvironments((v) => ({
-                                                ...v,
-                                                [server.id]: next,
-                                              }));
-                                              setDirty(true);
-                                            };
-                                            return (
-                                              <div
-                                                className="environment-row"
-                                                key={index}
-                                              >
-                                                <input
-                                                  className="form-control mt-1"
-                                                  aria-label={`環境変数名 ${index + 1}`}
-                                                  placeholder="TOKEN"
-                                                  value={row.name}
-                                                  onChange={(e) =>
-                                                    editRows(
-                                                      rows.map((r, i) =>
-                                                        i === index
-                                                          ? {
-                                                              name: e.target
-                                                                .value,
-                                                              value:
-                                                                r.value ?? "",
-                                                            }
-                                                          : r,
-                                                      ),
-                                                    )
-                                                  }
-                                                />
-                                                <input
-                                                  className="form-control mt-1"
-                                                  aria-label={`環境変数の値 ${index + 1}`}
-                                                  type="text"
-                                                  autoComplete="new-password"
-                                                  placeholder="値"
-                                                  value={row.value ?? ""}
-                                                  onFocus={(e) =>
-                                                    e.target.select()
-                                                  }
-                                                  onChange={(e) =>
-                                                    editRows(
-                                                      rows.map((r, i) =>
-                                                        i === index
-                                                          ? {
-                                                              ...r,
-                                                              value:
-                                                                e.target.value,
-                                                            }
-                                                          : r,
-                                                      ),
-                                                    )
-                                                  }
-                                                />
-                                                <button
-                                                  className="btn-text theme-secondary btn-sm"
-                                                  aria-label={`環境変数 ${index + 1} を削除`}
-                                                  onClick={() =>
-                                                    editRows(
-                                                      rows.filter(
-                                                        (_, i) => i !== index,
-                                                      ),
-                                                    )
-                                                  }
-                                                >
-                                                  削除
-                                                </button>
-                                              </div>
-                                            );
-                                          },
+                                        {renderEnvironment(
+                                          server,
+                                          current?.env,
                                         )}
-                                        <button
-                                          className="btn-text theme-secondary btn-sm"
-                                          onClick={() => {
-                                            setEnvironments((v) => ({
-                                              ...v,
-                                              [server.id]: [
-                                                ...(v[server.id] ??
-                                                  Object.entries(
-                                                    current?.env ?? {},
-                                                  ).map(([name, value]) => ({
-                                                    name,
-                                                    value,
-                                                  }))),
-                                                { name: "", value: "" },
-                                              ],
-                                            }));
-                                            setDirty(true);
-                                          }}
-                                        >
-                                          環境変数を追加
-                                        </button>
                                       </div>
                                     </>
                                   ) : (

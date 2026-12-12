@@ -7,9 +7,10 @@ import { test } from "node:test";
 import { chromium, type Browser } from "playwright";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { createServer } from "../../src/server.js";
-import { answer, call, fixture, until } from "../support.js";
+import { call, fixture, until } from "../support.js";
 
 test("the conversation displays live command output and submits a choice without discarding a draft", async (t) => {
+  let resumes = 0;
   const f = await fixture([
     call("bash_start", {
       command:
@@ -30,7 +31,10 @@ test("the conversation displays live command output and submits a choice without
         { stopReason: "toolUse" },
       );
     },
-    answer("選択を受け取りました。"),
+    () => {
+      resumes++;
+      return fauxAssistantMessage("選択を受け取りました。");
+    },
   ]);
   let allowQuestion = false;
   t.after(async () => {
@@ -73,7 +77,11 @@ test("the conversation displays live command output and submits a choice without
     );
     await preview.filter({ hasText: "later-log" }).waitFor();
     allowQuestion = true;
-    const choose = page.getByRole("button", {
+    const question = page.getByRole("group", {
+      name: "どちらを使いますか？",
+      exact: true,
+    });
+    const choose = question.getByRole("radio", {
       name: "指定のブランチ",
       exact: true,
     });
@@ -86,8 +94,65 @@ test("the conversation displays live command output and submits a choice without
     await composer.fill("まだ送らない下書き");
     await page.reload();
     await session.click();
-    await choose.focus();
-    await page.keyboard.press("Enter");
+    const submit = page.getByRole("button", {
+      name: "回答を送信",
+      exact: true,
+    });
+    const original = question.getByRole("radio", {
+      name: "現在のブランチ",
+      exact: true,
+    });
+    const submissions: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((done) => (release = done));
+    await page.route("**/choices", async (route) => {
+      submissions.push(route.request().postData()!);
+      if (submissions.length === 1) {
+        await route.fulfill({
+          status: 503,
+          json: { error: "回答を送信できませんでした" },
+        });
+      } else {
+        await gate;
+        await route.continue();
+      }
+    });
+    try {
+      await choose.waitFor();
+      assert.equal(await submit.isDisabled(), true);
+      assert.equal(await question.locator(":checked").count(), 0);
+      await original.press("Space");
+      await original.press("ArrowDown");
+      assert.equal(await choose.isChecked(), true);
+      assert.equal(await original.isChecked(), false);
+      assert.deepEqual(submissions, []);
+      assert.equal(resumes, 0);
+      await submit.press("Enter");
+      await page
+        .getByRole("alert")
+        .filter({ hasText: "回答を送信できませんでした" })
+        .first()
+        .waitFor();
+      assert.equal(await choose.isChecked(), true);
+      assert.equal(await composer.inputValue(), "まだ送らない下書き");
+      await submit.press("Enter");
+      await until(async () => submissions.length === 2);
+      assert.equal(
+        await page
+          .locator("form")
+          .filter({ has: question })
+          .getByRole("button", { name: "送信中…", exact: true })
+          .isDisabled(),
+        true,
+      );
+      await page.keyboard.press("Enter");
+      assert.deepEqual(
+        JSON.parse(submissions[1]!),
+        JSON.parse(submissions[0]!),
+      );
+    } finally {
+      release();
+    }
     await page.getByText("選択を受け取りました。", { exact: true }).waitFor();
     assert.equal(
       await page.getByText("選択：指定のブランチ", { exact: true }).count(),
@@ -95,6 +160,8 @@ test("the conversation displays live command output and submits a choice without
     );
     assert.equal(await composer.inputValue(), "まだ送らない下書き");
     assert.equal(await choose.count(), 0);
+    assert.equal(resumes, 1);
+    assert.equal(submissions.length, 2);
   } finally {
     await browser?.close();
     await app.close();
