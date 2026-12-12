@@ -157,9 +157,7 @@ export function Skills({
       )}
       {!view && !error && <p role="status">読み込み中…</p>}
       {view && !view.writable && (
-        <p role="alert">
-          Skills を管理するには、サービスを停止してアプリを更新してください
-        </p>
+        <p role="alert">Skills の保存先がありません</p>
       )}
       {view?.busy && (
         <p role="status">

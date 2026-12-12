@@ -28,7 +28,6 @@ test("Auto is configured from saved models and remains selected after an answer 
         key: "fixture-api-token",
       },
     ],
-    defaultModel: connectionId,
     mcp: [],
     instructions: "",
     limits: { modelRequests: 10, runSeconds: 60, commandSeconds: 10 },

@@ -33,7 +33,6 @@ const settings = {
       key: "fixture-generation-key",
     },
   ],
-  defaultModel: autoModel.connectionId,
   mcp: [],
   instructions: "PRIVATE SYSTEM INSTRUCTIONS",
   limits: { modelRequests: 10, runSeconds: 60, commandSeconds: 10 },

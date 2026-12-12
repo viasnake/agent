@@ -4,7 +4,6 @@
 import argparse
 import fcntl
 import grp
-import hashlib
 import ipaddress
 import json
 import os
@@ -51,18 +50,11 @@ SYSTEMCTL = "/usr/bin/systemctl"
 
 
 def install_network_policy(source):
-    template = (source / "egress.nft").read_text()
     destination = ETC / "egress.nft"
     if os.path.lexists(destination):
         trusted(destination)
-        # Only the two previous shipped templates (with and without public SSH).
-        if hashlib.sha256(destination.read_bytes()).hexdigest() in {
-            "d0c8314db56fb96ce5e4e58d0f269dbfb76092aaace35d5dcd4d160fb9612479",
-            "6d57d6950964d2b804e41fa804666337c9dcdb4d0cbbbfdf1be9873168a5b407",
-        }:
-            atomic_write(destination, template)
     else:
-        atomic_write(destination, template)
+        atomic_write(destination, (source / "egress.nft").read_text())
     state = ETC / "egress.d"
     state.mkdir(mode=0o700, exist_ok=True)
     trusted(state)
@@ -418,14 +410,13 @@ def install(args):
         for path in [
             APP,
             NODE,
+            PYTHON,
             ETC,
             SUDOERS,
             LIBEXEC / "agent-work",
             LIBEXEC / "agent-preflight",
         ]:
             trusted(path)
-        if os.path.lexists(PYTHON):
-            trusted(PYTHON)
     else:
         for path in [
             APP,
@@ -472,7 +463,7 @@ def install(args):
         raise RuntimeError("Approved storage changed")
     # Existing data requires already-established owners; never adopt it by recursive chown.
     for user, names in {
-        "agent-control": ["control", "control/secrets"],
+        "agent-control": ["control"],
         "agent-work": ["work", "work/home", "work/tmp", "work/conversations"],
     }.items():
         for name in names:
@@ -502,7 +493,7 @@ def install(args):
     if storage(root) != approved_storage:
         raise RuntimeError("Storage changed while preparing the data directory")
     for user, names in [
-        (control, ["control", "control/secrets"]),
+        (control, ["control"]),
         (work, ["work", "work/home", "work/tmp", "work/conversations"]),
     ]:
         for name in names:
@@ -550,10 +541,6 @@ def install(args):
                 "origins": args.origin
                 or ["http://127.0.0.1:8080", "http://localhost:8080"],
             },
-            "model": None,
-            "mcp": [],
-            "instructions": "",
-            "limits": {},
         }
         atomic_write(ETC / "config.yaml", json.dumps(config, indent=2) + "\n", 0o640)
         os.chown(ETC / "config.yaml", 0, control.pw_gid)

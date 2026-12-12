@@ -61,13 +61,12 @@ export async function fixture(
   options: ServiceOptions & {
     root?: string;
     noModel?: boolean;
-    mcp?: Config["mcp"];
     commandSeconds?: number;
   } = {},
 ) {
   const root =
     options.root ?? (await mkdtemp(join(tmpdir(), "agent-conversation-")));
-  for (const name of ["control", "control/secrets", "work"])
+  for (const name of ["control", "work"])
     await mkdir(join(root, name), { recursive: true, mode: 0o700 });
   const config: Config = {
     schemaVersion: 2,
@@ -77,8 +76,6 @@ export async function fixture(
       port: 8080,
       origins: ["http://127.0.0.1:8080"],
     },
-    model: null,
-    mcp: options.mcp ?? [],
     instructions: "",
     limits: { ...DEFAULT_LIMITS, commandSeconds: options.commandSeconds ?? 10 },
   };

@@ -54,9 +54,8 @@ export class Worktrees {
   }
   private allowedStore(path: string) {
     return (
-      ["shared", "home", "repositories"].some((name) =>
-        within(path, join(this.root, name)),
-      ) || within(path, this.base)
+      ["shared", "home"].some((name) => within(path, join(this.root, name))) ||
+      within(path, this.base)
     );
   }
   private validateTarget(target: Target) {
@@ -131,7 +130,7 @@ export class Worktrees {
       await directory(dirname(target.path));
     }
   }
-  async plan(legacyRepositories: unknown = []): Promise<Target[]> {
+  async plan(): Promise<Target[]> {
     const targets = new Map<string, Target>();
     const stores = new Set<string>();
     const inspectStore = async (store: string) => {
@@ -203,24 +202,7 @@ export class Worktrees {
           await walk(join(path, item.name), session, depth + 1);
       }
     };
-    // Persisted bindings also locate old registrations whose working directory is already gone.
-    for (const repo of z
-      .array(
-        z
-          .object({
-            key: z.string().regex(/^github\.com\/[a-z0-9-]+\/[a-z0-9_.-]+$/),
-          })
-          .passthrough(),
-      )
-      .max(1000)
-      .parse(legacyRepositories)) {
-      if (repo.key.split("/").some((part) => part === "." || part === ".."))
-        throw new Error("Invalid legacy repository key");
-      const store = join(this.root, "repositories", `${repo.key}.git`);
-      if (await directory(store)) await inspectStore(store);
-    }
-    for (const name of ["shared", "home/repos", "repositories"])
-      await walk(join(this.root, name), false);
+    await walk(join(this.root, "shared"), false);
     await directory(dirname(this.base));
     await walk(this.base, true);
     return [...targets.values()].sort((a, b) => b.path.length - a.path.length);

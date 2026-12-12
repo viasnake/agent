@@ -25,7 +25,6 @@ function input(service: Awaited<ReturnType<typeof fixture>>["service"]) {
   return {
     revision: value.revision,
     models: [],
-    defaultModel: null,
     mcp: [],
     instructions: value.instructions,
     limits: value.limits,

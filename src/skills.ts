@@ -108,9 +108,7 @@ export function parseSkill(bytes: Buffer): {
   return { metadata: parsed.data, body: source.slice(match[0].length) };
 }
 
-// Work can read Skills, but only control (or an administrator) can write them.
-// Ancestors remain root-owned. Tests inject a fixture boundary explicitly;
-// no configuration, environment variable or HTTP input can relax this policy.
+// Control owns Skills. Work has read access. Only tests supply a trust boundary.
 export class SkillsLoader {
   readonly root: string;
   constructor(
@@ -125,11 +123,10 @@ export class SkillsLoader {
   }
   private check(info: Stats, directory: boolean, ancestor = false) {
     if (
-      !(
-        ancestor
-          ? [this.trust.ancestorUid ?? this.trust.uid]
-          : [0, this.trust.uid]
-      ).includes(info.uid) ||
+      info.uid !==
+        (ancestor
+          ? (this.trust.ancestorUid ?? this.trust.uid)
+          : this.trust.uid) ||
       info.mode & 0o022 ||
       info.mode & 0o7000 ||
       (directory
@@ -295,17 +292,8 @@ export class SkillsLoader {
     }
     return new Map([...files].sort(([a], [b]) => a.localeCompare(b)));
   }
-  async writable(): Promise<boolean> {
-    return (
-      (await this.validateRoot()) &&
-      (await lstat(this.root)).uid === this.trust.uid
-    );
-  }
   private async assertWritable() {
-    if (!(await this.writable()))
-      failure(
-        "Skills を管理するには、サービスを停止してアプリを更新してください",
-      );
+    if (!(await this.validateRoot())) failure("Skills の保存先がありません");
   }
   private async revision(name: string, expected?: string) {
     skillName.parse(name);

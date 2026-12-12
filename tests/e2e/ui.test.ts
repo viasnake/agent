@@ -152,10 +152,6 @@ printf 'CSV verified'`,
   try {
     await page.goto(origin);
     await page.locator("#message").waitFor();
-    assert.equal(
-      await page.getByText("以前の記録", { exact: true }).count(),
-      0,
-    );
     const bootstrap = await page.request.get(`${origin}/bootstrap.css`);
     assert.equal(bootstrap.status(), 200);
     assert.ok(
@@ -166,10 +162,6 @@ printf 'CSV verified'`,
     );
     await page.locator("#app").waitFor({ state: "visible" });
     assert.equal((await f.service.list()).length, 0);
-    assert.equal(
-      await page.locator('input[type="password"], #login, #logout').count(),
-      0,
-    );
     await mkdir("test-results", { recursive: true });
     assert.equal(await page.locator("select").count(), 0);
     await page.locator("#message").fill("CSV を整形して CSV を返してください");
@@ -430,7 +422,7 @@ printf 'CSV verified'`,
       }),
       answer("Markdown だけを保存しました。\n\n[文章を取得](outputs/note.md)"),
     ]);
-    // A late HTTP response used to overwrite the completed live answer.
+    // A delayed HTTP response must preserve the completed live answer.
     let reloads = 0;
     const countReload = (request: import("playwright").Request) => {
       if (

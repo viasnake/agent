@@ -66,7 +66,6 @@ test("conversation models are account-specific, cached, secret-free and never re
         name: "ChatGPT",
         provider: "openai",
         auth: "oauth",
-        model: "gpt-4.1",
       },
       {
         id: api,
@@ -137,7 +136,6 @@ test("conversation models are account-specific, cached, secret-free and never re
     );
     await f.service.conversationModelOptions();
     assert.equal(calls.length, 2);
-    // A saved legacy selection must not reintroduce a hidden model into the picker.
     const conversation = await f.service.create(
       randomUUID(),
       "retained",

@@ -43,7 +43,6 @@ export function confirmSettingsExit(unsaved: boolean) {
 function editable(s: PublicSettings): SettingsInput {
   return {
     revision: s.revision,
-    defaultModel: s.defaultModel,
     autoModel: s.autoModel
       ? {
           connectionId: s.autoModel.connectionId,
@@ -60,28 +59,15 @@ function editable(s: PublicSettings): SettingsInput {
       kind,
     })),
     models: s.models.map(
-      ({
-        id,
-        provider,
-        model,
-        auth,
-        name,
-        project,
-        location,
-        region,
-        profile,
-        images,
-      }) => ({
+      ({ id, provider, auth, name, project, location, region, profile }) => ({
         id,
         provider,
         name,
-        model,
         auth,
         project,
         location,
         region,
         profile,
-        images,
       }),
     ),
     mcp: s.mcp.map(
@@ -553,7 +539,6 @@ export function Settings({
                                 ...s.models,
                                 { id, provider: "openai", name: "" },
                               ],
-                              defaultModel: s.defaultModel ?? id,
                             }));
                           }}
                         >
@@ -676,7 +661,6 @@ export function Settings({
                                           .value as typeof model.provider;
                                         update({
                                           provider,
-                                          model: undefined,
                                           key: "",
                                           auth:
                                             provider === "github-copilot"
@@ -696,7 +680,6 @@ export function Settings({
                                               ? "us-east-1"
                                               : undefined,
                                           profile: undefined,
-                                          images: undefined,
                                         });
                                       }}
                                     >
@@ -987,10 +970,6 @@ export function Settings({
                                           model.id
                                             ? null
                                             : draft.autoModel,
-                                        defaultModel:
-                                          draft.defaultModel === model.id
-                                            ? null
-                                            : draft.defaultModel,
                                       });
                                       if (login?.modelId === model.id)
                                         setLogin(undefined);

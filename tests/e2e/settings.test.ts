@@ -426,7 +426,6 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
       .getByLabel("API キー", { exact: true })
       .fill("browser-replaced-key");
     await saveSettings(page);
-    assert.equal(f.service.management().models[0]!.model, undefined);
     await page.locator(".settings-disclosure > summary").first().click();
     assert.equal(
       await page.getByLabel("API キー", { exact: true }).isVisible(),

@@ -33,7 +33,6 @@ test("model search focuses immediately and recent choices follow the user across
         key: "fixture-secondary-key",
       },
     ],
-    defaultModel: primary,
     mcp: [],
     instructions: "",
     limits: { modelRequests: 5, runSeconds: 60, commandSeconds: 10 },

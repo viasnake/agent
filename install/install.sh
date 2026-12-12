@@ -90,10 +90,6 @@ else
 fi
 unset NODE_OPTIONS NODE_PATH PYTHONHOME PYTHONPATH
 if [[ "$hot_update" == 1 ]]; then
-  if [[ ! -f /opt/agent/dist/src/deploy.js ]]; then
-    echo 'Install a version with hot update support using --update first' >&2
-    exit 1
-  fi
   if [[ "$(/opt/agent-node/bin/node --version)" != "v$NODE_VERSION" ||
       "$(/opt/agent-python/bin/python3 --version)" != "Python $PYTHON_VERSION" ]]; then
     echo 'Installed runtime versions differ; use a stopped update' >&2
@@ -101,9 +97,7 @@ if [[ "$hot_update" == 1 ]]; then
   fi
 fi
 cd "$source_root"
-# The pinned Node.js already supplies the DOMException used by fetch-blob.
-npm ci --ignore-scripts --no-audit --no-fund --no-update-notifier --no-color 2>&1 |
-  sed -u "/^npm warn deprecated node-domexception@1\.0\.0: Use your platform's native DOMException instead$/d"
+npm ci --ignore-scripts --no-audit --no-fund --no-update-notifier --no-color
 npm --no-update-notifier run build
 if [[ "$build_only" == 1 ]]; then
   echo 'Build complete; no installation or service changes were made'

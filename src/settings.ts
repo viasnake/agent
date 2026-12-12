@@ -16,7 +16,6 @@ import type {
   OAuthCredential,
 } from "@earendil-works/pi-ai";
 import type { Config } from "./config.js";
-import { privateFile } from "./config.js";
 import { DEFAULT_LIMITS } from "./state.js";
 import { AppError } from "./security.js";
 import type {
@@ -45,9 +44,6 @@ export const modelInput = z
       "google-vertex",
       "amazon-bedrock",
     ]),
-    images: z.boolean().optional(),
-    // Legacy model choices remain readable; new entries only configure credentials.
-    model: z.string().trim().min(1).max(200).optional(),
     name: z.string().trim().max(100).optional(),
     key: secret.optional(),
     auth: z.enum(["api_key", "oauth", "adc", "aws"]).optional(),
@@ -202,7 +198,6 @@ export const settingsInput = z
   .object({
     revision: z.number().int().nonnegative(),
     models: z.array(modelInput).max(10),
-    defaultModel: identifier.nullable(),
     autoModel: autoModelInput.nullable().optional(),
     mcp: z.array(mcpInput).max(10),
     workCredentials: z.array(workCredentialInput).max(32).optional(),
@@ -242,8 +237,7 @@ export const settingsInput = z
       new Set(s.models.map((m) => m.id)).size !== s.models.length ||
       new Set(s.mcp.map((m) => m.id)).size !== s.mcp.length ||
       new Set(s.workCredentials?.map((c) => c.id)).size !==
-        (s.workCredentials?.length ?? 0) ||
-      (s.defaultModel && !s.models.some((m) => m.id === s.defaultModel))
+        (s.workCredentials?.length ?? 0)
     )
       ctx.addIssue({
         code: "custom",
@@ -358,7 +352,7 @@ export class SettingsStore {
         ...savedInput,
         models: saved.models.map(({ oauth: _, authVersion: __, ...s }) => s),
         mcp: saved.mcp.map(({ oauth: _, authVersion: __, ...s }) => s),
-        workCredentials: saved.workCredentials?.map((c) =>
+        workCredentials: saved.workCredentials.map((c) =>
           c.kind === "ssh"
             ? { id: c.id, name: c.name, kind: c.kind, privateKey: c.privateKey }
             : c,
@@ -373,7 +367,7 @@ export class SettingsStore {
         workCredentials: await store.mergeCredentials(
           parsed.workCredentials ?? [],
         ),
-        hostId: saved.hostId ? identifier.parse(saved.hostId) : randomUUID(),
+        hostId: identifier.parse(saved.hostId),
         models: parsed.models.map((s, index) => ({
           ...s,
           oauth: saved.models[index]!.oauth,
@@ -385,36 +379,15 @@ export class SettingsStore {
           authVersion: saved.mcp[index]!.authVersion,
         })),
       };
-      if (saved.hostId) store.publish(value);
-      else await store.write(value);
+      store.publish(value);
     } else {
-      let key = "";
-      if (config.model)
-        try {
-          key = await privateFile(config.model.keyFile);
-        } catch {
-          /* Configure missing credentials through the local UI. */
-        }
-      const modelId = config.model ? randomUUID() : null;
       const value: Settings = {
         schemaVersion: 1,
         hostId: randomUUID(),
         revision: 0,
         workCredentials: [],
-        models: config.model
-          ? [{ id: modelId!, provider: "openai", model: config.model.id, key }]
-          : [],
-        defaultModel: modelId,
-        mcp: config.mcp.map((s) => ({
-          ...s,
-          id: randomUUID(),
-          enabled: true,
-          transport: "stdio",
-          url: "",
-          privateHosts: [],
-          auth: "none",
-          clientId: "",
-        })),
+        models: [],
+        mcp: [],
         instructions: config.instructions,
         limits: {
           modelRequests: config.limits.modelRequests,
@@ -453,9 +426,8 @@ export class SettingsStore {
     return this.value.revision;
   }
   modelAvailable(id?: string) {
-    const { models, defaultModel } = this.value;
-    const connection = id ?? defaultModel ?? models[0]?.id;
-    const config = models.find((m) => m.id === connection);
+    const { models } = this.value;
+    const config = id ? models.find((m) => m.id === id) : models[0];
     return !!config && !!modelCredential(config);
   }
   autoModelAvailable() {

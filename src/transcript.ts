@@ -23,12 +23,6 @@ export function recordedMessages(entry: EntryRecord) {
           { message: { ...message, content: message.content.slice(1) }, index },
         ];
       }
-      // Older resumes had no entry marker and consisted solely of this exact instruction.
-      if (
-        (entry.kind === "pi.user" || entry.kind === "agent.skill-input") &&
-        message.content === resumePrompt
-      )
-        return [];
     }
     return [{ message, index }];
   });

@@ -655,9 +655,7 @@ export async function createServer(
   });
   app.put("/api/conversations/:id/model", async (request) => {
     const { id } = identifier.parse(request.params);
-    const { modelId, model, effort } = modelSelection
-      .partial({ model: true })
-      .parse(request.body);
+    const { modelId, model, effort } = modelSelection.parse(request.body);
     return safe(await service.selectModel(id, modelId, model, effort));
   });
   app.post("/api/conversations/:id/messages", async (request, reply) => {

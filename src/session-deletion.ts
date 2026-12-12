@@ -28,58 +28,6 @@ const markerName = "session-deletion.json";
 const stagingName = "conversations-delete.sqlite";
 export const conversationDatabase = "conversations-v1.sqlite";
 
-type RetiredDelivery = { sessionId: string; budgetId: string };
-type RetiredWork = {
-  budgets: { id: string; sourceSessionId: string; sessionIds: string[] }[];
-  commands: RetiredDelivery[];
-  events: RetiredDelivery[];
-  activeEvent?: RetiredDelivery;
-  sources?: string[];
-  checkpoint?: unknown;
-};
-type RetiredKnowledge = { notes: { sources: { sessionId: string }[] }[] };
-
-// These documents are inert. Still erase text derived from deleted sessions when rebuilding the database.
-function forgetRetiredSources(
-  kind: string,
-  value: JsonObject,
-  purged: Set<string>,
-): JsonObject {
-  if (kind === "agent.knowledge") {
-    const { notes } = value as unknown as RetiredKnowledge;
-    return {
-      ...value,
-      notes: notes.filter(
-        (note) => !note.sources.some((source) => purged.has(source.sessionId)),
-      ),
-    };
-  }
-  if (kind === "agent.coordinator") {
-    const {
-      activeEvent,
-      checkpoint: _,
-      ...work
-    } = value as unknown as RetiredWork;
-    const budgets = work.budgets.filter(
-      (budget) =>
-        !purged.has(budget.sourceSessionId) &&
-        !budget.sessionIds.some((id) => purged.has(id)),
-    );
-    const kept = new Set(budgets.map((budget) => budget.id));
-    const keep = (entry: RetiredDelivery) =>
-      !purged.has(entry.sessionId) && kept.has(entry.budgetId);
-    return {
-      ...work,
-      budgets,
-      commands: work.commands.filter(keep),
-      events: work.events.filter(keep),
-      sources: work.sources?.filter((id) => !purged.has(id)) ?? [],
-      ...(activeEvent && keep(activeEvent) ? { activeEvent } : {}),
-    };
-  }
-  return value;
-}
-
 async function syncDirectory(path: string) {
   const directory = await open(path, "r");
   try {
@@ -148,22 +96,20 @@ export async function copyWithoutSession(
   const target = state.conversations.find((item) => item.id === id);
   if (!target) throw new Error("Deletion target is missing");
   target.deletedAt ??= Date.now();
-  target.purgedAt ??= Date.now();
-  const purged = new Set(
-    state.conversations.filter((item) => item.purgedAt).map((item) => item.id),
+  const deleted = new Set(
+    state.conversations.filter((item) => item.deletedAt).map((item) => item.id),
   );
   const retained = new Set(
     state.conversations
-      .filter((item) => !item.purgedAt)
+      .filter((item) => !item.deletedAt)
       .map((item) => item.piId),
   );
   state.conversations = state.conversations.map((item) =>
-    item.purgedAt
+    item.deletedAt
       ? {
           id: item.id,
           piId: item.piId,
           deletedAt: item.deletedAt,
-          purgedAt: item.purgedAt,
           title: "",
           status: "idle",
           detail: "",
@@ -297,8 +243,6 @@ export async function copyWithoutSession(
       present.add(record.id);
       if (record.kind === "agent.conversations")
         stored.value = state as unknown as JsonObject;
-      if (scope.kind === "session")
-        stored.value = forgetRetiredSources(record.kind, stored.value, purged);
       if (record.kind === "agent.memories") {
         const notes = (stored.value as unknown as { notes: Memory[] }).notes;
         stored.value = {
@@ -306,7 +250,7 @@ export async function copyWithoutSession(
           // a consolidated note whose other source session still exists.
           notes: notes.map((note) =>
             [note.source?.sessionId, ...(note.sourceSessionIds ?? [])].some(
-              (sourceId) => sourceId && purged.has(sourceId),
+              (sourceId) => sourceId && deleted.has(sourceId),
             )
               ? { ...note, text: "", deleted: true }
               : note,
@@ -410,9 +354,6 @@ export async function finishDeletion(
           (
             await runner.call(id, "worktrees", {
               operation: "plan",
-              legacyRepositories:
-                state.conversations.find((item) => item.id === id)?.project
-                  ?.repositories ?? [],
             })
           ).data ?? "null",
         ),

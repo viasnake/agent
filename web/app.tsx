@@ -728,7 +728,6 @@ function App() {
     autoAvailable: false,
     autoEfforts: [],
     models: [],
-    initialModel: null,
     recentModels: [],
   });
   const [loadingModelOptions, setLoadingModelOptions] = useState(true);
@@ -737,10 +736,7 @@ function App() {
     modelChoiceId(modelId, model),
   );
   const initialModel =
-    choices.find((choice) => choice.connectionId === modelOptions.initialModel)
-      ?.id ??
-    choices.find((choice) => choice.id !== autoModelChoiceId)?.id ??
-    "";
+    choices.find((choice) => choice.id !== autoModelChoiceId)?.id ?? "";
   const [draftAuto, setDraftAuto] = useState(false);
   const draftModel = draftAuto
     ? autoModelChoiceId
@@ -1252,11 +1248,7 @@ function App() {
     : connectionId === "auto"
       ? autoModelChoiceId
       : connectionId
-        ? modelChoiceId(
-            connectionId,
-            view?.conversation.model ??
-              modelOptions.models.find((m) => m.id === connectionId)?.model,
-          )
+        ? modelChoiceId(connectionId, view?.conversation.model)
         : initialModel;
   const openModelFor = useRef<string | null>(null);
   const resumeLabel =

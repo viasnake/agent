@@ -2,7 +2,7 @@
   "name": "@viasnake/agent",
   "version": "0.2.0",
   "private": true,
-  "agentHotDeployEpoch": 4,
+  "agentHotDeployEpoch": 5,
   "description": "A web-accessible Pi Durable agent for Fedora Cloud Base",
   "type": "module",
   "engines": {

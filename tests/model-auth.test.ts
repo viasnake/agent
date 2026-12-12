@@ -104,7 +104,6 @@ test("connection tests use the real provider model independently of the injected
           ...(auth === "api_key" ? { key: "sk-fixture-api-key" } : {}),
         },
       ];
-      settings.defaultModel = null;
       await f.service.saveSettings(settings);
       if (auth === "oauth") {
         const model = f.service.settings.snapshot().models[0]!;
@@ -356,10 +355,7 @@ test("OpenAI SDK OAuth: browser ownership, PKCE, refresh, restart, disconnect an
       async () => (await f.service.conversation(id)).status === "idle",
     );
     const input = edit(f);
-    input.models = [
-      { id: modelId, provider: "openai", model: "gpt-4.1", auth: "oauth" },
-    ];
-    input.defaultModel = modelId;
+    input.models = [{ id: modelId, provider: "openai", auth: "oauth" }];
     await f.service.saveSettings(input);
     assert.equal(
       (

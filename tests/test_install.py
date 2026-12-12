@@ -113,44 +113,18 @@ class HotUpdateChecks(unittest.TestCase):
 
 
 class SystemChecks(unittest.TestCase):
-    def test_network_update_migrates_only_the_old_stock_policy(self):
+    def test_network_policy_is_installed_once_and_preserves_local_rules(self):
         with tempfile.TemporaryDirectory() as temporary:
             etc = Path(temporary)
-            template = (INSTALL / "egress.nft").read_text()
-            old = """# Reserved public documentation ranges are blocked along with local/private routes.
-define work_uid = @WORK_UID@
-include "/etc/agent/protected-cidrs.nft"
-table inet agent_work {
-  set blocked_v4 {
-    type ipv4_addr
-    flags interval
-    elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4, 240.0.0.0/4 }
-  }
-  chain output {
-    type filter hook output priority 0; policy accept;
-    meta skuid != $work_uid return
-    @DNS_RULES@
-    meta nfproto ipv6 reject
-    ct state established,related accept
-    ip daddr 127.0.0.1 tcp dport 3000-3999 accept
-    ip daddr @blocked_v4 reject
-    ip daddr $protected_cidrs reject
-    tcp dport { 22, 80, 443 } accept
-    reject
-  }
-}
-"""
             policy = etc / "egress.nft"
             protected = etc / "protected-cidrs.nft"
-            protected.write_text("custom protected networks")
             with patch.object(installer, "ETC", etc), patch.object(installer, "trusted"):
-                for stock in [old, old.replace("22, 80, 443", "80, 443")]:
-                    policy.write_text(stock)
-                    installer.install_network_policy(INSTALL)
-                    self.assertEqual(policy.read_text(), template)
-                policy.write_text(old + "# administrator policy\n")
                 installer.install_network_policy(INSTALL)
-                self.assertEqual(policy.read_text(), old + "# administrator policy\n")
+                self.assertEqual(policy.read_bytes(), (INSTALL / "egress.nft").read_bytes())
+                policy.write_text("administrator policy")
+                protected.write_text("custom protected networks")
+                installer.install_network_policy(INSTALL)
+                self.assertEqual(policy.read_text(), "administrator policy")
                 self.assertEqual(protected.read_text(), "custom protected networks")
 
     def test_mount_accepts_root_or_dedicated_storage_without_disk_labels(self):
@@ -226,6 +200,8 @@ table inet agent_work {
                 skill.write_bytes(b"unchanged administrator content")
                 system.skills_directory(path, uid, create=True, gid=gid)
                 chown.assert_not_called()
+                with self.assertRaisesRegex(RuntimeError, "control-owned"):
+                    system.skills_directory(path, uid + 1, create=True, gid=gid)
                 for mode in [0o700, 0o777]:
                     path.chmod(mode)
                     with self.assertRaisesRegex(RuntimeError, "readable"):
@@ -233,41 +209,6 @@ table inet agent_work {
                     self.assertEqual(path.stat().st_mode & 0o777, mode)
                     self.assertEqual(skill.read_bytes(), b"unchanged administrator content")
                 chown.assert_not_called()
-
-    def test_legacy_skills_migration_validates_before_reowning_and_preserves_bytes(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "skills"
-            path.mkdir()
-            path.chmod(0o755)
-            directory = path / "sample"
-            directory.mkdir()
-            directory.chmod(0o755)
-            skill = directory / "SKILL.md"
-            skill.write_bytes(b"unchanged skill")
-            skill.chmod(0o644)
-            original = Path.lstat
-            def legacy_info(current):
-                info = original(current)
-                return os.stat_result((info.st_mode, info.st_ino, info.st_dev,
-                    info.st_nlink, 0, 0, info.st_size, info.st_atime, info.st_mtime, info.st_ctime))
-            with patch.object(system, "trusted"), patch.object(Path, "lstat", legacy_info), patch.object(os, "chown") as chown:
-                system.skills_directory(path, 1234, create=False)
-                chown.assert_not_called()
-                skill.chmod(0o666)
-                with self.assertRaisesRegex(RuntimeError, "Unsafe legacy"):
-                    system.skills_directory(path, 1234, create=True, gid=1234)
-                chown.assert_not_called()
-                skill.chmod(0o644)
-                link = directory / "link"
-                link.symlink_to(skill)
-                with self.assertRaisesRegex(RuntimeError, "Unsafe legacy"):
-                    system.skills_directory(path, 1234, create=True, gid=1234)
-                chown.assert_not_called()
-                link.unlink()
-                system.skills_directory(path, 1234, create=True, gid=1234)
-                self.assertEqual(chown.call_count, 3)
-                chown.assert_called_with(path, 1234, 1234, follow_symlinks=False)
-                self.assertEqual(skill.read_bytes(), b"unchanged skill")
 
     def test_existing_private_data_is_never_reowned_or_erased(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -687,6 +628,7 @@ download_runtime https://example.test/runtime "$2" "$3"
             self.assertEqual((data / "control").stat().st_mode & 0o777, 0o700)
             config_path = paths["ETC"] / "config.yaml"
             config = config_path.read_bytes()
+            self.assertEqual(set(json.loads(config)), {"schemaVersion", "dataRoot", "server"})
             self.assertEqual(json.loads(config)["server"]["host"], "0.0.0.0")
             retained = {
                 data / "control/settings-v1.json": b"fixture private settings",
@@ -737,14 +679,6 @@ download_runtime https://example.test/runtime "$2" "$3"
             self.assertNotIn(
                 "@DATA_ROOT@", (paths["UNITS"] / "agent.service").read_text()
             )
-            # An existing installation can add the dedicated Python without adopting data.
-            paths["PYTHON"].rename(root / "old-python")
-            installer.install(args)
-            self.assertTrue((paths["PYTHON"] / "bin/python3").is_file())
-            self.assertEqual(config_path.read_bytes(), config)
-            self.assertEqual(json.loads(record_path.read_text()), record)
-            for path, content in retained.items():
-                self.assertEqual(path.read_bytes(), content)
 
 
 if __name__ == "__main__":

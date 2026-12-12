@@ -137,7 +137,7 @@ const { WorkerClient } =
 const runner = new WorkerClient(),
   id = randomUUID(),
   parallelId = randomUUID(),
-  secret = `${dataRoot}/control/secrets/guest-test-${id}`,
+  secret = `${dataRoot}/control/guest-test-${id}`,
   probePath = `/run/agent-cgroup-probe-${id}.mjs`,
   unit = `agent-cgroup-probe-${id}`,
   skillDirectory = `${dataRoot}/skills/guest-${id}`;
@@ -155,11 +155,7 @@ try {
     flag: "wx",
     mode: 0o600,
   });
-  await chown(
-    secret,
-    controlUid,
-    Number(command("id", ["-g", "agent-control"])),
-  );
+  await chown(secret, controlUid, installation.controlGid);
   controller = spawn(
     "sudo",
     [
@@ -316,19 +312,13 @@ Path("outputs/skill-check.txt").write_text("work UID only")
     { mode: 0o644, flag: "wx" },
   );
   await chmod(skillScript, 0o644);
-  for (const user of ["agent-control", "agent-work"]) {
-    assert.equal(
-      spawnSync("sudo", ["-u", user, "test", "-r", skillScript]).status,
-      0,
-    );
-    assert.notEqual(
-      spawnSync("sudo", ["-u", user, "test", "-w", skillDirectory]).status,
-      0,
-    );
-    assert.notEqual(
-      spawnSync("sudo", ["-u", user, "test", "-w", skillScript]).status,
-      0,
-    );
+  for (const path of [skillDirectory, skillScript]) {
+    await chown(path, controlUid, installation.controlGid);
+    for (const user of ["agent-control", "agent-work"]) {
+      command("sudo", ["-u", user, "test", "-r", path]);
+      const write = spawnSync("sudo", ["-u", user, "test", "-w", path]);
+      assert.equal(write.status, user === "agent-control" ? 0 : 1);
+    }
   }
   await shell(
     `python3 '${skillScript}' && test "$(cat outputs/skill-check.txt)" = 'work UID only'`,

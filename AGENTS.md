@@ -12,7 +12,10 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
 - Use Japanese for UI and README, English for code, comments and commits. Keep
   user instructions in README.md and contributor constraints here. Avoid
   duplicate examples, design records, progress reports and a separate docs tree.
-  Never commit credentials, live provider responses, dependencies, archives,
+- Describe current behavior only in documentation, comments, prompts and user-facing
+  text. Remove discontinued features together with their code, validation and tests.
+  Add backward compatibility or migration logic only on explicit request.
+- Never commit credentials, live provider responses, dependencies, archives,
   executables, machine state or test evidence.
 - Keep the application independent of the host launcher. No host daemon, automatic
   host startup, remote orchestration, distributed workers, plugin manager,
@@ -24,7 +27,7 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
   image checksums per architecture. Keep guest initialization in `launcher/guest/`.
   Only format a new, signature-free data disk matching both the expected virtio
   serial and VM marker. Never adopt unrelated disks or overwrite an existing VM.
-- Expose one loopback HTTP port. No SSH tunnel or network management daemon.
+- Expose one loopback HTTP port. Manage the VM through virtio-serial.
   Keep VM files, backups and the virtio-serial control socket private. Validate
   instance identity, commands, lengths and checksums. Confirm shutdown before
   backup or deletion. Restore only a complete verified backup of the same architecture.
@@ -78,14 +81,13 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
   per response. Keep IDs in memory. Confirm cleanup on completion, cancellation,
   deadline and shutdown. Never stream raw output to models, storage or browsers.
 - Preserve `control/conversations-v1.sqlite`, `work/conversations/`, shared and
-  home files, legacy bare stores, branches and local edits. Never convert or
-  delete legacy `state.sqlite` or `work/jobs/`. Keep retired documents inert.
+  home files, branches and local edits.
   Use fresh workspaces for forks, edits and regeneration. Preserve original
   history and admitted image bytes. Commit branch metadata and receipts together.
   Branch creation or editing alone cannot start work. Never imply file rollback.
 - Delete sessions only when all execution is idle. Persist deletion intent and
   exact worktree plan before cleanup. Close the Harness. Discover registrations
-  with bounded local reads as work across session, shared, home and legacy stores.
+  with bounded local reads as work in session, shared and home repositories.
   Revalidate paths and registrations on recovery. Reject outside dependents,
   substitutions and unsafe or incomplete discovery. Unregister only session
   targets and remove that workspace as work. Never prune globally or run GC.
@@ -135,8 +137,7 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
   replay. Serve scoped authenticated image URLs, never payloads over SSE.
 - Keep shared Skills only in control-owned `dataRoot/skills` with root-owned
   ancestors and read/execute work access. Validate bounded imports and revision
-  checks under the idle admission lock. Only migrate validated legacy root-owned
-  trees during stopped updates. Never repair unsafe permissions or ownership.
+  checks under the idle admission lock. Reject unsafe permissions or ownership.
   Freeze versions at idle discovery, activate on request through public Pi hooks
   and never replace changed versions on resume. Manual file changes require stop.
 - An ordinary response may propose one verified reusable SKILL.md edit or
@@ -147,10 +148,9 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
 
 ## Credentials and providers
 
-- Store atomic mode-0600 private settings under control. Import config.yaml only
-  if settings-v1.json is absent. Keep server and disk configuration in YAML.
-  Preserve old files including unused UI password files. Only browser Settings
-  responses can display stored secrets. Redact tool results, errors, history and
+- Store private settings atomically under control with mode 0600. Keep server
+  and storage configuration in YAML. Only browser Settings responses can
+  display stored secrets. Redact tool results, errors, history and
   memory. No credential-reading tool. Revision-check edits and rotation, preserve
   unchanged values and never restore revoked credentials from stale state.
 - All sessions share registered work credentials. Reject conflicting names and
@@ -171,7 +171,7 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
   `/etc/agent/protected-cidrs.nft`. Bind expiring single-use callbacks to a
   cookie and exact Host. Only OAuth callback cookies may use SameSite=Lax.
 - Persist connection and model IDs in Pi Documents. Change only idle/interrupted
-  sessions. Preserve legacy selections, using defaultModel only for initial choice.
+  sessions. Store model choices on the conversation and credentials on the connection.
   Never silently substitute credentials or models. For OpenAI and ChatGPT,
   intersect bounded redirect-free account metadata with Pi's chat catalog.
   Cache per credential version and fail closed. Catalog reads cannot infer,

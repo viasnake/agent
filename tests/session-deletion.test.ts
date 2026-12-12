@@ -15,10 +15,9 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { fixture, answer, call, until, TestRunner } from "./support.js";
-import { AgentDoc, defineDoc } from "@earendil-works/pi-durable";
+import { AgentDoc } from "@earendil-works/pi-durable";
 import { requestDeletion } from "../src/session-deletion.js";
-import { hash } from "../src/security.js";
-import { ConversationsDoc, ReceiptDoc } from "../src/state.js";
+import { ReceiptDoc } from "../src/state.js";
 import type { WorkerRequest } from "../src/execution/protocol.js";
 
 test("service termination ignores deletion reopens and settles on normal close", async () => {
@@ -46,171 +45,6 @@ test("service termination ignores deletion reopens and settles on normal close",
     await f.service.close();
   }
   assert.equal(closed, true);
-});
-
-test("older managed conversations reopen as regular sessions and deletion purges their retired data", async () => {
-  let f = await fixture([answer("saved reply")]);
-  try {
-    const former = await f.service.create(randomUUID(), "Saved conversation");
-    const survivor = await f.service.create(randomUUID(), "Other conversation");
-    const { piId } = await f.service.conversation(former.id);
-    const attachment = await f.service.upload(
-      former.id,
-      randomUUID(),
-      "saved.txt",
-      Buffer.from("saved attachment"),
-    );
-    await f.service.send(former.id, randomUUID(), "saved input");
-    await until(
-      async () => (await f.service.conversation(former.id)).status === "idle",
-    );
-    const retiredFields = {
-      coordinatorId: former.id,
-      directiveVersion: 1,
-      controlEpoch: 0,
-      paused: false,
-      budgetId: "related",
-      dispatchSequence: 1,
-    };
-    const work = defineDoc({
-      kind: "agent.coordinator",
-      version: 1,
-      scope: "session",
-      initial: () => ({
-        id: former.id,
-        sequence: 1,
-        inputVersion: 1,
-        paused: false,
-        epoch: 0,
-        budgets: [
-          {
-            id: "related",
-            sourceSessionId: former.id,
-            sessionIds: [survivor.id],
-            objective: "retired-deleted-objective",
-          },
-        ],
-        commands: [
-          {
-            sequence: 1,
-            sessionId: survivor.id,
-            budgetId: "related",
-            text: "retired-deleted-command",
-            directiveVersion: 1,
-            controlEpoch: 0,
-          },
-        ],
-        events: [],
-        sources: [former.id],
-        checkpoint: { text: "retired-deleted-checkpoint", inputVersion: 1 },
-      }),
-      checkpointWhen: () => true,
-    });
-    const knowledge = defineDoc({
-      kind: "agent.knowledge",
-      version: 1,
-      scope: "session",
-      initial: () => ({
-        notes: [] as { body: string; sources: { sessionId: string }[] }[],
-      }),
-      checkpointWhen: () => true,
-    });
-    await f.service.harness.commit(async (tx) => {
-      const state = await tx.doc(ConversationsDoc);
-      Object.assign(
-        state.conversations.find((c) => c.id === former.id)!,
-        {
-          role: "coordinator",
-          budgetId: "related",
-        },
-      );
-      Object.assign(
-        state.conversations.find((c) => c.id === survivor.id)!,
-        retiredFields,
-      );
-      Object.assign(await tx.doc(AgentDoc, piId), {
-        model: { provider: "agent-coordinator", modelId: "faux-1" },
-        extensions: ["coordinator"],
-        tools: { remove: ["write"] },
-      });
-      (await tx.doc(work)).sequence++;
-      (await tx.doc(knowledge)).notes.push(
-        {
-          body: "retired-deleted-old-note",
-          sources: [{ sessionId: former.id }],
-        },
-        {
-          body: "unrelated private note",
-          sources: [{ sessionId: survivor.id }],
-        },
-      );
-    }, ctx);
-    await f.service.harness.commit(async (tx) => {
-      (await tx.doc(knowledge)).notes[0]!.body = "retired-deleted-current-note";
-    }, ctx);
-    await f.service.close();
-
-    f = await fixture(
-      [
-        call("write", {
-          path: "outputs/resumed.txt",
-          content: "regular tools",
-        }),
-        answer("continued"),
-      ],
-      { root: f.root },
-    );
-    const view = await f.service.view(former.id);
-    assert.equal(view.conversation.status, "idle");
-    assert.match(JSON.stringify(view.transcript), /saved reply/);
-    assert.equal(Object.hasOwn(view.conversation, "role"), false);
-    const formerWork = await f.service.view(survivor.id);
-    for (const field of Object.keys(retiredFields))
-      assert.equal(Object.hasOwn(formerWork.conversation, field), false);
-    assert.equal(
-      (await f.service.download(former.id, attachment.path)).toString(),
-      "saved attachment",
-    );
-    assert.equal(formerWork.transcript.length, 0);
-    assert.equal(
-      (await f.service.harness.snapshot(work, ctx))?.commands.length,
-      1,
-    );
-    assert.equal(
-      (await f.service.harness.snapshot(knowledge, ctx))?.notes.length,
-      2,
-    );
-    await f.service.send(former.id, randomUUID(), "explicit new input");
-    await until(
-      async () => (await f.service.conversation(former.id)).status === "idle",
-    );
-    assert.equal(
-      (await f.service.download(former.id, "outputs/resumed.txt")).toString(),
-      "regular tools",
-    );
-
-    await f.service.deleteConversation(former.id);
-    assert.deepEqual(
-      (await f.service.harness.snapshot(knowledge, ctx))?.notes.map(
-        (note) => note.body,
-      ),
-      ["unrelated private note"],
-    );
-    assert.equal(
-      (await f.service.harness.snapshot(work, ctx))?.commands.length,
-      0,
-    );
-    assert.equal((await f.service.view(survivor.id)).transcript.length, 0);
-    await f.service.close();
-    assert.doesNotMatch(
-      (
-        await readFile(join(f.root, "control/conversations-v1.sqlite"))
-      ).toString(),
-      /retired-deleted-/,
-    );
-  } finally {
-    await f.service.close();
-  }
 });
 
 test("purge removes old titles, text, images, memories and all workspace files while preserving unrelated data", async () => {
@@ -298,8 +132,6 @@ test("purge removes old titles, text, images, memories and all workspace files w
     },
     ctx,
   );
-  const legacy = join(f.root, "control/state.sqlite");
-  await writeFile(legacy, "legacy-preserved");
   try {
     await f.service.deleteConversation(target.id);
     await assert.rejects(f.service.memory.save(replay), { statusCode: 410 });
@@ -319,7 +151,6 @@ test("purge removes old titles, text, images, memories and all workspace files w
         /deleted-(?:title|renamed|input|answer|file|memory|image)-/,
       );
     }
-    assert.equal(await readFile(legacy, "utf8"), "legacy-preserved");
     f = await fixture([answer("still usable")], { root: f.root });
     await assert.rejects(
       f.service.create(creation, "deleted-title-unique-marker"),
@@ -519,26 +350,13 @@ test("workspace deletion unlinks session symlinks but refuses a replaced parent"
   }
 });
 
-test("a full legacy receipt map still admits creates, inputs and branches and preserves replay through deletion", async (t) => {
-  const f = await fixture();
+test("request receipts prevent replay after restart and session deletion", async (t) => {
+  const f = await fixture([answer("accepted")]);
   let service = f.service;
   t.after(() => service.close());
-  const old = await service.create(randomUUID(), "old");
-  const oldKey = randomUUID(),
-    newKey = randomUUID(),
+  const newKey = randomUUID(),
     messageKey = randomUUID(),
     forkKey = randomUUID();
-  await service.harness.commit(async (tx) => {
-    const state = await tx.doc(ConversationsDoc);
-    const receipt = { hash: hash({ title: "old" }), id: old.id };
-    const receipts = Object.fromEntries(
-      Array.from({ length: 9999 }, () => [randomUUID(), receipt]),
-    );
-    state.receipts = { ...receipts, [oldKey]: receipt };
-  }, ctx);
-  await service.close();
-  service = (await fixture([answer("accepted")], { root: f.root })).service;
-  assert.deepEqual(await service.create(oldKey, "old"), old);
   const session = await service.create(newKey, "new");
   await service.send(session.id, messageKey, "hello");
   await until(
@@ -556,14 +374,14 @@ test("a full legacy receipt map still admits creates, inputs and branches and pr
     (await service.harness.snapshot(ReceiptDoc, messageKey, ctx))?.id,
     session.id,
   );
-  assert.equal(
-    Object.keys(
-      (await service.harness.snapshot(ConversationsDoc, ctx))!.receipts!,
-    ).length,
-    10000,
+  await service.close();
+  service = (await fixture([], { root: f.root })).service;
+  assert.deepEqual(await service.create(newKey, "new"), session);
+  assert.deepEqual(
+    await service.branch(session.id, forkKey, entry.id, "fork"),
+    fork,
   );
   await service.deleteConversation(session.id);
   await assert.rejects(service.create(newKey, "new"), { statusCode: 410 });
-  assert.deepEqual(await service.create(oldKey, "old"), old);
   await assert.rejects(service.create(messageKey, "new"), { statusCode: 409 });
 });

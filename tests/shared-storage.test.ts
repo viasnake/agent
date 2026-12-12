@@ -14,11 +14,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { defineDoc } from "@earendil-works/pi-durable";
-import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { fauxProvider } from "@earendil-works/pi-ai";
-import { ConversationsDoc } from "../src/state.js";
-import { createServer } from "../src/server.js";
 import { fixture, answer, call, until, TestRunner } from "./support.js";
 
 const exec = promisify(execFile);
@@ -54,7 +50,7 @@ const idle = async (
   id: string,
 ) => until(async () => (await service.conversation(id)).status === "idle");
 
-test("shared absolute paths work across sessions, forks and restart without service-managed Git synchronization", async () => {
+test("shared files and clones survive forks, restart and session deletion", async () => {
   const root = await mkdtemp(join(tmpdir(), "agent-shared-"));
   const source = await sourceRepository(root);
   const shared = join(root, "work/shared");
@@ -151,27 +147,6 @@ test("shared absolute paths work across sessions, forks and restart without serv
     await assert.rejects(
       access(join(root, "work/conversations", fork.id, "repos")),
     );
-    const app = await createServer(service);
-    try {
-      const session = await app.inject({
-        url: "/api/session",
-        headers: { host: "127.0.0.1:8080" },
-      });
-      const headers = {
-        host: "127.0.0.1:8080",
-        cookie: session.headers["set-cookie"]!.toString().split(";")[0]!,
-      };
-      assert.equal(
-        (await app.inject({ url: "/api/repositories", headers })).statusCode,
-        404,
-      );
-      assert.equal(
-        (await app.inject({ url: "/api/projects", headers })).statusCode,
-        404,
-      );
-    } finally {
-      await app.close();
-    }
     await service.deleteConversation(a.id);
     assert.equal(await readFile(note, "utf8"), "reused reference\n");
     assert.equal(await git(repo, "rev-parse", "HEAD"), head);
@@ -184,100 +159,6 @@ test("shared absolute paths work across sessions, forks and restart without serv
     await service.send(b.id, randomUUID(), "reuse after restart");
     await idle(service, b.id);
     assert.equal(await readFile(note, "utf8"), "reused reference\n");
-  } finally {
-    await service.close();
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
-test("existing bare stores, project documents and dirty session worktrees remain untouched by ordinary conversation and reopen", async () => {
-  const root = await mkdtemp(join(tmpdir(), "agent-existing-git-"));
-  const source = await sourceRepository(root);
-  const f = await fixture([answer("conversation still works")], { root });
-  let service = f.service;
-  const LegacyDoc = defineDoc<{ projects: { id: string; name: string }[] }>({
-    kind: "agent.projects",
-    version: 1,
-    scope: "session",
-    initial: () => ({ projects: [] }),
-    checkpointWhen: () => true,
-  });
-  try {
-    const session = await service.create(randomUUID(), "legacy");
-    await f.runner.call(session.id, "init", {});
-    const store = join(root, "work/repositories/github.com/example/one.git");
-    await mkdir(store, { recursive: true });
-    await git(store, "init", "--bare", "--template=");
-    await git(store, "fetch", source, "+refs/heads/*:refs/remotes/origin/*");
-    const path = join(
-      root,
-      "work/conversations",
-      session.id,
-      "repos/example/one",
-    );
-    await mkdir(join(path, ".."), { recursive: true });
-    await git(
-      store,
-      "worktree",
-      "add",
-      "-b",
-      `agent/${session.id}`,
-      path,
-      "refs/remotes/origin/trunk",
-    );
-    await writeFile(join(path, "code.txt"), "uncommitted\n");
-    await git(path, "add", "code.txt");
-    await writeFile(join(path, "untracked.txt"), "keep\n");
-    const status = await git(path, "status", "--porcelain");
-    const head = await git(path, "rev-parse", "HEAD");
-    await service.harness.commit(async (tx) => {
-      const value = {
-        id: randomUUID(),
-        name: "existing metadata",
-        repositories: [
-          {
-            key: "github.com/example/one",
-            remoteUrl: "https://github.com/example/one.git",
-            baseCommit: head,
-          },
-        ],
-      };
-      (await tx.doc(ConversationsDoc)).conversations.find(
-        (record) => record.id === session.id,
-      )!.project = value;
-      (await tx.doc(LegacyDoc)).projects.push({
-        id: value.id,
-        name: value.name,
-      });
-    }, ctx);
-    await rm(source, { recursive: true });
-    await service.send(
-      session.id,
-      randomUUID(),
-      "normal conversation with an unavailable remote",
-    );
-    await idle(service, session.id);
-    assert.equal(await git(path, "status", "--porcelain"), status);
-    assert.equal(await git(path, "rev-parse", "HEAD"), head);
-    await service.close();
-    service = (await fixture([], { root })).service;
-    assert.equal(await git(path, "status", "--porcelain"), status);
-    assert.equal(
-      (await service.harness.snapshot(LegacyDoc, ctx))!.projects[0]!.name,
-      "existing metadata",
-    );
-    await service.deleteConversation(session.id);
-    assert.ok(
-      !(await git(store, "worktree", "list", "--porcelain")).includes(path),
-    );
-    assert.equal(
-      await git(store, "rev-parse", `refs/heads/agent/${session.id}`),
-      head,
-    );
-    assert.equal(
-      (await service.harness.snapshot(LegacyDoc, ctx))!.projects[0]!.name,
-      "existing metadata",
-    );
   } finally {
     await service.close();
     await rm(root, { recursive: true, force: true });

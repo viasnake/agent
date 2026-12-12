@@ -132,15 +132,8 @@ export async function openaiAccountModels(
   return [...new Set(ids)].filter((id) => models.getModel("openai", id));
 }
 
-export async function chatgptTestModel(
-  models: Models,
-  signal: AbortSignal,
-  requested?: string,
-) {
-  const available = await openaiAccountModels(models, signal, "oauth");
-  const selected = requested
-    ? available.find((model) => model === requested)
-    : available[0];
+export async function chatgptTestModel(models: Models, signal: AbortSignal) {
+  const [selected] = await openaiAccountModels(models, signal, "oauth");
   if (!selected) throw new AppError(400, "利用できるモデルがありません");
   return selected;
 }
@@ -191,24 +184,6 @@ export function modelProvider(config: ModelConfig): Provider {
       ? `https://${config.location === "global" ? "" : `${config.location}-`}aiplatform.googleapis.com/v1/projects/${config.project}/locations/${config.location}`
       : `https://bedrock-runtime.${config.region}.${config.region?.startsWith("cn-") ? "amazonaws.com.cn" : "amazonaws.com"}`;
   const models = native.getModels().map((model) => ({ ...model, baseUrl }));
-  // Legacy explicit IDs can name an inference profile outside the SDK catalog.
-  // Such IDs need a separate image declaration; catalog reads never probe credentials.
-  if (config.model && !models.some((model) => model.id === config.model))
-    models.push({
-      id: config.model,
-      name: config.model,
-      provider: native.id,
-      api:
-        config.provider === "google-vertex"
-          ? "google-vertex"
-          : "bedrock-converse-stream",
-      baseUrl,
-      reasoning: false,
-      input: config.images ? ["text", "image"] : ["text"],
-      contextWindow: 32000,
-      maxTokens: 8192,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    });
   return {
     ...native,
     getModels: () => models,

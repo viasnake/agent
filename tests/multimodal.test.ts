@@ -221,7 +221,6 @@ test("provider settings keep credentials private and do not move keys to another
   const initial = settingsInput.parse({
     ...base,
     models: [{ id, provider: "openai", key: "private-fixture-key" }],
-    defaultModel: id,
   });
   await f.service.saveSettings(initial);
   const next = {
@@ -235,8 +234,6 @@ test("provider settings keep credentials private and do not move keys to another
     !JSON.stringify(f.service.management()).includes("private-fixture-key"),
   );
   const options = await f.service.conversationModelOptions();
-  assert.equal("catalogs" in options, false);
-  assert.equal("catalog" in options, false);
   assert.deepEqual(options.models[0]!.catalog, []);
   for (const provider of [
     "anthropic",
@@ -292,7 +289,6 @@ for (const provider of ["google-vertex", "amazon-bedrock"] as const) {
     await f.service.saveSettings({
       ...base,
       models: [model],
-      defaultModel: configId,
     });
     const { id } = await f.service.create(
       randomUUID(),

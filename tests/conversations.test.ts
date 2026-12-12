@@ -29,7 +29,7 @@ import { assertFileDescriptorPath } from "../src/execution/worker.js";
 import { resumePrompt } from "../src/transcript.js";
 import { browseProjectSources } from "../src/project-sources.js";
 
-test("CSV and Markdown use unmodified Pi file/edit/bash tools, outputs are downloadable without registration, and an answered conversation continues", async () => {
+test("CSV and Markdown use unmodified Pi file/edit/bash tools, outputs are downloadable, and an answered conversation continues", async () => {
   const { service, runner, root, faux } = await fixture(csvResponses());
   try {
     const request = randomUUID(),
@@ -199,13 +199,6 @@ test("resume notes retain their author across conversation views, exports and ev
   assert.deepEqual(sources.records, [
     { entryId: resume.id, tool: "user input", output: note },
   ]);
-  await f.service.harness.commit(async (tx) => {
-    await tx.appendEntry(conversation.piId, {
-      kind: "pi.user",
-      model: [{ role: "user", content: resumePrompt, timestamp: Date.now() }],
-    });
-  }, ctx);
-  assert.equal((await f.service.search(id, "外部更新")).matches.length, 0);
   f.faux.setResponses([answer("引用を受け取りました")]);
   await f.service.send(id, randomUUID(), resumePrompt);
   await until(async () => (await f.service.conversation(id)).status === "idle");
@@ -249,7 +242,7 @@ test("command failures and dispatch/time limits do not claim guaranteed success 
   }
 });
 
-test("restart preserves Pi history and work files, leaves legacy DB untouched, and never dispatches until explicit input", async () => {
+test("restart preserves Pi history and work files until explicit continuation", async () => {
   let f = await fixture([
     call("write", { path: "outputs/keep.txt", content: "retained" }),
     answer("保存"),
@@ -257,14 +250,9 @@ test("restart preserves Pi history and work files, leaves legacy DB untouched, a
   const { id } = await f.service.create(randomUUID(), "永続化");
   await f.service.send(id, randomUUID(), "保存");
   await until(async () => (await f.service.conversation(id)).status === "idle");
-  await writeFile(join(f.root, "control/state.sqlite"), "legacy-do-not-open");
   await f.service.close();
   f = await fixture([answer("続き")], { root: f.root });
   try {
-    assert.equal(
-      (await readFile(join(f.root, "control/state.sqlite"))).toString(),
-      "legacy-do-not-open",
-    );
     assert.equal(
       (await f.service.download(id, "outputs/keep.txt")).toString(),
       "retained",
@@ -282,18 +270,27 @@ test("restart preserves Pi history and work files, leaves legacy DB untouched, a
 });
 
 test("configured stdio MCP tool is listed and called using the real official client and server", async () => {
-  const f = await fixture([], {
-    mcp: [
-      {
-        name: "fixture",
-        command: process.execPath,
-        args: [resolve(".test-dist/tests/mcp-server.js")],
-      },
-    ],
-  });
+  const f = await fixture();
   try {
+    const { schemaVersion: _, ...settings } = f.service.settings.public();
+    const serverId = randomUUID();
+    await f.service.saveSettings(
+      settingsInput.parse({
+        ...settings,
+        mcp: [
+          {
+            id: serverId,
+            name: "fixture",
+            enabled: true,
+            transport: "stdio",
+            command: process.execPath,
+            args: [resolve(".test-dist/tests/mcp-server.js")],
+          },
+        ],
+      }),
+    );
     f.faux.setResponses([
-      call(mcpToolName(f.service.settings.snapshot().mcp[0]!.id, "greet"), {
+      call(mcpToolName(serverId, "greet"), {
         name: "Pi",
       }),
       answer("挨拶しました"),
@@ -304,8 +301,10 @@ test("configured stdio MCP tool is listed and called using the real official cli
       async () => (await f.service.conversation(id)).status === "idle",
     );
     assert.match(JSON.stringify(await f.service.view(id)), /Hello Pi/);
-    const { schemaVersion: _, ...settings } = f.service.settings.public();
-    await f.service.saveSettings({ ...settings, mcp: [] });
+    await f.service.saveSettings({
+      ...settings,
+      revision: f.service.settings.revision,
+    });
     const [tool] = (await f.service.usageStatistics({ id }, ctx)).tools;
     assert.equal(tool?.calls, 1);
     assert.equal(tool?.label, "fixture/greet");
@@ -314,7 +313,7 @@ test("configured stdio MCP tool is listed and called using the real official cli
   }
 });
 
-test("downloads reject traversal, absolute paths, symlinks, hardlinks, FIFO and oversized files; normal files need no registry", async () => {
+test("downloads reject traversal, absolute paths, symlinks, hardlinks, FIFO and oversized files", async () => {
   const { service, root } = await fixture();
   try {
     const { id } = await service.create(randomUUID(), "境界");
@@ -733,17 +732,14 @@ test("concurrent work sessions retain their model credentials and cancellation",
           {
             id: first,
             provider: "openai",
-            model: "gpt-4.1",
             key: "fixture-first-secret",
           },
           {
             id: second,
             provider: "openai",
-            model: "gpt-4.1-mini",
             key: "fixture-second-secret",
           },
         ],
-        defaultModel: first,
       }),
     );
     const child = await service.create(

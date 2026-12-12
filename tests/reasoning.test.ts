@@ -29,7 +29,6 @@ test("effort is bound to the response, inherited by forks and cleared independen
   });
   await f.service.saveSettings({
     revision: 0,
-    defaultModel: connection,
     models: [{ id: connection, provider: "openai", key: "test-key" }],
     mcp: [],
     instructions: "",

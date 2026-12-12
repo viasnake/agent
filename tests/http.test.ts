@@ -37,7 +37,7 @@ test("local endpoint configuration rejects public origins and work preview ports
       "http://127.0.0.1:8080",
       "http://[::1]:8080",
     ])
-      assert.equal((await config(origin)).model, null);
+      assert.deepEqual((await config(origin)).server.origins, [origin]);
     for (const origin of [
       "http://0.0.0.0:8080",
       "http://192.168.1.1:8080",
@@ -177,11 +177,6 @@ test("local automatic session, Host/Origin/CSRF, idempotent requests, attachment
     });
     assert.equal(again.json().csrf, session.json().csrf);
     assert.equal(again.headers["set-cookie"], undefined);
-    assert.equal(
-      (await app.inject({ method: "POST", url: "/api/login", headers }))
-        .statusCode,
-      404,
-    );
     assert.equal(
       (
         await app.inject({
@@ -428,7 +423,7 @@ test("local automatic session, Host/Origin/CSRF, idempotent requests, attachment
   }
 });
 
-test("VM forwarding accepts socket peers without registration and preserves browser protections", async () => {
+test("VM forwarding enforces browser protections independently of the socket peer", async () => {
   const f = await fixture();
   f.config.server.host = "0.0.0.0";
   const app = await createServer(f.service);

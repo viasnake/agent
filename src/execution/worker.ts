@@ -466,7 +466,7 @@ export class Worker {
       const worktrees = new Worktrees(this.options.root, id, git, bounded);
       if (operation === "plan")
         return {
-          data: JSON.stringify(await worktrees.plan(args.legacyRepositories)),
+          data: JSON.stringify(await worktrees.plan()),
         };
       await worktrees.remove(args.targets);
       return {};

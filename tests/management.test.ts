@@ -1,3 +1,4 @@
+import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import {
   fauxAssistantMessage,
   fauxToolCall,
@@ -64,7 +65,7 @@ test("Web settings display registered credentials, require CSRF, preserve histor
     [call("bash", { command: "sleep 1; printf done" }), answer("first")],
     {
       modelTest: async (model, key) => {
-        assert.equal(model, "gpt-4.1");
+        assert.equal(model, openaiProvider().getModels()[0]!.id);
         assert.equal(key, "dummy-model-key");
         tested++;
       },
@@ -84,11 +85,9 @@ test("Web settings display registered credentials, require CSRF, preserve histor
       {
         id: modelId,
         provider: "openai",
-        model: "gpt-4.1",
         key: "dummy-model-key",
       },
     ];
-    s.defaultModel = modelId;
     s.instructions = "Updated instruction";
     s.limits.modelRequests = 3;
     assert.equal(
@@ -184,7 +183,7 @@ test("Web settings display registered credentials, require CSRF, preserve histor
     await f.service.close();
   }
 });
-test("model connections save without a model and invalid settings identify the field without exposing values", async () => {
+test("model connections store credentials and report invalid fields without exposing values", async () => {
   const f = await fixture([]);
   const { app, headers } = await http(f.service);
   try {
@@ -197,7 +196,6 @@ test("model connections save without a model and invalid settings identify the f
         key: "dummy-private-key",
       },
     ];
-    settings.defaultModel = null;
     const save = (payload: object) =>
       app.inject({ method: "PUT", url: "/api/settings", headers, payload });
     const saved = await save(settings);
@@ -611,12 +609,10 @@ test("conversation model selection survives restart, preserves history and canno
       {
         id: one,
         provider: "openai",
-        model: "gpt-4.1",
         key: "model-one-secret",
       },
-      { id: two, provider: "openai", model: "faux-1", key: "model-two-secret" },
+      { id: two, provider: "openai", key: "model-two-secret" },
     ];
-    s.defaultModel = one;
     await f.service.saveSettings(s);
     const created = await app.inject({
       method: "POST",
@@ -626,6 +622,7 @@ test("conversation model selection survives restart, preserves history and canno
         requestId: randomUUID(),
         title: "Selected model model-one-secret",
         modelId: two,
+        model: "faux-1",
       },
     });
     const id = created.json().id as string;
@@ -636,7 +633,7 @@ test("conversation model selection survives restart, preserves history and canno
           method: "PUT",
           url: `/api/conversations/${id}/model`,
           headers: { ...headers, "x-csrf-token": "bad" },
-          payload: { modelId: one },
+          payload: { modelId: one, model: "gpt-4.1" },
         })
       ).statusCode,
       403,
@@ -652,7 +649,7 @@ test("conversation model selection survives restart, preserves history and canno
           method: "PUT",
           url: `/api/conversations/${id}/model`,
           headers,
-          payload: { modelId: one },
+          payload: { modelId: one, model: "gpt-4.1" },
         })
       ).statusCode,
       409,
@@ -666,7 +663,7 @@ test("conversation model selection survives restart, preserves history and canno
       method: "PUT",
       url: `/api/conversations/${id}/model`,
       headers,
-      payload: { modelId: one },
+      payload: { modelId: one, model: "gpt-4.1" },
     });
     assert.equal(result.statusCode, 200);
     assert.equal(result.json().conversation.modelConfigId, one);
@@ -702,7 +699,6 @@ test("conversation model selection survives restart, preserves history and canno
     assert.match(JSON.stringify(await f.service.view(id)), /second model/);
     const deleted = input(f.service);
     deleted.models = deleted.models.filter((m) => m.id !== one);
-    deleted.defaultModel = two;
     await f.service.saveSettings(deleted);
     await assert.rejects(
       f.service.send(id, randomUUID(), "must not silently switch"),
@@ -792,7 +788,6 @@ test("one credential connection supports independent conversation models and pre
         key: "connection-secret",
       },
     ];
-    s.defaultModel = connection;
     await f.service.saveSettings(s);
     const first = await f.service.create(
       randomUUID(),
@@ -818,7 +813,6 @@ test("one credential connection supports independent conversation models and pre
       (await f.service.conversation(second.id)).model,
       "gpt-4.1-mini",
     );
-    assert.equal(f.service.settings.snapshot().models[0]!.model, undefined);
     await f.service.selectModel(first.id, connection, "gpt-4.1-mini");
     f.faux.setResponses([answer("continued")]);
     await f.service.send(first.id, randomUUID(), "continue");
@@ -855,7 +849,6 @@ test("one credential connection supports independent conversation models and pre
     );
     const removed = input(f.service);
     removed.models = [];
-    removed.defaultModel = null;
     await f.service.saveSettings(removed);
     await assert.rejects(
       f.service.send(first.id, randomUUID(), "no fallback"),

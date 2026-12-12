@@ -21,16 +21,13 @@ export type Conversation = {
   detail: string;
   updatedAt: number;
   deletedAt?: number;
-  purgedAt?: number;
   parentId?: string;
   forkEntry?: number;
   branchSource?: { entryId: number; mode: "fork" | "edit" | "regenerate" };
   managedProject?: boolean;
   pinned?: boolean;
   archived?: boolean;
-  workspaceCreated?: boolean;
-  // Existing bindings are retained only to recover deletion of their worktrees.
-  project?: { repositories: { key: string }[] };
+  workspaceCreated: boolean;
   modelConfigId?: string;
   model?: string;
   effort?: ModelThinkingLevel;
@@ -66,7 +63,6 @@ export function conversationView(c: Conversation) {
 export type State = {
   schemaVersion: 1;
   conversations: Conversation[];
-  receipts?: Record<string, Receipt>;
   recentModels?: ModelSelection[];
 };
 type Receipt = { hash: string; id: string };
@@ -97,7 +93,6 @@ export function promoteRecentModel(state: State, selection: ModelSelection) {
   state.recentModels = recent;
   return recent;
 }
-// A new database and document kind deliberately leave the former job store untouched.
 export const ConversationsDoc = defineDoc<State>({
   kind: "agent.conversations",
   version: 1,
