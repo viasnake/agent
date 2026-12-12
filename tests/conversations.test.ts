@@ -63,8 +63,11 @@ test("a retried CSV request runs once and a follow-up edits a downloadable Markd
     assert.equal(read?.content.trimEnd(), input.trimEnd());
     const calls = faux.state.callCount;
     await service.send(id, sendId, "CSV を整形して CSV を返して");
-    await assert.rejects(service.send(id, sendId, "changed"), /requestId/);
+    const retried = await service.conversation(id);
+    assert.equal(retried.status, "idle");
+    assert.equal(retried.requests, calls);
     assert.equal(faux.state.callCount, calls);
+    await assert.rejects(service.send(id, sendId, "changed"), /requestId/);
     faux.setResponses([
       call("write", {
         path: "outputs/note.md",
