@@ -44,7 +44,7 @@ func TestProbeStopsOnRejectedNegotiation(t *testing.T) {
 	reader := bufio.NewReader(server)
 	_, err = reader.ReadString('\n')
 	must(t, err)
-	_, err = fmt.Fprintln(server, `{"error":{"class":"GenericError","desc":"negotiation refused"}}`)
+	_, err = fmt.Fprint(server, `{"error":{"class":"GenericError","desc":"negotiation refused"}}`)
 	must(t, err)
 	if err := <-done; err == nil || !strings.Contains(err.Error(), "negotiation refused") {
 		t.Fatalf("lost QMP error: %v", err)

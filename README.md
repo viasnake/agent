@@ -33,7 +33,9 @@ go generate .
 
 `doctor` はディスクを接続せずに QEMU を起動し、仮想化とローカルソケットの通信を確認します。`Acceleration available` に続く `Not initialized` は初回の正常な表示です。失敗した場合は、エラー全文と `qemu-system-x86_64 --version`（Apple Silicon では `qemu-system-aarch64 --version`）の出力を確認してください。
 
-初回はインターネット接続が必要です。`init` は Fedora イメージの SHA-256 を照合し、4 vCPU、メモリ 8 GiB、システム用 32 GiB、データ用 100 GiB の VM を作成します。Node.js と Python の導入、Agent のビルドはゲスト内で行います。ポートを変える場合は初回に `init --port 8081` のように指定します。
+初回はインターネット接続が必要です。Fedora イメージの取得が中断すると、配布元とミラーを切り替えて最大 4 回まで取得を試みます。取得に失敗した場合は、もう一度 `init` を実行すると保存済みの `.part` ファイルから再開します。
+
+`init` は Fedora イメージの SHA-256 を照合し、4 vCPU、メモリ 8 GiB、システム用 32 GiB、データ用 100 GiB の VM を作成します。Node.js と Python の導入、Agent のビルドはゲスト内で行います。ポートを変える場合は初回に `init --port 8081` のように指定します。
 
 ## 使い方
 
@@ -45,7 +47,7 @@ go generate .
 
 以下は実行ファイルに渡すサブコマンドです。VM の保存先は Windows では `%LOCALAPPDATA%\ViasnakeAgent`、macOS では `~/Library/Application Support/ViasnakeAgent` です。ゲスト内のデータは `/srv/agent-data` に保存されます。
 
-- `status` で VM と Web UI を確認し、起動中の VM では `logs` で直近のログを確認できます。初回の導入を中断した場合は `start` で再試行します。
+- `status` で VM と Web UI を確認し、起動中の VM では `logs` で直近のログを確認できます。VM 作成後に初回の導入を中断した場合は `start` で再試行します。
 - 更新前に `stop`、続いて `backup` を実行します。バックアップは認証情報を含み、暗号化されません。`restore <バックアップ名>` は同じ CPU アーキテクチャで VM が存在しない場合に限り復元します。
 - `git pull --ff-only` の後、`launcher/` で生成とビルドをやり直し、新しい実行ファイルで `update` を実行します。ゲスト内のサービスを停止して更新します。アプリだけを更新する場合は、稼働中に `update --hot` を実行できます。インストーラー、ランタイム、保存形式の変更には `update` を使います。
 

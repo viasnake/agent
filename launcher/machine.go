@@ -8,14 +8,12 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
-	"time"
 )
 
 type config struct {
@@ -29,11 +27,6 @@ type platform struct {
 }
 
 const controlSocket = "socket,id=ops,path=agent.sock,server=on,wait=off"
-
-var images = map[string]string{
-	"x86_64":  "50bdc5e70f6a24f540932d15411c1c6ae9fcfa40fb990d876d83c5cc823b2ad0",
-	"aarch64": "1632acc8bc14d45b6c9596a0acc71b070d3748d1abdcf1a519be5c983bb0286c",
-}
 
 func host() (platform, error) {
 	var p platform
@@ -136,48 +129,6 @@ func save(path string, v any) error {
 		return e
 	}
 	return os.WriteFile(path, append(b, '\n'), 0600)
-}
-
-func image(home, arch string) (string, error) {
-	name := "Fedora-Cloud-Base-Generic-45-1.4." + arch + ".qcow2"
-	path := filepath.Join(home, name)
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		if regular(path) {
-			if hash, e := digest(path); e == nil && hash == images[arch] {
-				return path, nil
-			}
-		}
-		return "", fmt.Errorf("invalid cached image, review %s", path)
-	}
-	fmt.Println("Downloading", name)
-	client := http.Client{Timeout: 30 * time.Minute, CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		if r.URL.Scheme != "https" || len(via) > 6 {
-			return errors.New("invalid image redirect")
-		}
-		return nil
-	}}
-	res, e := client.Get("https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/" + arch + "/images/" + name)
-	if e != nil {
-		return "", e
-	}
-	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		return "", errors.New(res.Status)
-	}
-	f, e := os.CreateTemp(home, "image-")
-	if e != nil {
-		return "", e
-	}
-	defer os.Remove(f.Name())
-	h := sha256.New()
-	_, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(res.Body, 1<<30))
-	if e = errors.Join(err, f.Sync(), f.Close()); e != nil {
-		return "", e
-	}
-	if fmt.Sprintf("%x", h.Sum(nil)) != images[arch] {
-		return "", errors.New("Fedora SHA-256 mismatch")
-	}
-	return path, os.Rename(f.Name(), path)
 }
 
 func emptyDisk(id string) []byte {
