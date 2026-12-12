@@ -15,7 +15,7 @@ Usage: bash install/install.sh [options]
   --build-only        Download runtimes and build without sudo or installation
   -h, --help          Show this help without downloading or changing anything
 
-Run as a regular user on prepared Ubuntu Server 26.04. Installation uses sudo
+Run as a regular user on prepared Fedora Cloud Base 45. Installation uses sudo
 for OS dependencies, dedicated runtime deployment and systemd service startup.
 Stop agent.service explicitly before --update. --hot-update requires a running
 installation with hot update support. Storage is never created or mounted.
@@ -61,9 +61,10 @@ if [[ "$build_only" == 0 ]]; then
     echo 'Run without sudo; the installer requests sudo only for system changes' >&2
     exit 1
   fi
+  unset ID VERSION_ID VARIANT_ID
   source /etc/os-release
-  if [[ "$ID" != ubuntu || "$VERSION_ID" != 26.04 || ! -d /run/systemd/system ]]; then
-    echo 'A running Ubuntu Server 26.04 systemd host is required' >&2
+  if [[ "${ID:-}" != fedora || "${VARIANT_ID:-}" != cloud || "${VERSION_ID:-}" != 45 || ! -d /run/systemd/system ]]; then
+    echo 'A running Fedora Cloud Base 45 systemd host is required' >&2
     exit 1
   fi
   if [[ "$hot_update" == 0 ]]; then
@@ -72,8 +73,9 @@ if [[ "$build_only" == 0 ]]; then
       echo 'Stop agent.service explicitly before installation or update' >&2
       exit 1
     fi
-    sudo /usr/bin/apt-get update
-    sudo /usr/bin/apt-get install -y ca-certificates curl xz-utils openssl nftables sudo util-linux procps openssh-client acl
+    sudo /usr/bin/dnf install -y acl ca-certificates /usr/bin/curl git-core gzip \
+      libatomic libselinux-utils libstdc++ nftables \
+      openssh-clients openssl policycoreutils procps-ng shadow-utils sudo tar util-linux xz
   fi
 fi
 if [[ "$hot_update" == 1 ]]; then

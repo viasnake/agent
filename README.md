@@ -2,19 +2,27 @@
 
 ## インストール
 
-Ubuntu Server 26.04 で一般ユーザーとして実行します。
+Windows と macOS では、QEMU で起動した [Fedora Cloud Base 45](https://fedoraproject.org/cloud/download/) のゲスト内にインストールします。Intel / AMD では x86_64、Apple Silicon では aarch64 の QEMU 用 qcow2 を選びます。VM の作成とポート転送はホスト側で設定してください。初回起動前に、作業ファイルや更新時のバックアップを保存できるよう仮想ディスクを拡張し、cloud-init でログイン用の SSH 公開鍵を設定します。
+
+ゲストでは systemd と SELinux（Enforcing）を使用します。保存先は既定で `/srv/agent-data` です。UUID のある永続的な ext4、XFS、Btrfs のルートファイルシステムも使用できます。別のディスクを使う場合はインストール前にマウントしてください。
+
+以前の Ubuntu 環境には `--update` と `--hot-update` を使用できません。既存の環境とデータを保管し、新しい Fedora Cloud ゲストを用意してください。インストーラーは OS やデータを移行しません。
+
+ゲスト内で sudo を使える一般ユーザーとして実行します。
 
 ```sh
-sudo apt-get update
-sudo apt-get install -y git ca-certificates
+sudo dnf install -y git-core ca-certificates
 git clone https://github.com/viasnake/agent.git
 cd agent
 bash install/install.sh
+systemctl is-active agent.service
 ```
 
 ## 接続
 
-別端末からは SSH で転送します。UI に認証がないため、手元の待ち受けは `127.0.0.1` に限定します。
+Web UI にはログイン認証がありません。ゲストのネットワークは外部から直接接続できない構成にし、ホスト側の待ち受けは `127.0.0.1` に限定します。QEMU のユーザーネットワークを使う場合は、起動オプションに `-nic user,hostfwd=tcp:127.0.0.1:8080-:8080` を指定して [http://127.0.0.1:8080](http://127.0.0.1:8080) を開きます。
+
+SSH で接続できる場合は、上記のポート転送の代わりにホストから次のコマンドを実行できます。
 
 ```sh
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8080:127.0.0.1:8080 USER@SERVER
@@ -162,11 +170,20 @@ bash install/install.sh --update
 
 ## テスト
 
+Chromium の実行に必要な共有ライブラリを用意した開発環境で実行します。
+
 ```sh
 export PATH="/opt/agent-node/bin:/opt/agent-python/bin:$PATH"
 npm ci --ignore-scripts --no-audit --no-fund
-npx playwright install --with-deps chromium
+npx playwright install chromium
 npm run verify
+```
+
+実際のユーザー分離、通信制限、cgroup の確認は、インストール済みの使い捨ての Fedora Cloud 45 ゲストで行います。実行中の作業がないことを確認してからサービスを停止します。終了コード 77 は前提条件がそろわず未実施であることを示します。
+
+```sh
+sudo systemctl stop agent.service
+sudo env AGENT_GUEST_TEST=1 /opt/agent-node/bin/node /opt/agent/scripts/guest-test.mjs
 ```
 
 実際に設定したモデルでも並列作業を確認できます。テスト用の新しい会話に送る依頼を用意し、作業対象と合格条件を確認してから実行します。たとえば、依頼には「セッション内に小さな Git リポジトリを作り、コードと README を並列で更新する。境界値のテストを実行し、検証したパッチを残す」と記載します。サービスを起動した状態で実行してください。

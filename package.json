@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "private": true,
   "agentHotDeployEpoch": 4,
-  "description": "A web-accessible Pi Durable agent for prepared Ubuntu systems",
+  "description": "A web-accessible Pi Durable agent for Fedora Cloud Base",
   "type": "module",
   "engines": {
     "node": "26.15.x"

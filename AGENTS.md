@@ -2,8 +2,8 @@
 
 ## Product and scope
 
-This is a single-user, web-accessible Pi Durable application on prepared Ubuntu
-Server 26.04 with systemd. The application has a thin TypeScript HTTP service,
+This is a single-user, web-accessible Pi Durable application on prepared Fedora
+Cloud Base 45 with systemd and SELinux enforcing. The application has a thin TypeScript HTTP service,
 Pi Durable 1.10.0, SQLite and separate control/work users. Machine provisioning,
 virtualization, disks, OS initialization and host networking belong outside this
 repository. Agent does not depend on or invoke a VM manager, including Devbox.
@@ -14,7 +14,7 @@ and cancellation to each admitted session.
 install/install.sh downloads checksum-pinned Node.js 26.15.0 and standalone
 Python 3.14.11 for Agent. Keep them root-owned under /opt/agent-node and
 /opt/agent-python, including preflight checks and work-side PATH. Never depend
-on or replace host Node.js/Python. Ubuntu systemd, nftables, sudo and other
+on or replace host Node.js/Python. Fedora systemd, nftables, sudo and other
 OS utilities remain host dependencies. Build as the invoking regular user;
 use sudo only for OS packages, deployment and service control. --build-only
 must never request sudo or change the installation. Updates preserve settings,
@@ -242,7 +242,7 @@ auto-discover work-owned Skills, or replace a changed version during resume.
   Keep `agentHotDeployEpoch` in `package.json` equal for mutually compatible
   persisted data and configuration; increment it for incompatible changes.
   Require a stopped update for changes to `install/` or the locked Pi Durable
-  package. Use Ubuntu's resolver configuration without modifying it; allow only its DNS
+  package. Use Fedora's resolver configuration without modifying it; allow only its DNS
   addresses on TCP/UDP 53. Apply nftables atomically and fail closed on errors.
 
 Inspect installed SDK exports/declarations before changing integration code.
@@ -430,7 +430,7 @@ provider avoids paid inference. Playwright is a test dependency, not an applicat
 pipeline. Use narrow checks first; tests must prevent concrete failures.
 
 Privileged installation tests require explicit AGENT_GUEST_TEST=1, administrator privileges and a
-dedicated Ubuntu test environment with agent.service explicitly stopped. Live tests require
+dedicated Fedora Cloud Base 45 test environment with agent.service explicitly stopped. Live tests require
 explicit opt-in, a reviewed prompt and private credential file. They never belong
 in default CI. Missing prerequisites are blocked (exit 77), not pass. Report real
 installation, UID/network/cgroup, live-service and model-quality acceptance

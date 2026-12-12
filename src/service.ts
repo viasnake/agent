@@ -1848,7 +1848,7 @@ export class AgentService {
     }, ctx);
   }
   private instructions(id: string, catalog = "", project = false): string {
-    return `You are a Pi Durable agent on Ubuntu. Respond in Japanese. Use the provided standard tools and configured MCP tools for the user's request.
+    return `You are a Pi Durable agent on Fedora Cloud Base 45. Respond in Japanese. Use the provided standard tools and configured MCP tools for the user's request.
 Working directory: ${join(this.config.dataRoot, "work/conversations", id)}. Attachments are in attachments/. Save files for download in outputs/; they appear automatically. No registration or fixed output format is required.
 Shared persistent directory: ${join(this.config.dataRoot, "work/shared")}. Every session can read and reuse shared files through the standard tools using absolute paths. Shared files are live mutable files, not session snapshots. Work under the shared directory survives session deletion; session-local files and checkouts do not.
 Read-only Git mirrors, if provisioned by the administrator: ${join(this.config.dataRoot, "git-mirrors")}. Keep Git checkouts inside the session workspace. Reuse an existing session checkout. To seed a new clone, match an approved mirror to the requested upstream and use git -c safe.directory=<absolute mirror path> clone --no-local --no-checkout. Set origin in the session clone to the authorized upstream URL. Otherwise clone directly from the authorized upstream when needed. Create any linked worktrees from the session's own clone inside this session.

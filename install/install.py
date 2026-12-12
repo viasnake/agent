@@ -1,5 +1,5 @@
 #!/opt/agent-python/bin/python3
-"""Install an application into prepared Ubuntu; never provision the operating system."""
+"""Install an application into prepared Fedora Cloud Base 45; never provision the operating system."""
 
 import argparse
 import fcntl
@@ -8,6 +8,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import platform
 import pwd
 import shutil
 import socket
@@ -103,6 +104,16 @@ def copy_app(source, destination):
         shutil.copyfile(path, destination / name)
 
 
+def restore_labels(*staged):
+    # copytree preserves SELinux labels from the build user's home and /tmp.
+    # Relabel only the new trees, before draining or replacing a live installation.
+    result = subprocess.run(
+        ["/usr/bin/restorecon", "-RF", *staged], timeout=300, check=False
+    )
+    if result.returncode:
+        raise RuntimeError("Could not restore SELinux labels on staged files")
+
+
 def ensure_account(name, home):
     try:
         pwd.getpwnam(name)
@@ -180,10 +191,13 @@ def require_host():
     os.umask(0o022)
     if not Path("/run/systemd/system").is_dir():
         raise RuntimeError("A running systemd host is required")
-    os_release = Path("/etc/os-release").read_text()
-    if "ID=ubuntu\n" not in os_release or 'VERSION_ID="26.04"' not in os_release:
-        raise RuntimeError("Ubuntu Server 26.04 is required")
+    release = platform.freedesktop_os_release()
+    if (release["ID"], release.get("VARIANT_ID"), release.get("VERSION_ID")) != (
+        "fedora", "cloud", "45"
+    ):
+        raise RuntimeError("Fedora Cloud Base 45 is required")
     for binary in [
+        "restorecon",
         "findmnt",
         "nft",
         "sudo",
@@ -315,6 +329,7 @@ def hot_update(source):
     try:
         copy_app(source, staged)
         check_hot_compatibility(APP, staged)
+        restore_labels(staged)
         staged.chmod(0o755)
         print("Waiting up to 60 seconds for Agent work and terminals to finish", flush=True)
         with deployment_connection(uid, 70) as (connection, reader):
@@ -510,6 +525,7 @@ def install(args):
     copy_app(source, staged_app)
     copy_tree(node, staged_node)
     copy_tree(python, staged_python)
+    restore_labels(staged_app, staged_node, staged_python)
     sudoers = (staged_app / "install/agent.sudoers").read_text()
     run("/usr/sbin/visudo", "-cf", str(staged_app / "install/agent.sudoers"))
     # Keep recoverable installation copies. Config, credentials and data are never replaced.
@@ -565,7 +581,7 @@ def install(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="Install Agent into prepared Ubuntu; does not create storage or manage machines."
+        description="Install Agent into prepared Fedora Cloud Base 45; does not create storage or manage machines."
     )
     parser.add_argument("source", help="built application directory")
     parser.add_argument("node", nargs="?", help="extracted Node.js 26.15.0 directory")

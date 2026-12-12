@@ -6,7 +6,7 @@ Wants=network-online.target
 RequiresMountsFor=@DATA_ROOT@
 
 [Service]
-Type=simple
+Type=exec
 User=agent-control
 Group=agent-control
 WorkingDirectory=/opt/agent

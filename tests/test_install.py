@@ -69,6 +69,7 @@ class HotUpdateChecks(unittest.TestCase):
                 run = installer.run
                 for name, value in {
                     "APP": current,
+                    "restore_labels": lambda path: order.append("label"),
                     "trusted": Mock(),
                     "check": Mock(return_value={"controlUid": 1234}),
                     "load_record": Mock(),
@@ -83,12 +84,12 @@ class HotUpdateChecks(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "not drained"):
                         installer.hot_update(source)
                     connection.sendall.assert_called_once_with(b"drain 1\n")
-                    self.assertEqual(order, [])
+                    self.assertEqual(order, ["label"])
                     self.assertEqual((current / "README.md").read_text(), "previous")
                     self.assertEqual(list(root.glob("agent.previous-*")), [])
                 else:
                     installer.hot_update(source)
-                    self.assertEqual(order, ["stop", "start", "ready"])
+                    self.assertEqual(order, ["label", "stop", "start", "ready"])
                     (backup,) = root.glob("agent.previous-*")
                     self.assertEqual((backup / "README.md").read_text(), "previous")
 
@@ -397,6 +398,31 @@ table inet agent_work {
 
 
 class Installation(unittest.TestCase):
+    def test_installer_accepts_only_fedora_cloud_45(self):
+        cloud = {"ID": "fedora", "VERSION_ID": "45", "VARIANT_ID": "cloud"}
+        with (
+            patch.object(os, "geteuid", return_value=0),
+            patch.object(os, "umask"),
+            patch.object(Path, "is_dir", return_value=True),
+            patch.object(installer.platform, "freedesktop_os_release") as release,
+            patch.object(shutil, "which", return_value="/usr/bin/tool") as lookup,
+        ):
+            for other in (
+                {"ID": "ubuntu", "VERSION_ID": "26.04"},
+                {"ID": "fedora", "VERSION_ID": "45"},
+                {**cloud, "ID": "other"},
+                {**cloud, "VARIANT_ID": "server"},
+                {**cloud, "VERSION_ID": "44"},
+            ):
+                release.return_value = other
+                with self.subTest(other=other), self.assertRaisesRegex(
+                    RuntimeError, "Fedora Cloud Base 45"
+                ):
+                    installer.require_host()
+            lookup.assert_not_called()
+            release.return_value = cloud
+            installer.require_host()
+
     def test_origins_match_exact_browser_origins(self):
         for value in [
             "http://localhost:8081",
@@ -633,6 +659,22 @@ download_runtime https://example.test/runtime "$2" "$3"
                     installer.install(args)
                 self.assertFalse(path.exists())
             args.data_dir = str(data)
+            # A failed restorecon must leave all three live paths untouched.
+            with self.assertRaisesRegex(RuntimeError, "SELinux labels"):
+                installer.install(args)
+            for key in ("APP", "NODE", "PYTHON"):
+                self.assertFalse(paths[key].exists())
+            def check_process(command, **kwargs):
+                if command[0] == "/usr/bin/restorecon":
+                    self.assertEqual(command[1], "-RF")
+                    self.assertEqual(
+                        [path.name.split(".next-")[0] for path in command[2:]],
+                        ["agent", "agent-node", "agent-python"],
+                    )
+                    return SimpleNamespace(returncode=0)
+                return process_probe.return_value
+
+            process_probe.side_effect = check_process
             installer.install(args)
             record_path = paths["ETC"] / "installation.json"
             record = json.loads(record_path.read_text())

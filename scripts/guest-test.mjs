@@ -10,6 +10,7 @@ import {
   unlink,
   lstat,
   readdir,
+  realpath,
   readFile,
   rm,
 } from "node:fs/promises";
@@ -35,7 +36,7 @@ if (
   !existsSync("/opt/agent/dist/src/execution/client.js")
 )
   blocked(
-    "Use explicit opt-in as administrator in a dedicated Ubuntu test installation",
+    "Use explicit opt-in as administrator in a dedicated Fedora Cloud Base 45 test installation",
   );
 if (
   spawnSync("systemctl", ["is-active", "--quiet", "agent.service"]).status === 0
@@ -53,6 +54,14 @@ const command = (file, args, options = {}) => {
     throw new Error(`Guest prerequisite or check failed: ${file}`);
   return result.stdout.trim();
 };
+if (command("/usr/bin/getenforce", []) !== "Enforcing")
+  blocked("Run the guest checks with SELinux enforcing");
+command("/usr/bin/matchpathcon", [
+  "-V",
+  "/opt/agent-node/bin/node",
+  await realpath("/opt/agent-python/bin/python3"),
+  "/opt/agent/dist/src/main.js",
+]);
 const uid = (user) => Number(command("/usr/bin/id", ["-u", user]));
 const installation = JSON.parse(
   await readFile("/etc/agent/installation.json", "utf8"),
