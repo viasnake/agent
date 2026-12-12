@@ -123,4 +123,4 @@ if [[ "$update" == 1 ]]; then
 else
   sudo /usr/bin/systemctl enable --now agent.service
 fi
-echo 'Installed. Open the configured local browser URL, using SSH forwarding if needed.'
+echo 'Installed. Open the configured loopback URL in the host browser.'

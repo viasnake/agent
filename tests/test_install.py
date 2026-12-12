@@ -35,9 +35,9 @@ def user(name, uid, gid, home="/nonexistent"):
 
 class HotUpdateChecks(unittest.TestCase):
     def make_app(self, app, marker):
-        for name in ["dist/src", "dist/web", "install", "scripts", "examples", "node_modules"]:
+        for name in ["dist/src", "dist/web", "install", "node_modules"]:
             (app / name).mkdir(parents=True)
-        for name in ["dist/src/main.js", "dist/src/deploy.js", "dist/web/app.js", "README.md"]:
+        for name in ["dist/src/main.js", "dist/src/deploy.js", "dist/web/app.js"]:
             (app / name).write_text(marker)
         (app / "install/agent.service").write_text("unchanged unit")
         (app / "package.json").write_text(json.dumps({"agentHotDeployEpoch": 1}))
@@ -55,13 +55,13 @@ class HotUpdateChecks(unittest.TestCase):
                 order = []
 
                 def clean_stop():
-                    self.assertEqual((current / "README.md").read_text(), "previous")
+                    self.assertEqual((current / "dist/src/main.js").read_text(), "previous")
                     order.append("stop")
 
                 def command(*args):
                     if args[0] == installer.SYSTEMCTL:
                         self.assertEqual(args[1:], ("start", "agent.service"))
-                        self.assertEqual((current / "README.md").read_text(), "next")
+                        self.assertEqual((current / "dist/src/main.js").read_text(), "next")
                         order.append("start")
                         return
                     return run(*args)
@@ -85,13 +85,13 @@ class HotUpdateChecks(unittest.TestCase):
                         installer.hot_update(source)
                     connection.sendall.assert_called_once_with(b"drain 1\n")
                     self.assertEqual(order, ["label"])
-                    self.assertEqual((current / "README.md").read_text(), "previous")
+                    self.assertEqual((current / "dist/src/main.js").read_text(), "previous")
                     self.assertEqual(list(root.glob("agent.previous-*")), [])
                 else:
                     installer.hot_update(source)
                     self.assertEqual(order, ["label", "stop", "start", "ready"])
                     (backup,) = root.glob("agent.previous-*")
-                    self.assertEqual((backup / "README.md").read_text(), "previous")
+                    self.assertEqual((backup / "dist/src/main.js").read_text(), "previous")
 
     def test_incompatible_platform_or_storage_files_require_a_stopped_update(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(installer, "trusted"):
@@ -559,14 +559,13 @@ download_runtime https://example.test/runtime "$2" "$3"
             root = Path(temporary)
             source, node, python = root / "source", root / "node", root / "python"
             source.mkdir()
-            for name in ["dist/src", "dist/web", "node_modules", "examples", "scripts"]:
+            for name in ["dist/src", "dist/web", "node_modules"]:
                 (source / name).mkdir(parents=True)
             for name in [
                 "dist/src/main.js",
                 "dist/web/app.js",
                 "package.json",
                 "package-lock.json",
-                "README.md",
             ]:
                 (source / name).write_text("first version")
             shutil.copytree(
@@ -676,6 +675,11 @@ download_runtime https://example.test/runtime "$2" "$3"
 
             process_probe.side_effect = check_process
             installer.install(args)
+            self.assertEqual(
+                set(path.name for path in paths["APP"].iterdir()),
+                {"dist", "node_modules", "install", "package.json", "package-lock.json"},
+            )
+            self.assertTrue((paths["APP"] / "install/terminal-pty.py").is_file())
             record_path = paths["ETC"] / "installation.json"
             record = json.loads(record_path.read_text())
             self.assertEqual(record["storage"], MOUNT)

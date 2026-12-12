@@ -20,6 +20,20 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: launcher/go.mod
+          cache-dependency-path: launcher/go.sum
+      - name: Test launcher and compile supported hosts
+        working-directory: launcher
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go generate .
+          go test ./...
+          for target in windows/amd64 darwin/arm64 darwin/amd64; do
+            GOOS=${target%/*} GOARCH=${target#*/} go build -trimpath -o "$RUNNER_TEMP/agent-${target/\//-}" .
+          done
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .node-version
@@ -31,7 +45,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y nftables
-          sudo env AGENT_GUEST_TEST=1 unshare --net -- python3 -B scripts/test-egress-kernel.py
+          sudo env AGENT_GUEST_TEST=1 unshare --net -- python3 -B tests/egress-kernel.py
       - name: Test
         run: |
           npm run build

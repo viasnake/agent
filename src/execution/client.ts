@@ -285,7 +285,7 @@ export class WorkerClient implements Runner {
   }
 
   async terminal(io: TerminalIO, signal: AbortSignal): Promise<void> {
-    await trusted("/opt/agent/scripts/terminal-pty.py");
+    await trusted("/opt/agent/install/terminal-pty.py");
     await this.runOperation(signal, (worker) => worker.terminal(io));
   }
 

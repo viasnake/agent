@@ -94,7 +94,7 @@ export class Worker {
       ? "/opt/agent-python/bin/python3"
       : "/usr/bin/python3";
     const helper = fileURLToPath(
-      new URL("../../../scripts/terminal-pty.py", import.meta.url),
+      new URL("../../../install/terminal-pty.py", import.meta.url),
     );
     const child = spawn(python, ["-I", "-B", helper], {
       cwd: environment.HOME,

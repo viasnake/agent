@@ -95,9 +95,9 @@ def copy_tree(source, destination):
 
 
 def copy_app(source, destination):
-    for name in ["dist", "node_modules", "install", "examples", "scripts"]:
+    for name in ["dist", "node_modules", "install"]:
         copy_tree(source / name, destination / name)
-    for name in ["package.json", "package-lock.json", "README.md"]:
+    for name in ["package.json", "package-lock.json"]:
         path = source / name
         if path.is_symlink() or not path.is_file():
             raise RuntimeError("Invalid application input: " + name)
@@ -400,6 +400,7 @@ def install(args):
         "dist/web/app.js",
         "node_modules",
         "install/system.py",
+        "install/terminal-pty.py",
         "package.json",
     ]:
         if not (source / name).exists():
