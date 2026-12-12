@@ -4,7 +4,7 @@ import { lstat, readFile, realpath } from "node:fs/promises";
 import { operationGroup, removeGroup } from "./cgroup.js";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
-import { readInstallation } from "../installation.js";
+import { readInstallation } from "../config/installation.js";
 import { AppError } from "../security.js";
 import {
   commandProgressSchema,
@@ -285,7 +285,7 @@ export class WorkerClient implements Runner {
   }
 
   async terminal(io: TerminalIO, signal: AbortSignal): Promise<void> {
-    await trusted("/opt/agent/scripts/terminal-pty.py");
+    await trusted("/opt/agent/dist/src/execution/terminal-pty.py");
     await this.runOperation(signal, (worker) => worker.terminal(io));
   }
 

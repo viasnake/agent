@@ -1,13 +1,13 @@
 #!/opt/agent-python/bin/python3
-"""Install an application into prepared Ubuntu; never provision the operating system."""
+"""Install an application into prepared Fedora Cloud Base 45; never provision the operating system."""
 
 import argparse
 import fcntl
 import grp
-import hashlib
 import ipaddress
 import json
 import os
+import platform
 import pwd
 import shutil
 import socket
@@ -50,18 +50,11 @@ SYSTEMCTL = "/usr/bin/systemctl"
 
 
 def install_network_policy(source):
-    template = (source / "egress.nft").read_text()
     destination = ETC / "egress.nft"
     if os.path.lexists(destination):
         trusted(destination)
-        # Only the two previous shipped templates (with and without public SSH).
-        if hashlib.sha256(destination.read_bytes()).hexdigest() in {
-            "d0c8314db56fb96ce5e4e58d0f269dbfb76092aaace35d5dcd4d160fb9612479",
-            "6d57d6950964d2b804e41fa804666337c9dcdb4d0cbbbfdf1be9873168a5b407",
-        }:
-            atomic_write(destination, template)
     else:
-        atomic_write(destination, template)
+        atomic_write(destination, (source / "egress.nft").read_text())
     state = ETC / "egress.d"
     state.mkdir(mode=0o700, exist_ok=True)
     trusted(state)
@@ -94,13 +87,23 @@ def copy_tree(source, destination):
 
 
 def copy_app(source, destination):
-    for name in ["dist", "node_modules", "install", "examples", "scripts"]:
+    for name in ["dist", "node_modules", "install"]:
         copy_tree(source / name, destination / name)
-    for name in ["package.json", "package-lock.json", "README.md"]:
+    for name in ["package.json", "package-lock.json"]:
         path = source / name
         if path.is_symlink() or not path.is_file():
             raise RuntimeError("Invalid application input: " + name)
         shutil.copyfile(path, destination / name)
+
+
+def restore_labels(*staged):
+    # copytree preserves SELinux labels from the build user's home and /tmp.
+    # Relabel only the new trees, before draining or replacing a live installation.
+    result = subprocess.run(
+        ["/usr/bin/restorecon", "-RF", *staged], timeout=300, check=False
+    )
+    if result.returncode:
+        raise RuntimeError("Could not restore SELinux labels on staged files")
 
 
 def ensure_account(name, home):
@@ -180,10 +183,13 @@ def require_host():
     os.umask(0o022)
     if not Path("/run/systemd/system").is_dir():
         raise RuntimeError("A running systemd host is required")
-    os_release = Path("/etc/os-release").read_text()
-    if "ID=ubuntu\n" not in os_release or 'VERSION_ID="26.04"' not in os_release:
-        raise RuntimeError("Ubuntu Server 26.04 is required")
+    release = platform.freedesktop_os_release()
+    if (release["ID"], release.get("VARIANT_ID"), release.get("VERSION_ID")) != (
+        "fedora", "cloud", "45"
+    ):
+        raise RuntimeError("Fedora Cloud Base 45 is required")
     for binary in [
+        "restorecon",
         "findmnt",
         "nft",
         "sudo",
@@ -315,6 +321,7 @@ def hot_update(source):
     try:
         copy_app(source, staged)
         check_hot_compatibility(APP, staged)
+        restore_labels(staged)
         staged.chmod(0o755)
         print("Waiting up to 60 seconds for Agent work and terminals to finish", flush=True)
         with deployment_connection(uid, 70) as (connection, reader):
@@ -385,6 +392,7 @@ def install(args):
         "dist/web/app.js",
         "node_modules",
         "install/system.py",
+        "dist/src/execution/terminal-pty.py",
         "package.json",
     ]:
         if not (source / name).exists():
@@ -402,14 +410,13 @@ def install(args):
         for path in [
             APP,
             NODE,
+            PYTHON,
             ETC,
             SUDOERS,
             LIBEXEC / "agent-work",
-            LIBEXEC / "agent-preflight",
+            LIBEXEC / "agent-destinations",
         ]:
             trusted(path)
-        if os.path.lexists(PYTHON):
-            trusted(PYTHON)
     else:
         for path in [
             APP,
@@ -418,9 +425,8 @@ def install(args):
             ETC,
             SUDOERS,
             LIBEXEC / "agent-work",
-            LIBEXEC / "agent-preflight",
+            LIBEXEC / "agent-destinations",
             UNITS / "agent.service",
-            UNITS / "agent-egress.service",
         ]:
             if os.path.lexists(path):
                 raise RuntimeError(
@@ -456,7 +462,7 @@ def install(args):
         raise RuntimeError("Approved storage changed")
     # Existing data requires already-established owners; never adopt it by recursive chown.
     for user, names in {
-        "agent-control": ["control", "control/secrets"],
+        "agent-control": ["control"],
         "agent-work": ["work", "work/home", "work/tmp", "work/conversations"],
     }.items():
         for name in names:
@@ -486,7 +492,7 @@ def install(args):
     if storage(root) != approved_storage:
         raise RuntimeError("Storage changed while preparing the data directory")
     for user, names in [
-        (control, ["control", "control/secrets"]),
+        (control, ["control"]),
         (work, ["work", "work/home", "work/tmp", "work/conversations"]),
     ]:
         for name in names:
@@ -510,8 +516,9 @@ def install(args):
     copy_app(source, staged_app)
     copy_tree(node, staged_node)
     copy_tree(python, staged_python)
-    sudoers = (staged_app / "install/agent.sudoers").read_text()
-    run("/usr/sbin/visudo", "-cf", str(staged_app / "install/agent.sudoers"))
+    restore_labels(staged_app, staged_node, staged_python)
+    sudoers = (staged_app / "install/policy/agent.sudoers").read_text()
+    run("/usr/sbin/visudo", "-cf", str(staged_app / "install/policy/agent.sudoers"))
     # Keep recoverable installation copies. Config, credentials and data are never replaced.
     for target, staged in [
         (APP, staged_app),
@@ -533,27 +540,20 @@ def install(args):
                 "origins": args.origin
                 or ["http://127.0.0.1:8080", "http://localhost:8080"],
             },
-            "model": None,
-            "mcp": [],
-            "instructions": "",
-            "limits": {},
         }
         atomic_write(ETC / "config.yaml", json.dumps(config, indent=2) + "\n", 0o640)
         os.chown(ETC / "config.yaml", 0, control.pw_gid)
     LIBEXEC.mkdir(parents=True, exist_ok=True)
-    for name in ["agent-work", "agent-preflight", "agent-destinations"]:
+    for name in ["agent-work", "agent-destinations"]:
         atomic_write(
             LIBEXEC / name,
-            (APP / "install" / name).read_text().replace("@DATA_ROOT@", str(root)),
+            (APP / "install/libexec" / name).read_text().replace("@DATA_ROOT@", str(root)),
             0o755,
         )
     atomic_write(SUDOERS, sudoers, 0o440)
-    install_network_policy(APP / "install")
-    for name in ["agent.service", "agent-egress.service"]:
-        atomic_write(
-            UNITS / name,
-            (APP / "install" / name).read_text().replace("@DATA_ROOT@", str(root)),
-        )
+    install_network_policy(APP / "install/policy")
+    unit = (APP / "install/systemd/agent.service").read_text()
+    atomic_write(UNITS / "agent.service", unit.replace("@DATA_ROOT@", str(root)))
     run("/usr/bin/systemctl", "daemon-reload")
     # Validate the actual kernel policy before claiming a usable installation.
     from system import egress
@@ -565,7 +565,7 @@ def install(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="Install Agent into prepared Ubuntu; does not create storage or manage machines."
+        description="Install Agent into prepared Fedora Cloud Base 45; does not create storage or manage machines."
     )
     parser.add_argument("source", help="built application directory")
     parser.add_argument("node", nargs="?", help="extracted Node.js 26.15.0 directory")

@@ -14,3 +14,8 @@ coverage/
 test-results/
 playwright-report/
 __pycache__/
+/launcher/agent.tar.gz
+/launcher/agent
+/launcher/agent.exe
+/launcher/launcher
+/launcher/launcher.exe

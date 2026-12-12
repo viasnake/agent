@@ -1,6 +1,6 @@
-import { loadConfig, checkDataRoot } from "./config.js";
-import { AgentService } from "./service.js";
-import { createServer } from "./server.js";
+import { loadConfig, checkDataRoot } from "./config/config.js";
+import { AgentService } from "./app.js";
+import { createServer } from "./http/server.js";
 import { DeploymentGate, listenForDeployment } from "./deploy.js";
 process.umask(0o077);
 const config = await loadConfig(process.argv[2]!);

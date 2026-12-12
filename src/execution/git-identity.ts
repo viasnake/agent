@@ -23,7 +23,7 @@ export const gitIdentityView = z
     revision,
   })
   .strict();
-type Identity = z.infer<typeof gitIdentityView>;
+export type GitIdentity = z.infer<typeof gitIdentityView>;
 const fields = ["name", "email"] as const;
 const exec = promisify(execFile);
 
@@ -70,7 +70,7 @@ export async function gitIdentity(
   environment: Record<string, string>,
   signal: AbortSignal,
   input?: z.infer<typeof gitIdentityInput>,
-): Promise<Identity | { conflict: true }> {
+): Promise<GitIdentity | { conflict: true }> {
   const home = environment.HOME!;
   const primary = join(home, ".gitconfig");
   // Git --global selects XDG only when the home config is absent and XDG exists.
@@ -115,7 +115,7 @@ export async function gitIdentity(
       throw error;
     }
   };
-  const view = (name: string, email: string): Identity => ({
+  const view = (name: string, email: string): GitIdentity => ({
     name,
     email,
     revision: hash([path, name, email]),

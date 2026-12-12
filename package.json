@@ -2,24 +2,24 @@
   "name": "@viasnake/agent",
   "version": "0.2.0",
   "private": true,
-  "agentHotDeployEpoch": 4,
-  "description": "A web-accessible Pi Durable agent for prepared Ubuntu systems",
+  "agentHotDeployEpoch": 5,
+  "description": "A web-accessible Pi Durable agent for Fedora Cloud Base",
   "type": "module",
   "engines": {
     "node": "26.15.x"
   },
   "scripts": {
-    "build": "node scripts/build.mjs --clean && tsc -p tsconfig.build.json && node scripts/build.mjs",
+    "build": "node build.mjs --clean && tsc -p tsconfig.build.json && node build.mjs",
     "check": "tsc --noEmit",
-    "test": "node scripts/build.mjs --clean-tests && tsc -p tsconfig.test.json && node --test --test-concurrency=1 .test-dist/tests/*.test.js",
-    "test:e2e": "node scripts/build.mjs --clean-tests && tsc -p tsconfig.test.json && node --test .test-dist/tests/e2e/*.test.js",
-    "test:guest": "node scripts/guest-test.mjs",
-    "test:live": "node scripts/live-test.mjs",
+    "test": "node build.mjs --prepare-tests && tsc -p tsconfig.test.json && node --test --test-concurrency=1 .test-dist/tests/*/*.test.js",
+    "test:e2e": "node build.mjs --prepare-tests && tsc -p tsconfig.test.json && node --test .test-dist/tests/e2e/*.e2e.js",
+    "test:guest": "node tests/guest.mjs",
+    "test:live": "node tests/live.mjs",
     "verify": "npm run format:check && npm run check && npm run build && npm run test:install && npm test && npm run test:e2e && node dist/src/main.js --help",
     "start": "node dist/src/main.js",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test:install": "python3 -B -m unittest discover -s tests -p \"test_*.py\" && node --check scripts/guest-test.mjs && node --check scripts/live-test.mjs"
+    "test:install": "python3 -B -m unittest discover -s tests -p \"test_*.py\" && node --check tests/guest.mjs && node --check tests/live.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "3.1189.0",
@@ -42,7 +42,6 @@
     "@assistant-ui/react": "0.15.40",
     "@assistant-ui/store": "0.3.26",
     "@assistant-ui/tap": "0.9.28",
-    "@earendil-works/pi-schema": "1.10.0",
     "@radix-ui/react-tabs": "1.2.4",
     "@types/node": "26.6.12",
     "@types/react": "19.3.3",

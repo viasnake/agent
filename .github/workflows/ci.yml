@@ -19,22 +19,45 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: launcher/go.mod
+          cache-dependency-path: launcher/go.sum
+      - name: Test launcher and compile supported hosts
+        working-directory: launcher
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go generate .
+          go test ./...
+          for target in windows/amd64 darwin/arm64 darwin/amd64; do
+            GOOS=${target%/*} GOARCH=${target#*/} go build -trimpath -o "$RUNNER_TEMP/agent-${target/\//-}" .
+          done
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
           cache: npm
-      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build the application from the launcher archive
+        run: |
+          app=$(mktemp -d)
+          tar -xzf launcher/agent.tar.gz -C "$app"
+          (
+            cd "$app"
+            npm ci --ignore-scripts --no-audit --no-fund
+            npm run build
+            node dist/src/main.js --help
+          )
+          mv "$app/node_modules" "$app/dist" .
       - run: npx playwright install chromium
       - name: Test isolated egress policy
         if: inputs.egress_kernel == true
         run: |
           sudo apt-get update
           sudo apt-get install -y nftables
-          sudo env AGENT_GUEST_TEST=1 unshare --net -- python3 -B scripts/test-egress-kernel.py
+          sudo env AGENT_GUEST_TEST=1 unshare --net -- python3 -B tests/egress-kernel.py
       - name: Test
         run: |
-          npm run build
           npm test
           npm run test:e2e
           python3 -B -m unittest discover -s tests -p 'test_*.py'

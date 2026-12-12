@@ -1,0 +1,6 @@
+# Keep workers in the delegated operation cgroup. Fedora's pam_systemd
+# would otherwise move the fixed launcher into a separate logind session.
+Defaults!/usr/local/libexec/agent-work !pam_session
+
+agent-control ALL=(agent-work) NOPASSWD: NOSETENV: /usr/local/libexec/agent-work ""
+agent-control ALL=(root) NOPASSWD: NOSETENV: /usr/local/libexec/agent-destinations ""

@@ -1,0 +1,39 @@
+#cloud-config
+hostname: agent
+ssh_pwauth: false
+disable_root: true
+growpart:
+  mode: auto
+  devices: ["/"]
+resize_rootfs: true
+write_files:
+  - path: /usr/local/libexec/agent-volume
+    permissions: "0755"
+    content: |
+      @VOLUME@
+  - path: /usr/local/libexec/agent-vm
+    permissions: "0755"
+    content: |
+      @CONTROL@
+  - path: /etc/systemd/system/agent-vm.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Agent VM local management
+      After=cloud-final.service
+      [Service]
+      User=fedora
+      UMask=0077
+      ExecStartPre=+/usr/bin/chown fedora /dev/virtio-ports/org.viasnake.agent
+      ExecStart=/usr/bin/bash /usr/local/libexec/agent-vm
+      Restart=on-failure
+      RestartSec=3
+      [Install]
+      WantedBy=cloud-init.target
+runcmd:
+  - |
+    set -eu
+    systemctl mask --now sshd.service
+    systemctl daemon-reload
+    systemctl enable --now --no-block agent-vm.service
+    /usr/bin/bash /usr/local/libexec/agent-volume
