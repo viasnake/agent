@@ -1,19 +1,31 @@
 # Agent
 
-Windows または macOS の QEMU で Fedora Cloud Base 45 を起動し、[http://127.0.0.1:8080](http://127.0.0.1:8080) をブラウザーで開きます。
+[初回セットアップ](#初回セットアップ) · [更新](#更新) · [バックアップと復元](#バックアップと復元) · [トラブル対応](#トラブル対応)
 
-Web UI にログイン認証はありません。信頼できる個人端末で使用し、ホストのループバック以外には公開しないでください。
+## 起動と停止
 
-## 初回起動
+`agent/launcher` で実行します。ブラウザーを閉じても VM は動き続けます。
 
-Git と Go 1.26 以上を用意し、QEMU と `qemu-img` に PATH を通します。
+**停止するときは、作業を保存して `stop` を実行し、`status` で `Stopped` を確認します。**
 
-| ホスト                         | 準備                                                                                                                                                                                                         |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Windows x64                    | 「Windows ハイパーバイザー プラットフォーム」を有効にして再起動し、`winget install --id SoftwareFreedomConservancy.QEMU --exact` で QEMU をインストールします。通常の配置先は `C:\Program Files\qemu` です。 |
-| macOS（Apple Silicon / Intel） | `brew install qemu` で QEMU をインストールします。仮想化には HVF を使います。                                                                                                                                |
+| 操作                  | Windows（PowerShell） | macOS             |
+| --------------------- | --------------------- | ----------------- |
+| 起動                  | `.\agent.exe start`   | `./agent start`   |
+| 停止                  | `.\agent.exe stop`    | `./agent stop`    |
+| 状態確認              | `.\agent.exe status`  | `./agent status`  |
+| 再起動                | `.\agent.exe restart` | `./agent restart` |
+| ログ確認（VM 起動中） | `.\agent.exe logs`    | `./agent logs`    |
+| ヘルプ                | `.\agent.exe help`    | `./agent help`    |
 
-両 OS とも、まずソースを取得してアプリのアーカイブを生成します。
+- ブラウザーを開き直すには `status` で表示される URL を使います。既定は [http://127.0.0.1:8080](http://127.0.0.1:8080) です。
+- ブラウザーの自動起動を省くには `init`、`start`、`restart` に `--no-open` を付けます。
+
+## 初回セットアップ
+
+Git、Go 1.26 以上、インターネット接続を用意します。QEMU のインストール先を PATH に追加し、`qemu-img` と `qemu-system-x86_64`（Apple Silicon では `qemu-system-aarch64`）を使えるようにします。
+
+- **Windows x64** では「Windows ハイパーバイザー プラットフォーム」を有効にして再起動し、`winget install --id SoftwareFreedomConservancy.QEMU --exact` を実行します。標準のインストール先は `C:\Program Files\qemu` です。
+- **macOS（Apple Silicon / Intel）** では `brew install qemu` を実行します。
 
 ```sh
 git clone https://github.com/viasnake/agent.git
@@ -21,36 +33,64 @@ cd agent/launcher
 go generate .
 ```
 
-`go generate .` は Git の `HEAD` から Agent のビルドとインストールに必要なファイルを取り出します。`go build` がそのアーカイブを実行ファイルに埋め込みます。アプリ側の未コミットの変更は含まれません。
+| 順序               | Windows（PowerShell）               | macOS                           |
+| ------------------ | ----------------------------------- | ------------------------------- |
+| 1. ビルド          | `go build -trimpath -o agent.exe .` | `go build -trimpath -o agent .` |
+| 2. 動作確認        | `.\agent.exe doctor`                | `./agent doctor`                |
+| 3. VM の作成と起動 | `.\agent.exe init`                  | `./agent init`                  |
 
-| 操作             | PowerShell                          | macOS                           |
-| ---------------- | ----------------------------------- | ------------------------------- |
-| ビルド           | `go build -trimpath -o agent.exe .` | `go build -trimpath -o agent .` |
-| 仮想化の確認     | `.\agent.exe doctor`                | `./agent doctor`                |
-| VM の作成と起動  | `.\agent.exe init`                  | `./agent init`                  |
-| 2 回目以降の起動 | `.\agent.exe start`                 | `./agent start`                 |
-| 終了             | `.\agent.exe stop`                  | `./agent stop`                  |
+`doctor` で `Acceleration available` に続いて `Not initialized` が表示されたら、`init` に進みます。2 回目からは `start` を使います。
 
-`doctor` はディスクを接続せずに QEMU を起動し、仮想化とローカルソケットの通信を確認します。`Acceleration available` に続く `Not initialized` は初回の正常な表示です。失敗した場合は、エラー全文と `qemu-system-x86_64 --version`（Apple Silicon では `qemu-system-aarch64 --version`）の出力を確認してください。
+- `init` で Fedora Cloud 45 の VM を作成します。仮想ディスクはシステム用 32 GiB、データ用 100 GiB です。
+- CPU、メモリ（MiB）、ポートの既定値は `--cpus 4 --memory 8192 --port 8080` です。変更する場合は `init` に指定します。ポートは 3000～3999 を除く 1024～65535 から選びます。
 
-初回はインターネット接続が必要です。Fedora イメージの取得が中断すると、配布元とミラーを切り替えて最大 4 回まで取得を試みます。取得に失敗した場合は、もう一度 `init` を実行すると保存済みの `.part` ファイルから再開します。
+### モデルの設定
 
-`init` は Fedora イメージの SHA-256 を照合し、4 vCPU、メモリ 8 GiB、システム用 32 GiB、データ用 100 GiB の VM を作成します。Node.js と Python の導入、Agent のビルドはゲスト内で行います。ポートを変える場合は初回に `init --port 8081` のように指定します。
+「設定」→「モデル」で接続を登録し、チャットまたはプロジェクトの入力欄でモデルと推論強度を選びます。`Auto` では短い依頼文とルールの条件が Cloudflare Workers AI に送信される場合があります。
 
-## 使い方
+Web UI は認証なしで開けます。個人端末のループバックでのみ使い、作業用の認証情報は Agent に許可するものだけを登録してください。
 
-起動するとブラウザーが開きます。「設定」→「モデル」で接続を登録し、チャットまたはプロジェクトの入力欄でモデルと推論強度を選びます。応答には選んだ接続を使います。`Auto` を選ぶと、振り分けのために短い依頼文とルールの条件を Cloudflare Workers AI に送る場合があります。
+## 更新
 
-作業用の認証情報やターミナルでログインした CLI は Agent からも使用できます。共有してよい権限だけを設定してください。Git の作業にはセッションごとの clone を使います。
+1. VM を停止して[バックアップ](#バックアップと復元)を取ります。`--hot` の場合は起動したまま手順 2 に進みます。
+2. `git switch master` → `git pull --ff-only` → `go generate .` の順に実行します。
+3. [初回セットアップ](#初回セットアップ)の「ビルド」だけを再実行し、次のコマンドで更新します。
 
-## 保守
+| 更新方法               | Windows（PowerShell）      | macOS                  |
+| ---------------------- | -------------------------- | ---------------------- |
+| 通常の更新             | `.\agent.exe update`       | `./agent update`       |
+| 互換性のあるアプリのみ | `.\agent.exe update --hot` | `./agent update --hot` |
 
-以下は実行ファイルに渡すサブコマンドです。VM の保存先は Windows では `%LOCALAPPDATA%\ViasnakeAgent`、macOS では `~/Library/Application Support/ViasnakeAgent` です。ゲスト内のデータは `/srv/agent-data` に保存されます。
+更新後は表示された URL を開きます。`--hot` で通常の更新を求められた場合は、手順 1 から `--hot` を付けずに実行します。
 
-- `status` で VM と Web UI の状態を確認できます。ゲストが導入や起動の失敗を返すと、ランチャーは直近のログを表示します。VM の起動中は `logs` でも確認できます。
-- VM 作成後に初回の導入を中断した場合は `start` で再試行します。初回の通信制限の設定（`nft`）で失敗した場合は、すでにインストール情報があるため、修正版をビルドして `update` を実行します。VM の再作成は不要です。
-- 更新前に `stop`、続いて `backup` を実行します。バックアップは認証情報を含み、暗号化されません。`restore <バックアップ名>` は同じ CPU アーキテクチャで VM が存在しない場合に限り復元します。
-- `git pull --ff-only` の後、`launcher/` で生成とビルドをやり直し、新しい実行ファイルで `update` を実行します。ゲスト内のサービスを停止して更新します。アプリだけを更新する場合は、稼働中に `update --hot` を実行できます。インストーラー、ランタイム、保存形式の変更には `update` を使います。
+## バックアップと復元
+
+VM を停止して `backup` を実行し、表示された保存先を確認します。**バックアップは認証情報を含み、暗号化されません。** 本人だけがアクセスできる場所に保管してください。
+
+| 操作         | Windows（PowerShell）                        | macOS                                    |
+| ------------ | -------------------------------------------- | ---------------------------------------- |
+| バックアップ | `.\agent.exe backup`                         | `./agent backup`                         |
+| 復元         | `.\agent.exe restore backup-20261201-120000` | `./agent restore backup-20261201-120000` |
+
+復元先は同じ CPU アーキテクチャで VM がない環境に限ります。保存先にバックアップを置き、例の `backup-20261201-120000` を実際のフォルダー名に置き換えます。復元後に `start` を実行します。
+
+- Windows の保存先は `%LOCALAPPDATA%\ViasnakeAgent`、macOS は `~/Library/Application Support/ViasnakeAgent` です。
+- VM は保存先の `vm` フォルダーにあります。ゲスト内の作業データは `/srv/agent-data` にあります。
+
+### VM の削除
+
+**VM 内のデータもすべて削除されます。** 停止とバックアップの完了を確認し、Windows では `.\agent.exe destroy --yes`、macOS では `./agent destroy --yes` を実行します。バックアップは残ります。
+
+## トラブル対応
+
+| 状況                                          | 操作                                                                              |
+| --------------------------------------------- | --------------------------------------------------------------------------------- |
+| Fedora のダウンロードが中断した               | 同じオプションで `init` を再実行します。                                          |
+| VM 作成後にインストールを中断した             | `start` で再開します。                                                            |
+| 初回セットアップで `/usr/sbin/nft` が失敗した | [通常の更新](#更新)を実行します。VM は残してください。                            |
+| VM は動いているが Web UI が開かない           | `logs` で直近のエラーを確認します。                                               |
+| QEMU が起動しない、または VM の応答がない     | `doctor` を実行し、保存先の `vm/qemu.log` と `vm/console.log` を確認します。      |
+| `shutdown not confirmed` と表示された         | `status` を再確認し、`Stopped` になるまでバックアップや削除を行わないでください。 |
 
 ## テスト
 
