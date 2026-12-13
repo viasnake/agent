@@ -17,13 +17,15 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
   Add backward compatibility or migration logic only on explicit request.
 - Never commit credentials, live provider responses, dependencies, archives,
   executables, machine state or test evidence.
-- Keep the application independent of the host launcher. No host daemon, automatic
-  host startup, remote orchestration, distributed workers, plugin manager,
+- Keep the application independent of the host launcher. No host daemon,
+  remote orchestration, distributed workers, plugin manager,
   service-specific connectors or second workflow engine.
 
 ## Host and deployment
 
-- `launcher/` is the Go CLI. Use WHPX on Windows and HVF on macOS. Pin Fedora
+- `launcher/` contains the Rust CLI and desktop app. Both use the same VM
+  library and exclusive lock. User login startup is opt-in. Closing the app
+  never stops the VM. Use WHPX on Windows and HVF on macOS. Pin Fedora
   image checksums per architecture. Keep guest initialization in `launcher/guest/`.
   Only format a new, signature-free data disk matching both the expected virtio
   serial and VM marker. Never adopt unrelated disks or overwrite an existing VM.
@@ -212,7 +214,7 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
 ## Verification
 
 Follow README.md for local commands. Use focused regression tests and faux
-providers. Keep one Linux CI job for Go tests and target compilation, Node,
+providers. Keep one Linux CI job for Rust tests and target checks, Node,
 browser and installer tests. Build only as needed for tests. No separate format
 or syntax jobs or evidence uploads. Keep local evidence in ignored test-results/.
 

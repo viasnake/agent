@@ -4,7 +4,19 @@
 
 ## 起動と停止
 
-`agent/launcher` で実行します。ブラウザーを閉じても VM は動き続けます。
+### 管理アプリ
+
+Windows は `agent-gui.exe`、macOS は `agent-gui` を開きます。
+
+- 「仮想マシン」で「起動して開く」を選ぶと、VM の準備ができてからブラウザーが開きます。「起動のみ」ではブラウザーは開きません。
+- 停止するときは、作業を保存して「停止…」→「実行」を選び、「停止中」を確認します。「状態を確認」で VM と Web UI の状態を再取得できます。
+- ウィンドウを閉じた後は、Windows の通知領域または macOS のメニューバーから管理画面を開けます。「管理アプリを終了」を選んでも VM は動き続けます。
+- 「設定」→「ログイン時の動作」で「起動しない」（初期値）、「管理アプリのみ」、「VM も起動」を選びます。次回ログイン時に反映されます。自動起動ではブラウザーは開きません。実行ファイルを移動する前に「起動しない」に戻してください。
+- CPU とメモリは VM を停止して「設定」→「リソース」で変更します。ポートは初回作成時に指定します。
+
+### コマンドライン
+
+以下のコマンドは `agent/launcher/target/release` で実行します。
 
 **停止するときは、作業を保存して `stop` を実行し、`status` で `Stopped` を確認します。**
 
@@ -22,7 +34,7 @@
 
 ## 初回セットアップ
 
-Git、Go 1.26 以上、インターネット接続を用意します。QEMU のインストール先を PATH に追加し、`qemu-img` と `qemu-system-x86_64`（Apple Silicon では `qemu-system-aarch64`）を使えるようにします。
+Git、Rust 1.96 以上（Cargo を含む）、インターネット接続を用意します。QEMU のインストール先を PATH に追加し、`qemu-img` と `qemu-system-x86_64`（Apple Silicon では `qemu-system-aarch64`）を使えるようにします。
 
 - **Windows x64** では「Windows ハイパーバイザー プラットフォーム」を有効にして再起動し、`winget install --id SoftwareFreedomConservancy.QEMU --exact` を実行します。標準のインストール先は `C:\Program Files\qemu` です。
 - **macOS（Apple Silicon / Intel）** では `brew install qemu` を実行します。
@@ -30,14 +42,16 @@ Git、Go 1.26 以上、インターネット接続を用意します。QEMU の�
 ```sh
 git clone https://github.com/viasnake/agent.git
 cd agent/launcher
-go generate .
+cargo build --release --locked
+cd target/release
 ```
 
-| 順序               | Windows（PowerShell）               | macOS                           |
-| ------------------ | ----------------------------------- | ------------------------------- |
-| 1. ビルド          | `go build -trimpath -o agent.exe .` | `go build -trimpath -o agent .` |
-| 2. 動作確認        | `.\agent.exe doctor`                | `./agent doctor`                |
-| 3. VM の作成と起動 | `.\agent.exe init`                  | `./agent init`                  |
+管理アプリでは「動作確認」を実行し、「作成して起動」を選びます。すでに VM がある場合は「起動して開く」を選びます。
+
+| 操作 | Windows（PowerShell） | macOS |
+| --- | --- | --- |
+| 動作確認 | `.\agent.exe doctor` | `./agent doctor` |
+| VM の作成と起動 | `.\agent.exe init` | `./agent init` |
 
 `doctor` で `Acceleration available` に続いて `Not initialized` が表示されたら、`init` に進みます。2 回目からは `start` を使います。
 
@@ -53,8 +67,8 @@ Web UI は認証なしで開けます。個人端末のループバックでの�
 ## 更新
 
 1. VM を停止して[バックアップ](#バックアップと復元)を取ります。`--hot` の場合は起動したまま手順 2 に進みます。
-2. `git switch master` → `git pull --ff-only` → `go generate .` の順に実行します。
-3. [初回セットアップ](#初回セットアップ)の「ビルド」だけを再実行し、次のコマンドで更新します。
+2. 管理アプリを終了します。`agent/launcher` で `git switch master` → `git pull --ff-only` → `cargo build --release --locked` の順に実行します。ビルドには Git の HEAD のアプリが含まれます。
+3. `target/release` の管理アプリで「保守」→「通常の更新…」または「アプリのみ更新…」を選びます。コマンドラインでは次のコマンドを使用します。
 
 | 更新方法               | Windows（PowerShell）      | macOS                  |
 | ---------------------- | -------------------------- | ---------------------- |
@@ -65,7 +79,7 @@ Web UI は認証なしで開けます。個人端末のループバックでの�
 
 ## バックアップと復元
 
-VM を停止して `backup` を実行し、表示された保存先を確認します。**バックアップは認証情報を含み、暗号化されません。** 本人だけがアクセスできる場所に保管してください。
+管理アプリでは VM を停止して「保守」→「バックアップを作成」を選びます。復元するときは「保守」でバックアップ名の横の「復元…」を選びます。**バックアップは認証情報を含み、暗号化されません。** 本人だけがアクセスできる場所に保管してください。
 
 | 操作         | Windows（PowerShell）                        | macOS                                    |
 | ------------ | -------------------------------------------- | ---------------------------------------- |
@@ -94,6 +108,6 @@ VM を停止して `backup` を実行し、表示された保存先を確認し�
 
 ## テスト
 
-- ランチャーは `launcher/` で `go generate .`、`go test ./...` を実行します。
+- ランチャーは `launcher/` で `cargo test --locked`（QEMU の診断テストには `qemu-system-x86_64` が必要） を実行します。
 - アプリは Linux、Node.js 26.15.0、Python 3 と Chromium の実行環境を用意し、リポジトリ直下で `npm ci --ignore-scripts --no-audit --no-fund`、`npx playwright install chromium`、`npm run verify` の順に実行します。
 - 権限と通信制限のテストは、インストール済みの使い捨ての Fedora ゲストでのみ実行します。`agent.service` を停止し、ソースのルートで `sudo env AGENT_GUEST_TEST=1 /opt/agent-node/bin/node tests/guest.mjs` を実行します。終了コード 77 は未実施です。

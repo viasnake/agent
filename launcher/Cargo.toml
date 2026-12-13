@@ -1,0 +1,48 @@
+[package]
+name = "agent-launcher"
+edition = "2024"
+rust-version = "1.96"
+version = "0.1.0"
+publish = false
+default-run = "agent"
+
+[[bin]]
+name = "agent"
+path = "src/main.rs"
+
+[[bin]]
+name = "agent-gui"
+path = "src/bin/desktop/main.rs"
+required-features = ["desktop"]
+
+[features]
+default = ["desktop"]
+desktop = ["dep:eframe", "dep:tray-icon", "dep:winreg"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "system_fonts", "glow", "x11"], optional = true }
+getrandom = "0.4"
+libmkiso = "0.1.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+time = { version = "0.3", features = ["formatting", "macros"] }
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = { version = "0.28", default-features = false, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1.2"
+winreg = { version = "0.55", optional = true }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_SystemServices"] }
+
+[profile.release]
+strip = true
+lto = "thin"
