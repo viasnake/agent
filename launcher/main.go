@@ -159,7 +159,8 @@ func run(argv []string) error {
 			return nil
 		}
 		if op == "logs" {
-			_, err := m.request("logs", 30*time.Second)
+			logs, err := m.request("logs", 30*time.Second)
+			fmt.Print(logs)
 			return err
 		}
 		if _, e = m.request("status", 15*time.Second); e != nil {

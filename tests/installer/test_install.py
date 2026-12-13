@@ -301,30 +301,35 @@ class SystemChecks(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "symlinks"):
                 system.data_path(str(link / "agent"))
 
-    def test_failed_firewall_never_publishes_readiness(self):
-        create_temp = tempfile.mkstemp
+    def test_firewall_reuses_checked_input_and_fails_closed_on_apply_error(self):
+        checked = None
+
+        def nft(args, *, input=None, **kwargs):
+            nonlocal checked
+            if args[1] == "list":
+                return subprocess.CompletedProcess(args, 1)
+            if args[-1] != "-" or not input:
+                return subprocess.CompletedProcess(args, 1, stderr="Permission denied")
+            if "--check" in args:
+                checked = input
+                return subprocess.CompletedProcess(args, 0, stdout="")
+            self.assertEqual(input, checked)
+            return subprocess.CompletedProcess(
+                args, 1, stderr="stdin:9:2: Error: operation failed\nip daddr 10.0.0.8 accept\n"
+            )
+
         with (
             tempfile.TemporaryDirectory() as temporary,
             patch.object(system, "READY", Path(temporary) / "ready"),
-            patch.object(system, "egress_lock", return_value=nullcontext()),
-            patch.object(os, "geteuid", return_value=0),
             patch.object(system, "trusted"),
             patch.object(Path, "read_text", return_value="nameserver 127.0.0.53"),
-            patch.object(
-                system.subprocess, "run", return_value=SimpleNamespace(returncode=1)
-            ),
-            patch.object(system, "run", side_effect=RuntimeError("nft unavailable")),
-            patch.object(
-                system.tempfile,
-                "mkstemp",
-                side_effect=lambda **kwargs: create_temp(dir=temporary),
-            ),
+            patch.object(system.subprocess, "run", side_effect=nft),
         ):
             system.READY.write_text("old readiness")
-            with self.assertRaisesRegex(RuntimeError, "nft unavailable"):
-                system.egress({"workUid": 1235})
+            with self.assertRaisesRegex(RuntimeError, "nft --file .*operation failed") as error:
+                system.apply_egress({"workUid": 1235})
+            self.assertNotIn("10.0.0.8", str(error.exception))
             self.assertFalse(system.READY.exists())
-            self.assertEqual(list(Path(temporary).iterdir()), [])
 
     def test_existing_account_with_unexpected_home_is_not_rewritten(self):
         identity = user("agent-work", 1235, 2235, "/somewhere-else")

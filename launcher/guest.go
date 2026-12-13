@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 //go:generate git -c core.autocrlf=false -C .. archive --format=tar.gz --output=launcher/agent.tar.gz HEAD -- build.mjs install package.json package-lock.json src tsconfig.json tsconfig.build.json web
@@ -34,20 +35,42 @@ type machine struct {
 
 func (m machine) link() string { return fmt.Sprintf("http://127.0.0.1:%d", m.c.Port) }
 
+var errGuest = errors.New("guest operation failed")
+
 func (m machine) request(action string, timeout time.Duration) (string, error) {
 	c, err := net.DialTimeout("unix", "agent.sock", 3*time.Second)
 	if err != nil {
 		return "", err
 	}
 	defer c.Close()
-	if err = c.SetDeadline(time.Now().Add(timeout)); err != nil {
-		return "", err
+	return m.command(c, action, timeout)
+}
+
+func (m machine) command(c net.Conn, action string, timeout time.Duration) (string, error) {
+	call := func(action string, timeout time.Duration) (string, error) {
+		if err := c.SetDeadline(time.Now().Add(timeout)); err != nil {
+			return "", err
+		}
+		var id [8]byte
+		if _, err := rand.Read(id[:]); err != nil {
+			return "", err
+		}
+		return m.exchange(c, action, fmt.Sprintf("%x", id))
 	}
-	var id [8]byte
-	if _, err = rand.Read(id[:]); err != nil {
-		return "", err
+	result, err := call(action, timeout)
+	if err != errGuest {
+		return result, err
 	}
-	return m.exchange(c, action, fmt.Sprintf("%x", id))
+	// Only a definitive guest failure permits a follow-up. Never replay a deployment.
+	switch action {
+	case "initial", "update", "hot", "start":
+		logs, logErr := call("logs", 30*time.Second)
+		if logErr == nil && strings.TrimSpace(logs) != "" {
+			return "", fmt.Errorf("%w (%s)\n%s", err, action, strings.TrimSpace(logs))
+		}
+		return "", fmt.Errorf("%w (%s). Run agent logs before retrying", err, action)
+	}
+	return "", err
 }
 
 func (m machine) exchange(c io.ReadWriter, action, id string) (string, error) {
@@ -65,6 +88,7 @@ func (m machine) exchange(c io.ReadWriter, action, id string) (string, error) {
 	if _, e := fmt.Fprintln(c, header); e != nil {
 		return "", e
 	}
+	var logs strings.Builder
 	r := bufio.NewReader(io.LimitReader(c, 1<<20))
 	for {
 		line, e := r.ReadString('\n')
@@ -77,7 +101,12 @@ func (m machine) exchange(c io.ReadWriter, action, id string) (string, error) {
 			continue
 		}
 		if entry, ok := strings.CutPrefix(body, "LOG "); action == "logs" && ok {
-			fmt.Print(entry)
+			logs.WriteString(strings.Map(func(r rune) rune {
+				if unicode.IsControl(r) && r != '\n' && r != '\t' {
+					return -1
+				}
+				return r
+			}, entry))
 			continue
 		}
 		reply := strings.TrimSpace(body)
@@ -90,12 +119,14 @@ func (m machine) exchange(c io.ReadWriter, action, id string) (string, error) {
 		}
 		switch {
 		case reply == "ERROR":
-			return "", errors.New("guest operation failed. Run agent logs before retrying")
+			return "", errGuest
+		case action == "logs" && reply == "END":
+			return logs.String(), nil
 		case reply == "MISMATCH":
 			return "", errors.New("incorrect VM instance ID")
 		case reply == "INVALID":
 			return "", errors.New("check Fedora Cloud 45, cloud-init, SELinux and data mount")
-		case action == "status" && reply == "READY", action == "start" && (reply == "INITIAL" || reply == "OK"), action == "stop" && reply == "STOPPING", action == "logs" && reply == "END", !upload && (action == "initial" || action == "update" || action == "hot") && reply == "OK":
+		case action == "status" && reply == "READY", action == "start" && (reply == "INITIAL" || reply == "OK"), action == "stop" && reply == "STOPPING", !upload && (action == "initial" || action == "update" || action == "hot") && reply == "OK":
 			return reply, nil
 		default:
 			return "", fmt.Errorf("unexpected guest response to %s", action)
@@ -186,7 +217,7 @@ func (m machine) ready() error {
 }
 
 func (m machine) install(mode string) error {
-	fmt.Println("Installing Agent. Setup output is available through agent logs after completion.")
+	fmt.Println("Installing Agent.")
 	_, e := m.request(mode, 45*time.Minute)
 	return e
 }

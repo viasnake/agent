@@ -47,7 +47,8 @@ go generate .
 
 以下は実行ファイルに渡すサブコマンドです。VM の保存先は Windows では `%LOCALAPPDATA%\ViasnakeAgent`、macOS では `~/Library/Application Support/ViasnakeAgent` です。ゲスト内のデータは `/srv/agent-data` に保存されます。
 
-- `status` で VM と Web UI を確認し、起動中の VM では `logs` で直近のログを確認できます。VM 作成後に初回の導入を中断した場合は `start` で再試行します。
+- `status` で VM と Web UI の状態を確認できます。ゲストが導入や起動の失敗を返すと、ランチャーは直近のログを表示します。VM の起動中は `logs` でも確認できます。
+- VM 作成後に初回の導入を中断した場合は `start` で再試行します。初回の通信制限の設定（`nft`）で失敗した場合は、すでにインストール情報があるため、修正版をビルドして `update` を実行します。VM の再作成は不要です。
 - 更新前に `stop`、続いて `backup` を実行します。バックアップは認証情報を含み、暗号化されません。`restore <バックアップ名>` は同じ CPU アーキテクチャで VM が存在しない場合に限り復元します。
 - `git pull --ff-only` の後、`launcher/` で生成とビルドをやり直し、新しい実行ファイルで `update` を実行します。ゲスト内のサービスを停止して更新します。アプリだけを更新する場合は、稼働中に `update --hot` を実行できます。インストーラー、ランタイム、保存形式の変更には `update` を使います。
 

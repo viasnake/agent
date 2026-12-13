@@ -2,9 +2,11 @@ package main
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -17,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kdomanski/iso9660"
 )
@@ -181,7 +184,7 @@ func TestControl(t *testing.T) {
 		{"running", "start", "OK\n", "OK", false},
 		{"shutdown", "stop", "STOPPING\n", "STOPPING", false},
 		{"ready", "status", "READY\n", "READY", false},
-		{"logs", "logs", "END\n", "END", false},
+		{"logs", "logs", "LOG first line\nLOG second line\nEND\n", "first line\nsecond line\n", false},
 		{"provision", "initial", "SEND\nOK\n", "OK", true},
 		{"hot update", "hot", "SEND\nOK\n", "OK", true},
 		{"update failed", "update", "SEND\nERROR\n", "", true},
@@ -224,6 +227,43 @@ func TestControl(t *testing.T) {
 				t.Fatalf("unexpected archive payload (%d bytes)", request.Len())
 			}
 		})
+	}
+}
+
+func TestFailedInstallReadsLogsWithoutReplayingUpload(t *testing.T) {
+	m := fixture(t)
+	host, guest := net.Pipe()
+	defer guest.Close()
+	must(t, guest.SetDeadline(time.Now().Add(5*time.Second)))
+	done := make(chan error, 1)
+	go func() {
+		defer host.Close()
+		_, err := m.command(host, "initial", 5*time.Second)
+		done <- err
+	}()
+	reader := bufio.NewReader(guest)
+	request := func(action string) string {
+		t.Helper()
+		line, err := reader.ReadString('\n')
+		must(t, err)
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] != m.c.ID || fields[2] != action {
+			t.Fatalf("expected %s, got %q", action, line)
+		}
+		return fields[1]
+	}
+	id := request("initial")
+	fmt.Fprintln(guest, id, "SEND")
+	_, err := io.CopyN(io.Discard, reader, int64(len(app)))
+	must(t, err)
+	fmt.Fprintln(guest, id, "ERROR")
+	logID := request("logs")
+	fmt.Fprintln(guest, id, "LOG stale")
+	fmt.Fprintln(guest, logID, "LOG nft: invalid\x1b rule")
+	fmt.Fprintln(guest, logID, "END")
+	err = <-done
+	if !errors.Is(err, errGuest) || !strings.Contains(err.Error(), "nft: invalid rule") || strings.Contains(err.Error(), "stale") {
+		t.Fatalf("wrong installation error: %v", err)
 	}
 }
 
