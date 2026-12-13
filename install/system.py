@@ -31,11 +31,17 @@ SPECIAL_DESTINATIONS = tuple(map(ipaddress.IPv4Network, (
 )))
 
 
-def run(*args):
+def run(*args, stdin=None):
     result = subprocess.run(
-        args, text=True, capture_output=True, timeout=30, check=False
+        args, input=stdin, text=True, capture_output=True, timeout=30, check=False
     )
     if result.returncode:
+        if args[0] == NFT:
+            # nft follows the diagnostic with the rule, which can contain private addresses.
+            lines = result.stderr.strip().splitlines()
+            reason = next((line for line in lines if "Error:" in line), lines[0] if lines else "")
+            reason = "".join(c for c in reason[:512] if c.isprintable())
+            raise RuntimeError(f"nft {args[1]} failed (exit {result.returncode}): {reason}")
         raise RuntimeError("Command failed: " + args[0])
     return result.stdout.strip()
 
@@ -400,16 +406,11 @@ def apply_egress(value):
     )
     if exists:
         policy = "delete table inet agent_work\n" + policy
-    fd, temporary = tempfile.mkstemp(prefix="agent-egress-", dir="/run")
-    try:
-        with os.fdopen(fd, "w") as stream:
-            stream.write(policy)
-        run(NFT, "--check", "--file", temporary)
-        run(NFT, "--file", temporary)
-        run(NFT, "list", "table", "inet", "agent_work")
-        atomic_write(READY, f"agent-work-egress-v2:{value['workUid']}\n")
-    finally:
-        os.unlink(temporary)
+    # Fedora's nft SELinux domain cannot open the installer's temporary files in /run.
+    run(NFT, "--check", "--file", "-", stdin=policy)
+    run(NFT, "--file", "-", stdin=policy)
+    run(NFT, "list", "table", "inet", "agent_work")
+    atomic_write(READY, f"agent-work-egress-v2:{value['workUid']}\n")
 
 
 if __name__ == "__main__":
