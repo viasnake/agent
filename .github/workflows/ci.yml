@@ -20,23 +20,20 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        with:
-          go-version-file: launcher/go.mod
-          cache-dependency-path: launcher/go.sum
-      - name: Test launcher and compile supported hosts
+      - name: Test launcher and check Windows and macOS targets
         working-directory: launcher
         env:
-          CGO_ENABLED: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
         run: |
           if ! command -v qemu-system-x86_64 > /dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends qemu-system-x86
           fi
-          go generate .
-          go test ./...
-          for target in windows/amd64 darwin/arm64 darwin/amd64; do
-            GOOS=${target%/*} GOARCH=${target#*/} go build -trimpath -o "$RUNNER_TEMP/agent-${target/\//-}" .
+          targets=(x86_64-pc-windows-msvc aarch64-apple-darwin x86_64-apple-darwin)
+          rustup target add "${targets[@]}"
+          cargo test --locked
+          for target in "${targets[@]}"; do
+            cargo check --locked --target "$target"
           done
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -45,7 +42,8 @@ jobs:
       - name: Build the application from the launcher archive
         run: |
           app=$(mktemp -d)
-          tar -xzf launcher/agent.tar.gz -C "$app"
+          archive=$(find launcher/target/debug/build -type f -name agent.tar.gz -print -quit)
+          tar -xzf "$archive" -C "$app"
           (
             cd "$app"
             npm ci --ignore-scripts --no-audit --no-fund
