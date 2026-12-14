@@ -20,7 +20,7 @@ impl Tray {
     pub fn new(ctx: egui::Context, sender: Sender<Event>) -> Result<Self> {
         let item = |id, text| MenuItem::with_id(id, text, true, None);
         let state = MenuItem::new("確認中", false, None);
-        let open = item("open", "Agent を開く");
+        let open = item("open", "セッションを開く");
         let restart = item("restart", "VM を再起動…");
         let stop = item("stop", "VM を停止…");
         let quit = item("quit", "管理アプリを終了");

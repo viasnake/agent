@@ -17,7 +17,7 @@ required-features = ["desktop"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:eframe", "dep:tray-icon", "dep:winreg"]
+desktop = ["dep:eframe", "dep:uuid", "dep:tray-icon", "dep:winreg"]
 
 [dependencies]
 anyhow = "1"
@@ -31,6 +31,7 @@ sha2 = "0.10"
 tempfile = "3"
 time = { version = "0.3", features = ["formatting", "macros"] }
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
+uuid = { version = "1", features = ["serde", "v4"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -1,6 +1,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod api;
+mod conversation;
 mod login;
+mod model_picker;
+mod sessions;
+mod theme;
 #[cfg(any(windows, target_os = "macos"))]
 mod tray;
 mod view;
@@ -42,8 +47,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Agent")
             .with_icon(icon())
-            .with_inner_size([548., 460.])
-            .with_min_inner_size([490., 370.]),
+            .with_inner_size([952., 624.])
+            .with_min_inner_size([680., 440.]),
         ..Default::default()
     };
     eframe::run_native(
@@ -55,6 +60,7 @@ fn main() -> eframe::Result {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
+    Sessions,
     Vm,
     Maintenance,
     Settings,
@@ -75,6 +81,12 @@ struct App {
     overview: Option<Overview>,
     resources: Resources,
     tab: Tab,
+    sessions: sessions::Sessions,
+    hidden: bool,
+    check_at: std::time::Instant,
+    initial: bool,
+    open_sessions: bool,
+    result_tab: Tab,
     pending: Option<Action>,
     busy: bool,
     progress: String,
@@ -87,7 +99,7 @@ struct App {
 
 impl App {
     fn new(ctx: &egui::Context, mode: Login) -> Self {
-        view::style(ctx);
+        theme::style(ctx);
         let (sender, events) = mpsc::channel();
         let registration = login::get();
         #[cfg(any(windows, target_os = "macos"))]
@@ -100,6 +112,12 @@ impl App {
             overview: None,
             resources: Resources::default(),
             tab: Tab::Vm,
+            sessions: sessions::Sessions::default(),
+            hidden: false,
+            check_at: std::time::Instant::now(),
+            initial: true,
+            open_sessions: false,
+            result_tab: Tab::Vm,
             pending: None,
             busy: false,
             progress: String::new(),
@@ -111,6 +129,7 @@ impl App {
         };
         let at_login = mode != Login::Off && mode == app.login;
         if at_login && app.has_tray() {
+            app.hidden = true;
             ctx.send_viewport_cmd(Window::Visible(false));
         }
         let start = (at_login && mode == Login::Vm).then_some(Action::Start);
@@ -154,9 +173,17 @@ impl App {
         }
     }
 
-    fn run(&mut self, ctx: &egui::Context, action: Option<Action>, open: bool) {
-        if self.busy {
+    fn run(&mut self, ctx: &egui::Context, action: Option<Action>, debug: bool) {
+        if self.busy || self.sessions.pending() {
             return;
+        }
+        self.result_tab = self.tab;
+        self.open_sessions = matches!(action, Some(Action::Init(_) | Action::Start));
+        if matches!(
+            action,
+            Some(Action::Restart | Action::Stop | Action::Update { .. })
+        ) {
+            self.sessions.disconnect();
         }
         self.busy = true;
         self.progress = match action {
@@ -179,13 +206,15 @@ impl App {
             };
             let result = Launcher::open().map(|launcher| {
                 let mut result = Ok(String::new());
-                if let Some(action) = action {
+                if debug {
+                    result = launcher.open_debug().map(|_| String::new());
+                } else if let Some(action) = action {
                     let messages = std::cell::RefCell::new(Vec::new());
                     let log = matches!(
                         action,
                         Action::Doctor | Action::Status | Action::Logs | Action::Backup
                     );
-                    let run = launcher.run(action, open, &|text| {
+                    let run = launcher.run(action, false, &|text| {
                         if log {
                             messages.borrow_mut().push(text.to_owned());
                         } else {
@@ -207,14 +236,15 @@ impl App {
         });
     }
 
-    fn show(ctx: &egui::Context) {
+    fn show(&mut self, ctx: &egui::Context) {
+        self.hidden = false;
         ctx.send_viewport_cmd(Window::Visible(true));
         ctx.send_viewport_cmd(Window::Minimized(false));
         ctx.send_viewport_cmd(Window::Focus);
     }
 
     fn quit(&mut self, ctx: &egui::Context) {
-        if !self.busy {
+        if !self.busy && !self.sessions.writing() {
             self.quitting = true;
             ctx.send_viewport_cmd(Window::Close);
         }
@@ -224,9 +254,15 @@ impl App {
     fn menu(&mut self, ctx: &egui::Context, id: &str) {
         match id {
             "quit" => self.quit(ctx),
-            "open" if !self.busy => self.run(ctx, Some(Action::Start), true),
+            "open" if !self.busy => {
+                self.show(ctx);
+                self.tab = Tab::Sessions;
+                if !self.overview.as_ref().is_some_and(|vm| vm.running) {
+                    self.run(ctx, Some(Action::Start), false);
+                }
+            }
             "restart" | "stop" if !self.busy => {
-                Self::show(ctx);
+                self.show(ctx);
                 self.pending = Some(if id == "stop" {
                     Action::Stop
                 } else {
@@ -234,7 +270,7 @@ impl App {
                 });
             }
             _ => {
-                Self::show(ctx);
+                self.show(ctx);
                 if !self.failed && !self.busy {
                     self.run(ctx, None, false);
                 }
@@ -245,12 +281,29 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.sessions.poll();
+        if !self.hidden
+            && !self.busy
+            && let Some(vm) = &self.overview
+        {
+            let now = std::time::Instant::now();
+            if now >= self.check_at && !self.sessions.pending() {
+                self.check_at = now + std::time::Duration::from_secs(8);
+                if agent_launcher::vm_running().is_ok_and(|running| running != vm.running) {
+                    self.run(ctx, None, false);
+                }
+            }
+            if self.check_at > now {
+                ctx.request_repaint_after(self.check_at - now);
+            }
+        }
         if !self.quitting
             && ctx.input(|i| i.viewport().close_requested())
-            && (self.has_tray() || self.busy)
+            && (self.has_tray() || self.busy || self.sessions.writing())
         {
             ctx.send_viewport_cmd(Window::CancelClose);
             if self.has_tray() {
+                self.hidden = true;
                 ctx.send_viewport_cmd(Window::Visible(false));
             }
         }
@@ -276,15 +329,32 @@ impl eframe::App for App {
                         .err()
                         .or(overview.as_ref().err())
                         .map(|err| format!("{err:#}"));
-                    self.overview = overview.ok();
-                    if let Some(config) = self.overview.as_ref().and_then(|vm| vm.config.as_ref()) {
-                        self.resources = config.resources;
+                    let previous = self.overview.as_ref().and_then(|vm| vm.config.as_ref());
+                    let next = overview.ok();
+                    let config = next.as_ref().and_then(|vm| vm.config.as_ref());
+                    let running = next.as_ref().is_some_and(|vm| vm.running);
+                    if previous != config || !running {
+                        self.sessions.disconnect();
                     }
+                    if previous != config {
+                        self.resources = config.map(|c| c.resources).unwrap_or_default();
+                    }
+                    self.overview = next;
                     self.failed = error.is_some();
                     self.output = error.unwrap_or_else(|| output.unwrap_or_default());
                     if self.failed {
-                        Self::show(ctx);
+                        if self.result_tab == Tab::Sessions || self.overview.is_none() {
+                            self.result_tab = Tab::Vm;
+                        }
+                        self.tab = self.result_tab;
+                        self.show(ctx);
+                    } else if !running && self.tab == Tab::Sessions {
+                        self.tab = Tab::Vm;
+                    } else if running && (self.initial || self.open_sessions) {
+                        self.tab = Tab::Sessions;
                     }
+                    self.initial = false;
+                    self.sessions.refresh_now();
                     self.sync_tray();
                 }
             }

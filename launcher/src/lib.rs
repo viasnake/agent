@@ -57,7 +57,30 @@ pub fn data_dir() -> Result<PathBuf> {
     Ok(base.join("ViasnakeAgent"))
 }
 
+pub fn vm_running() -> Result<bool> {
+    machine::running(&data_dir()?.join("vm"))
+}
+
 impl Launcher {
+    pub fn check_guest(&self, config: &Config, verify_peer: bool) -> Result<()> {
+        ensure!(
+            self.config()?.as_ref() == Some(config) && machine::running(&self.dir())?,
+            "VM の状態が変わりました。「状態を確認」を押してください。"
+        );
+        if verify_peer {
+            control::request(&self.dir(), config, control::Command::Status)
+                .context("VM への接続を確認できませんでした。")?;
+        }
+        Ok(())
+    }
+
+    pub fn open_debug(&self) -> Result<()> {
+        let config = self.config()?.context("VM が作成されていません。")?;
+        self.check_guest(&config, true)?;
+        ensure!(machine::web(&config), "Web GUI に接続できません。");
+        host::browse(&config.url()).context("ブラウザーを開けません。")
+    }
+
     pub fn open() -> Result<Self> {
         Self::at(host::arch()?, data_dir()?)
     }
