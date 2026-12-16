@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { withBrowser } from "./browser.js";
 import { answer, call, fixture, until } from "../fixtures/support.js";
 
-test("projects and chats have separate navigation, management, search and drafts", async () => {
+test("one session list preserves work history, navigation, management, search and drafts", async () => {
   await using f = await fixture([answer("見積を確認しました")]);
   const chatTitle = "移行費用の相談";
   const projectTitle = "移行計画の作成";
@@ -14,14 +14,13 @@ test("projects and chats have separate navigation, management, search and drafts
     async () =>
       (await f.service.sessions.conversation(chat.id)).status === "idle",
   );
-  const project = await f.service.sessions.create(
-    randomUUID(),
-    projectTitle,
-    undefined,
-    undefined,
-    true,
-  );
+  const project = await f.service.sessions.create(randomUUID(), projectTitle);
   f.faux.setResponses([
+    call("project_report", {
+      revision: 1,
+      stage: "working",
+      summary: "環境の確認",
+    }),
     call("request_user_input", {
       question: "どの環境を対象にしますか？",
       options: ["本番", "検証"],
@@ -48,7 +47,7 @@ test("projects and chats have separate navigation, management, search and drafts
     });
     const openNavigation = () => opener.click();
     const projectMenu = page.getByRole("button", {
-      name: `「${projectTitle}」の操作`,
+      name: "このセッションの操作",
       exact: true,
     });
     const projectLink = page.getByRole("link", {
@@ -56,20 +55,20 @@ test("projects and chats have separate navigation, management, search and drafts
       exact: true,
     });
     const projectsArea = drawer.getByRole("button", {
-      name: "プロジェクト",
+      name: "作業履歴",
       exact: true,
     });
     const chatsArea = drawer.getByRole("button", {
-      name: "チャット",
+      name: "セッション",
       exact: true,
     });
     const listNav = drawer.getByRole("link", { name: "一覧", exact: true });
     const breadcrumb = page.getByRole("link", {
-      name: "プロジェクト一覧",
+      name: "作業一覧",
       exact: true,
     });
     const chats = drawer.getByRole("navigation", {
-      name: "チャット一覧",
+      name: "セッション一覧",
       exact: true,
     });
     const projectInChat = chats.getByRole("button", {
@@ -79,7 +78,7 @@ test("projects and chats have separate navigation, management, search and drafts
 
     await page.goto(origin + "/?projects=list");
     await projectLink.waitFor();
-    assert.equal(await page.title(), "プロジェクト一覧 · Agent");
+    assert.equal(await page.title(), "作業一覧 · Agent");
     await openNavigation();
     await until(() =>
       projectsArea.evaluate((button) => button === document.activeElement),
@@ -104,40 +103,40 @@ test("projects and chats have separate navigation, management, search and drafts
       await drawer.getByRole("link", { name: "活動履歴", exact: true }).count(),
       0,
     );
-    assert.equal(await projectInChat.count(), 0);
-    const search = drawer.getByRole("searchbox", { name: "チャットを検索" });
+    assert.equal(await projectInChat.count(), 1);
+    const search = drawer.getByRole("searchbox", { name: "セッションを検索" });
     await search.fill("移行");
-    assert.equal(await projectInChat.count(), 0);
+    assert.equal(await projectInChat.count(), 1);
     await search.fill("見積資料");
     const hits = chats
       .getByRole("region", { name: "会話本文の検索結果" })
       .locator(".search-result");
     await hits.first().waitFor();
-    assert.equal(await hits.count(), 1);
-    await hits.first().click();
+    assert.equal(await hits.count(), 2);
+    await hits.filter({ hasText: chatTitle }).first().click();
     await page
       .locator(".search-current")
       .getByText("見積資料を読みたい", { exact: true })
       .waitFor();
     assert.equal(new URL(page.url()).searchParams.get("chat"), chat.id);
-    await page.locator("#message").fill("チャットの未送信メモ");
+    await page.locator("#message").fill("セッションの未送信メモ");
     await openNavigation();
     await projectsArea.click();
     await page.goBack();
     await page.getByRole("heading", { name: chatTitle, exact: true }).waitFor();
     assert.equal(
       await page.locator("#message").inputValue(),
-      "チャットの未送信メモ",
+      "セッションの未送信メモ",
     );
     await page.goForward();
     await openNavigation();
     await listNav.click();
     const projectSearch = page.getByRole("searchbox", {
-      name: "プロジェクトを検索",
+      name: "作業を検索",
     });
     await projectSearch.fill("見積資料");
     await page
-      .getByText("すべてのプロジェクトの会話本文を検索", { exact: true })
+      .getByText("すべてのセッションの会話本文を検索", { exact: true })
       .click();
     const projectHits = page.getByRole("region", {
       name: "会話本文の検索結果",
@@ -145,7 +144,7 @@ test("projects and chats have separate navigation, management, search and drafts
     await projectHits.locator(".search-result").first().waitFor();
     assert.equal(
       await projectHits.getByText(chatTitle, { exact: true }).count(),
-      0,
+      1,
     );
     await projectHits
       .locator(".search-result")
@@ -156,7 +155,7 @@ test("projects and chats have separate navigation, management, search and drafts
       .locator(".search-current")
       .getByText("見積資料から移行計画を作成して", { exact: true })
       .waitFor();
-    assert.equal(new URL(page.url()).searchParams.get("project"), project.id);
+    assert.equal(new URL(page.url()).searchParams.get("chat"), project.id);
     await page.goBack();
     await projectSearch.fill("");
     await projectLink.click();
@@ -170,7 +169,7 @@ test("projects and chats have separate navigation, management, search and drafts
     await files.waitFor();
     assert.equal(await files.getAttribute("aria-selected"), "true");
     await projectMenu.click();
-    const actions = page.getByRole("dialog", { name: "プロジェクトの操作" });
+    const actions = page.getByRole("dialog", { name: "セッションの操作" });
     await actions
       .getByRole("button", { name: "アーカイブ", exact: true })
       .click();
@@ -198,17 +197,10 @@ test("projects and chats have separate navigation, management, search and drafts
     await until(
       async () => !!(await f.service.sessions.conversation(project.id)).pinned,
     );
-    await f.service.sessions.create(
-      randomUUID(),
-      "新しいプロジェクト",
-      undefined,
-      undefined,
-      true,
-    );
     await breadcrumb.click();
     await states.selectOption("all");
     const firstRow = page
-      .getByRole("table", { name: "プロジェクト一覧" })
+      .getByRole("table", { name: "作業一覧" })
       .getByRole("row")
       .nth(1);
     await firstRow.getByRole("img", { name: "ピン留め済み" }).waitFor();
@@ -221,16 +213,12 @@ test("projects and chats have separate navigation, management, search and drafts
 
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(origin + "/?chat=" + project.id);
-    await page.waitForURL((url) => url.search === "?project=" + project.id);
-    assert.equal(await projectsArea.getAttribute("aria-pressed"), "true");
-    assert.equal(await chats.count(), 0);
-    await chatsArea.click();
-    await search.waitFor();
-    assert.equal(new URL(page.url()).search, "?chats");
-    assert.equal(await projectInChat.count(), 0);
-
-    await page.goto(origin + "/?project=" + chat.id);
-    await page.waitForURL((url) => url.search === "?chat=" + chat.id);
+    await projectInChat.waitFor();
+    assert.equal(await chatsArea.getAttribute("aria-pressed"), "true");
+    assert.equal(await projectInChat.getAttribute("aria-current"), "true");
+    await page.getByRole("tab", { name: "進捗", exact: true }).click();
+    await page.getByRole("tab", { name: "会話", exact: true }).click();
+    await chatLink.click();
     await chatLink.waitFor();
     assert.equal(await chatsArea.getAttribute("aria-pressed"), "true");
     assert.equal(await chatLink.getAttribute("aria-current"), "true");

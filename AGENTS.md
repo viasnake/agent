@@ -58,8 +58,8 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
   APIs for tasks, inbox, history, tool replay and Storage. Commit input and
   metadata atomically. Never leak transaction drafts or edit SDK tables.
   Stop accepting work after storage failure until reopened.
-- Chats and projects own separate sessions, each with a conversation and working
-  directory. Run independent sessions concurrently. Freeze settings, credentials,
+- Each session owns one conversation and working directory. Run independent
+  sessions concurrently. Freeze settings, credentials,
   model, tools, limits and cancellation at idle admission. Use Pi Registry for
   extensions, isolate connection failures and never clean up an active tool
   during a connection test.
@@ -72,8 +72,9 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
   the session supervisor owns 2–6 assignments and at most two active producers.
   Pin the base, run Git and tests as work and deliver only verified stored patch
   bytes. Keep response stop separate from work pause and cancellation.
-- Projects use a lead and scoped specialists under the admitted model and shared
-  budgets. Keep follow-ups within that run. Separate request identity from
+- Expose the same tools in every session. Start work tracking on delegation or
+  reporting. Use scoped specialists under the admitted model and shared budgets.
+  Keep follow-ups within that run. Separate request identity from
   directive revision. Bind proposals and evidence to the revision, keep evidence
   across answers and verify reviewed deliverables against primary records.
   Choice runs alone as Pi's terminal tool result. Derive the pending question
@@ -202,7 +203,7 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
   and Bootstrap 6 utilities, semantic colors and minimal CSS. Verify light and
   dark modes, keyboard access, focus, labels and reduced motion. No raw Markdown
   HTML, remote images, unsafe links, client execution or cloud persistence.
-- Separate projects and chats. Prioritize decisions and reviewed results, keep
+- Keep one session list. Prioritize decisions and reviewed results, keep
   evidence expandable and omit tool output from summaries. Preserve scoped drafts,
   subscriptions and reading position. Ignore stale loads. Keep failures in context
   with local retry. Never preselect answers. Keep unsent files in memory only.

@@ -58,12 +58,9 @@ pub struct Sessions {
     drafts: HashMap<Uuid, Draft>,
     filter: String,
     archived: bool,
-    filter_project: Option<bool>,
     create: bool,
     title: String,
-    project: bool,
     picker: ModelPicker,
-    intent: Option<&'static str>,
 }
 
 impl Sessions {
@@ -87,13 +84,11 @@ impl Sessions {
     fn clear_filters(&mut self) {
         self.filter.clear();
         self.archived = false;
-        self.filter_project = None;
     }
 
     fn select(&mut self, id: Option<Uuid>) {
         self.selected = id;
         self.view = None;
-        self.intent = None;
         self.refresh_now();
     }
 
@@ -165,16 +160,6 @@ impl Sessions {
                 if view.is_none() {
                     self.selected = None;
                 }
-                if self
-                    .view
-                    .as_ref()
-                    .and_then(|v| v.project.as_ref().map(|p| p.revision))
-                    != view
-                        .as_ref()
-                        .and_then(|v| v.project.as_ref().map(|p| p.revision))
-                {
-                    self.intent = None;
-                }
                 self.view = view;
                 self.refresh =
                     Some(Instant::now() + Duration::from_secs(if active { 3 } else { 15 }));
@@ -186,7 +171,6 @@ impl Sessions {
             }
             Ok(Reply::Created(id)) => {
                 self.title.clear();
-                self.project = false;
                 self.clear_filters();
                 self.create = false;
                 self.select(Some(id));
@@ -200,7 +184,6 @@ impl Sessions {
                     } else {
                         draft.instruction.clear();
                     }
-                    self.intent = None;
                 }
                 if matches!(done.op, Operation::Archive(_)) {
                     self.select(None);
@@ -217,23 +200,7 @@ impl Sessions {
             |key| shortcuts && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
         let mut refresh = false;
         ui.horizontal(|ui| {
-            ui.add_enabled_ui(!self.writing, |ui| {
-                let label = |kind| match kind {
-                    None => "すべて",
-                    Some(false) => "チャット",
-                    Some(true) => "プロジェクト",
-                };
-                egui::ComboBox::from_id_salt("kind")
-                    .width(116.)
-                    .selected_text(label(self.filter_project))
-                    .show_ui(ui, |ui| {
-                        for kind in [None, Some(false), Some(true)] {
-                            ui.selectable_value(&mut self.filter_project, kind, label(kind));
-                        }
-                    })
-                    .response
-                    .on_hover_text("セッションの種類で絞り込む");
-            });
+            ui.strong("セッション");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let enabled = free && !self.stale;
                 let create = theme::primary(ui, enabled, "＋ 新規").on_hover_text(
@@ -305,7 +272,6 @@ impl Sessions {
             .iter()
             .filter(|r| {
                 r.archived == self.archived
-                    && self.filter_project.is_none_or(|p| p == r.managed_project)
                     && (needle.is_empty() || r.title.to_lowercase().contains(&needle))
             })
             .collect::<Vec<_>>();
@@ -321,7 +287,7 @@ impl Sessions {
             52.
         };
         let mut list = ScrollArea::vertical()
-            .id_salt(("list", self.filter_project, self.archived))
+            .id_salt(("list", self.archived))
             .auto_shrink([false, false]);
         if search.changed() {
             list = list.vertical_scroll_offset(0.);
@@ -400,14 +366,9 @@ impl Sessions {
                             .entry(id)
                             .or_default()
                             .input(view.question().map(|q| q.entry_id));
-                        if let Some(action) = conversation::show(
-                            ui,
-                            view,
-                            draft,
-                            &mut self.intent,
-                            free && !self.stale,
-                            self.writing,
-                        ) {
+                        if let Some(action) =
+                            conversation::show(ui, view, draft, free && !self.stale, self.writing)
+                        {
                             op = Some(action);
                         }
                     });
@@ -417,11 +378,7 @@ impl Sessions {
                         if !free {
                             ui.spinner();
                             ui.label("読み込み中…");
-                        } else if empty
-                            && (self.archived
-                                || !self.filter.is_empty()
-                                || self.filter_project.is_some())
-                        {
+                        } else if empty && (self.archived || !self.filter.is_empty()) {
                             ui.heading("一致するセッションがありません");
                             if ui.button("絞り込みを解除").clicked() {
                                 self.clear_filters();
@@ -460,11 +417,6 @@ impl Sessions {
                 {
                     title.request_focus();
                 }
-                ui.add_enabled(
-                    free,
-                    egui::Checkbox::new(&mut self.project, "プロジェクトとして管理"),
-                );
-                ui.weak("依頼を版ごとに記録し、成果物をレビューします。");
                 ui.add_space(3.);
                 ui.horizontal(|ui| {
                     if ui.add_enabled(free, Button::new("キャンセル")).clicked() {
@@ -472,7 +424,7 @@ impl Sessions {
                     }
                     let name = self.title.trim();
                     if theme::primary(ui, free && !name.is_empty(), "作成").clicked() {
-                        op = Some(Operation::Create(name.to_owned(), self.project));
+                        op = Some(Operation::Create(name.to_owned()));
                     }
                 });
             });
@@ -531,21 +483,14 @@ fn session_row(
         egui::FontId::proportional(12.),
         color,
     );
-    let mut right = rect.right() - 12.;
-    for (visible, text, tint) in [
-        (row.managed_project, "プロジェクト", theme::project(ui)),
-        (draft, "下書き", v.hyperlink_color),
-    ] {
-        if visible {
-            let label = paint.text(
-                egui::pos2(right, sub.y),
-                egui::Align2::RIGHT_CENTER,
-                text,
-                egui::FontId::proportional(12.),
-                tint,
-            );
-            right = label.left() - 8.;
-        }
+    if draft {
+        paint.text(
+            egui::pos2(rect.right() - 12., sub.y),
+            egui::Align2::RIGHT_CENTER,
+            "下書き",
+            egui::FontId::proportional(12.),
+            v.hyperlink_color,
+        );
     }
     if selected {
         paint.vline(
@@ -576,19 +521,14 @@ mod tests {
     fn failed_creation_exposes_refresh_and_keeps_the_form() {
         let mut sessions = Sessions {
             create: true,
-            project: true,
-            title: "new project".into(),
+            title: "new session".into(),
             archived: true,
             filter: "old".into(),
-            filter_project: Some(false),
             ..Default::default()
         };
         sessions.failed("timeout".into());
         assert!(sessions.stale && sessions.error.is_some() && !sessions.create);
-        assert!(
-            !sessions.archived && sessions.filter.is_empty() && sessions.filter_project.is_none()
-        );
-        assert!(sessions.project);
-        assert_eq!(sessions.title, "new project");
+        assert!(!sessions.archived && sessions.filter.is_empty());
+        assert_eq!(sessions.title, "new session");
     }
 }

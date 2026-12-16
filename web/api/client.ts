@@ -1,8 +1,4 @@
-import type {
-  View,
-  HistoryPage,
-  ProjectInput,
-} from "../../src/api/contracts.js";
+import type { View, HistoryPage } from "../../src/api/contracts.js";
 export type {
   View,
   Files,
@@ -129,7 +125,7 @@ export async function sendMessage(
   id: string,
   text: string,
   files: File[],
-  project?: ProjectInput,
+  replacesQuestion?: number,
 ) {
   const keys = files.map((_, index) => `upload-${id}-${index}`);
   const paths: string[] = [];
@@ -138,7 +134,7 @@ export async function sendMessage(
   const content = paths.length
     ? { text: `${text}\n\n添付：\n${paths.join("\n")}`, attachments: paths }
     : { text };
-  const body = project ? { ...content, project } : content;
+  const body = replacesQuestion ? { ...content, replacesQuestion } : content;
   const key = `message-${id}`;
   await api(`/api/conversations/${id}/messages`, "POST", {
     requestId: await requestId(key, body),

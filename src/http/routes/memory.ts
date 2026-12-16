@@ -43,12 +43,9 @@ export function registerMemory(app: FastifyInstance, service: AgentService) {
       .parse(request.body);
     return service.sanitize(await service.memory.forget(id, revision));
   });
-  const historyQuery = historyInput.safeExtend({
-    scope: z.enum(["chat", "project"]).optional(),
-  });
   app.get("/api/history", async (request) => {
-    const { scope, ...input } = historyQuery.parse(request.query);
-    return service.sanitize(await service.memory.search(input, true, scope));
+    const input = historyInput.parse(request.query);
+    return service.sanitize(await service.memory.search(input, true));
   });
   app.get("/api/statistics/usage", async (request) =>
     service.sanitize(

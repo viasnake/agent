@@ -5,7 +5,7 @@ import {
   type Harness,
 } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import type { Project, ProjectInput, ResultFile } from "./state.js";
+import type { Project, Intent, ResultFile } from "./state.js";
 
 export type PostKind =
   | "directive"
@@ -26,7 +26,7 @@ export type PostKind =
 export type PostContent = {
   kind: PostKind;
   requestPost?: number;
-  intent?: ProjectInput["intent"];
+  intent?: Intent;
   files?: ResultFile[];
   actor: "user" | "lead" | "member" | "reviewer" | "system";
   text: string;

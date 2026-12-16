@@ -38,7 +38,6 @@ const created = await fetch(`${origin}/api/conversations`, {
   body: JSON.stringify({
     requestId: randomUUID(),
     title: "実モデルの動作確認",
-    ...(project ? { managedProject: true } : {}),
   }),
 });
 if (!created.ok) throw new Error("Conversation creation failed");

@@ -41,8 +41,6 @@ pub struct Summary {
     pub model: Option<String>,
     pub effort: Option<String>,
     #[serde(default)]
-    pub managed_project: bool,
-    #[serde(default)]
     pub archived: bool,
 }
 
@@ -62,6 +60,7 @@ pub struct Message {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
+    pub current: bool,
     pub revision: u64,
     pub status: String,
     pub summary: String,
@@ -77,7 +76,7 @@ struct Timeline {
 #[derive(Deserialize)]
 pub struct Post {
     id: u64,
-    revision: u64,
+    pub revision: u64,
     kind: String,
     pub deliverable: Option<String>,
     pub review: Option<Review>,
@@ -133,6 +132,10 @@ pub struct View {
 }
 
 impl View {
+    pub fn current_work(&self) -> Option<&Project> {
+        self.project.as_ref().filter(|p| p.current)
+    }
+
     pub fn delivery(&self) -> Option<&Post> {
         self.project.as_ref()?.delivery(self.timeline.as_ref()?)
     }
@@ -140,7 +143,7 @@ impl View {
     pub fn question(&self) -> Option<&Question> {
         self.question
             .as_ref()
-            .or_else(|| self.project.as_ref()?.question.as_ref())
+            .or_else(|| self.current_work()?.question.as_ref())
     }
 }
 
@@ -164,7 +167,7 @@ pub struct Models {
 pub enum Operation {
     Refresh,
     Models,
-    Create(String, bool),
+    Create(String),
     Message(Value),
     Answer(Value),
     Stop,
@@ -368,12 +371,12 @@ impl Client {
                 "model-options",
                 None,
             )?)),
-            Operation::Create(title, project) => {
+            Operation::Create(title) => {
                 #[derive(Deserialize)]
                 struct Created {
                     id: Uuid,
                 }
-                let body = json!({"title":title,"managedProject":project});
+                let body = json!({"title":title});
                 Ok(Reply::Created(self.submit::<Created>(LIST, body)?.id))
             }
             _ => {
@@ -412,7 +415,7 @@ mod tests {
     #[test]
     fn delivery_must_match_the_completed_revision_and_result_post() {
         let mut project: Project = serde_json::from_value(json!({
-            "revision":2,"status":"delivered","resultPost":5,"summary":"done"
+            "current":true,"revision":2,"status":"delivered","resultPost":5,"summary":"done"
         }))
         .unwrap();
         let timeline: Timeline = serde_json::from_value(json!({"posts":[
@@ -515,13 +518,17 @@ mod tests {
             (201, json!({"id":id})),
             (201, json!({"id":Uuid::new_v4()})),
         ]);
-        let create = Operation::Create("plan".into(), true);
+        let create = Operation::Create("plan".into());
         assert!(client.execute(None, &create).is_err());
         client.execute(None, &Operation::Refresh).unwrap();
         assert!(matches!(client.execute(None, &create), Ok(Reply::Created(found)) if found == id));
         client.execute(None, &create).unwrap();
         let sent = task.join().unwrap();
         assert_eq!(sent.len(), 3);
+        assert_eq!(
+            sent[0],
+            json!({"title":"plan","requestId":sent[0]["requestId"]})
+        );
         assert_eq!(sent[0], sent[1]);
         assert_ne!(sent[1]["requestId"], sent[2]["requestId"]);
     }

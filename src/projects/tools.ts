@@ -52,9 +52,9 @@ export function projectTools(service: AgentService) {
     tools: [
       tool(
         "project_status",
-        "Get the current directive revision, brief, progress and team results. Read at the start of a project response and after steering. Use previousWork as background only. Recheck any affected proposals and test results at the current revision.",
+        "Read the revision for project_team and project_report when needed. This read alone does not start work. Only use prior records as context.",
         z.object({}).strict(),
-        async (id) => service.team.read(await service.projects.owner(id)),
+        (id) => service.projects.status(id),
       ),
       tool(
         "project_team",

@@ -1,38 +1,15 @@
 import type { Tx, ConversationId } from "@earendil-works/pi-durable";
-import {
-  ProjectDoc,
-  ProjectEvidenceDoc,
-  type ProjectInput,
-  type Project,
-} from "./state.js";
+import { ProjectDoc, ProjectEvidenceDoc, type Intent } from "./state.js";
 import { appendPost } from "./timeline.js";
 import { AppError } from "../security.js";
 
-export function checkProjectInput(
-  current: Readonly<Project>,
-  input: ProjectInput,
-) {
-  if (
-    current.revision !== input.revision ||
-    current.question?.entryId !== input.questionId ||
-    (input.intent === "supplement" &&
-      (current.delivered || current.question || !current.revision))
-  )
-    throw new AppError(
-      409,
-      "依頼の状況が変わりました。内容を確認してから送信してください。",
-    );
-}
-
-export async function recordProjectInput(
+// The timeline belongs to the session. Only the request that started work
+// can continue it through a decision or an explicit resume.
+export async function continueWork(
   tx: Tx,
   piId: ConversationId,
   text: string,
-  {
-    questionId,
-    intent,
-    resume,
-  }: { questionId?: number; intent?: ProjectInput["intent"]; resume: boolean },
+  questionId?: number,
 ) {
   const p = await tx.doc(ProjectDoc, piId);
   if (questionId !== undefined) {
@@ -43,55 +20,93 @@ export async function recordProjectInput(
       questionId,
     });
     p.instruction = (p.instruction.slice(0, 62000) + "\n" + text).slice(-64000);
-  } else if (!resume) {
-    const supplement = intent === "supplement";
-    if (supplement) {
-      const reports = p.members.map(({ id, task, status, report }) => ({
-        id,
-        task,
-        status:
-          status === "running" || status === "queued"
-            ? ("interrupted" as const)
-            : status,
-        ...(report && { report }),
-      }));
-      if (reports.length) p.previousWork = reports;
-    } else delete p.previousWork;
-    if (p.members.some((m) => m.status === "running" || m.status === "queued"))
-      await appendPost(tx, piId, p, {
-        kind: "interrupted",
-        actor: "system",
-        text: "新しい指示を受け取り、進行中の作業を止めました。",
-      });
-    p.revision++;
-    const directive = text.slice(0, 64000);
-    await appendPost(tx, piId, p, {
-      kind: "directive",
-      ...(intent && { intent }),
-      actor: "user",
-      text: directive,
-    });
-    if (!p.brief || intent === "new") p.brief = directive;
-    p.instruction = supplement
-      ? (p.instruction + "\n" + directive).slice(-64000)
-      : directive;
-    delete p.resultPost;
-    delete p.completedAt;
-    delete p.files;
-    p.members = [];
-    delete p.assessment;
-    if (!supplement) p.summary = "";
-    delete p.deliveryPost;
-    delete p.nextStep;
-    p.delivered = false;
-    delete p.evidence;
-    (await tx.doc(ProjectEvidenceDoc, piId)).patches = {};
   } else
     await appendPost(tx, piId, p, {
       kind: "resume",
       actor: "system",
       text: "依頼の作業を再開しました。",
     });
+  delete p.question;
+  p.updatedAt = Date.now();
+}
+
+export async function detachWork(
+  tx: Tx,
+  piId: ConversationId,
+  alreadyInterrupted: boolean,
+) {
+  const p = await tx.doc(ProjectDoc, piId);
+  p.detached = true;
+  delete p.question;
+  if (!p.delivered) {
+    for (const member of p.members) {
+      if (member.status === "running" || member.status === "queued") {
+        member.status = "interrupted";
+        member.activity = "新しい入力のため中断";
+      }
+    }
+    if (alreadyInterrupted) return;
+    await appendPost(tx, piId, p, {
+      kind: "interrupted",
+      actor: "system",
+      text: "新しい入力のため作業を中断しました。",
+    });
+  }
+}
+
+export async function beginWork(
+  tx: Tx,
+  piId: ConversationId,
+  { text, revision }: { text: string; revision: number },
+  intent: Intent = "new",
+) {
+  const p = await tx.doc(ProjectDoc, piId);
+
+  if (
+    !revision ||
+    revision <= p.revision ||
+    (intent !== "new" && !p.revision) ||
+    (intent === "supplement" && p.delivered)
+  )
+    throw new AppError(409, "現在の依頼を確認してください");
+  const supplement = intent === "supplement";
+  if (supplement) {
+    const reports = p.members.map(({ id, task, status, report }) => ({
+      id,
+      task,
+      status:
+        status === "running" || status === "queued"
+          ? ("interrupted" as const)
+          : status,
+      ...(report && { report }),
+    }));
+    if (reports.length) p.previousWork = reports;
+  } else delete p.previousWork;
+  p.revision = revision;
+  const directive = text.slice(0, 64000);
+  await appendPost(tx, piId, p, {
+    kind: "directive",
+    intent,
+    actor: "user",
+    text: directive,
+  });
+  if (!p.brief || intent === "new") p.brief = directive;
+  p.instruction = supplement
+    ? (p.instruction + "\n" + directive).slice(-64000)
+    : directive;
+  delete p.resultPost;
+  delete p.completedAt;
+  delete p.files;
+  p.members = [];
+  delete p.assessment;
+  if (!supplement) p.summary = "";
+  delete p.deliveryPost;
+  delete p.nextStep;
+  p.delivered = false;
+  delete p.evidence;
+  (await tx.doc(ProjectEvidenceDoc, piId)).patches = {};
+
+  delete p.detached;
   delete p.question;
   p.updatedAt = Date.now();
 }

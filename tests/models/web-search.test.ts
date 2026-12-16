@@ -120,7 +120,7 @@ test("web search uses the admitted OpenAI connection and returns provider citati
         "Search",
         connection,
         model,
-        false,
+
         "high",
       );
       await service.admission.send(

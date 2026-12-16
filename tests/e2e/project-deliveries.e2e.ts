@@ -27,9 +27,6 @@ test("a project keeps the original Markdown and its evidence available after a f
   const { id } = await f.service.sessions.create(
     randomUUID(),
     "問い合わせ案内",
-    undefined,
-    undefined,
-    true,
   );
   await f.service.admission.send(
     id,
@@ -42,21 +39,18 @@ test("a project keeps the original Markdown and its evidence available after a f
       "delivered",
   );
   f.faux.setResponses([
+    call("project_report", {
+      revision: 2,
+      intent: "new",
+      stage: "working",
+      summary: "準備中",
+    }),
     call("request_user_input", {
       question: "次の対象日は？",
       options: ["今日", "明日"],
     }),
   ]);
-  await f.service.admission.send(
-    id,
-    randomUUID(),
-    "次の案内の対象日を相談",
-    false,
-    [],
-    {
-      project: { intent: "new", revision: 1 },
-    },
-  );
+  await f.service.admission.send(id, randomUUID(), "次の案内の対象日を相談");
   await until(
     async () =>
       (await f.service.projects.dashboard()).projects[0]?.status === "decision",

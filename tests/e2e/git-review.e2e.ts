@@ -168,7 +168,7 @@ test("changes tab shows Git patches separately from downloadable files", async (
       true,
     );
     assert.equal(await file.isVisible(), false);
-    const sessionTabs = page.getByRole("tablist", { name: "チャットの内容" });
+    const sessionTabs = page.getByRole("tablist", { name: "セッションの内容" });
     assert.equal(
       await sessionTabs.evaluate(
         (node) => node.scrollWidth === node.clientWidth,

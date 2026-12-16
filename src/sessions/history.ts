@@ -204,9 +204,7 @@ export class SessionHistory {
     const work =
       (await this.app.harness.snapshot(WorkDoc, conversation.piId, ctx))
         ?.items ?? [];
-    const project = conversation.managedProject
-      ? await this.app.team.read(conversation)
-      : undefined;
+    const project = await this.app.team.find(conversation);
     return {
       conversation: conversationView(conversation),
       ...(project
@@ -229,7 +227,7 @@ export class SessionHistory {
       usage: conversationUsage(
         await this.app.harness.snapshot(UsageDoc, conversation.piId, ctx),
         work,
-        conversation.managedProject
+        project
           ? (
               await this.app.harness.snapshot(
                 ProjectEvidenceDoc,

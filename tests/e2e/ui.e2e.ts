@@ -346,7 +346,7 @@ printf 'CSV verified'`,
       );
       await assertReadable(page.locator("#message"), "::placeholder");
       const create = page.getByRole("button", {
-        name: "新しいチャット",
+        name: "新しいセッション",
         exact: true,
       });
       await assertReadable(create);
@@ -543,7 +543,7 @@ printf 'CSV verified'`,
       .getByRole("button", { name: "ナビゲーションを開く", exact: true })
       .click();
     await page
-      .getByRole("navigation", { name: "チャット一覧" })
+      .getByRole("navigation", { name: "セッション一覧" })
       .waitFor({ state: "visible" });
     await page.locator("#conversations button").first().click();
     assert.equal(await page.locator("#sidebar").isVisible(), false);
@@ -698,7 +698,7 @@ test("conversation navigation preserves selection, ignores stale loads and conta
       .click();
     assert.equal(
       await page
-        .getByRole("button", { name: "チャットを削除", exact: true })
+        .getByRole("button", { name: "セッションを削除", exact: true })
         .isDisabled(),
       true,
     );
@@ -834,10 +834,10 @@ test("conversation navigation preserves selection, ignores stale loads and conta
       .getByRole("button", { name: "「会話 A」の操作", exact: true })
       .click();
     await page
-      .getByRole("button", { name: "チャットを削除", exact: true })
+      .getByRole("button", { name: "セッションを削除", exact: true })
       .click();
     const deletion = page.getByRole("dialog", {
-      name: "チャットを削除",
+      name: "セッションを削除",
       exact: true,
     });
     await deletion
@@ -883,7 +883,7 @@ test("conversation navigation preserves selection, ignores stale loads and conta
       .getByRole("button", { name: "「会話 A」の操作", exact: true })
       .click();
     await page
-      .getByRole("button", { name: "チャットを削除", exact: true })
+      .getByRole("button", { name: "セッションを削除", exact: true })
       .click();
     await deletion.getByRole("button", { name: "削除", exact: true }).click();
     await deletion.getByRole("alert").waitFor();
@@ -896,7 +896,7 @@ test("conversation navigation preserves selection, ignores stale loads and conta
     await deletion.getByRole("button", { name: "削除", exact: true }).click();
     await page
       .locator("#title")
-      .filter({ hasText: "新しいチャット" })
+      .filter({ hasText: "新しいセッション" })
       .waitFor();
     await selectA.waitFor({ state: "detached" });
     assert.equal((await f.service.sessions.list()).length, 1);

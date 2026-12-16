@@ -263,7 +263,7 @@ test("Auto excludes candidates that cannot honor the requested effort", async (t
     "auto",
     "auto",
     "auto",
-    false,
+
     "high",
   );
   await f.service.admission.send(id, randomUUID(), "短い翻訳");

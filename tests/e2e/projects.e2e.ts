@@ -13,9 +13,6 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
   const first = await f.service.sessions.create(
     randomUUID(),
     "次回リリースの告知を準備",
-    undefined,
-    undefined,
-    true,
   );
   const report = (s: string) =>
     answer(JSON.stringify({ action: "report", summary: s }));
@@ -51,9 +48,6 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
   const complete = await f.service.sessions.create(
     randomUUID(),
     "障害後の問い合わせ案内",
-    undefined,
-    undefined,
-    true,
   );
   f.faux.setResponses([
     call("project_report", {
@@ -123,18 +117,16 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
       viewport: { width: 1320, height: 900 },
       colorScheme: "light",
     });
-    await page.goto(origin);
+    await page.goto(origin + "/?projects");
     await page.getByRole("link", { name: "概要", exact: true }).waitFor();
-    await page.getByRole("button", { name: "新しいプロジェクト" }).click();
-    await page.getByRole("heading", { name: "何を依頼しますか？" }).waitFor();
+    await page.getByRole("button", { name: "新しいセッション" }).click();
+    await page.getByRole("heading", { name: "何を始めますか？" }).waitFor();
     await page
       .locator("#message")
       .fill("保存したパッチが一覧に出ない原因を調べて");
     await page.locator("#send").click();
     await until(async () => started === 2);
-    await page
-      .getByRole("button", { name: "プロジェクト", exact: true })
-      .click();
+    await page.getByRole("button", { name: "作業履歴", exact: true }).click();
     await page.getByRole("button", { name: "進行中の1件を見る" }).waitFor();
     await page
       .getByRole("radio", { name: "全ユーザー", exact: true })
@@ -175,7 +167,7 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
       .waitFor();
     await page.getByRole("link", { name: "一覧", exact: true }).click();
     await page.reload();
-    const projectList = dash.getByRole("table", { name: "プロジェクト一覧" });
+    const projectList = dash.getByRole("table", { name: "作業一覧" });
     await projectList
       .getByRole("link", { name: "障害後の問い合わせ案内" })
       .waitFor();
@@ -189,7 +181,7 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
     assert.deepEqual(times, [...times].sort().reverse());
     assert.deepEqual(
       await projectList.getByRole("columnheader").allTextContents(),
-      ["プロジェクト名", "状態", "最終更新"],
+      ["セッション名", "状態", "最終更新"],
     );
     const filteredList = new URL(page.url());
     filteredList.search = new URLSearchParams({
@@ -203,17 +195,15 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
       .waitFor();
     assert.equal(await projectList.locator("tbody tr").count(), 1);
     assert.equal(
-      await dash
-        .getByRole("searchbox", { name: "プロジェクトを検索" })
-        .inputValue(),
+      await dash.getByRole("searchbox", { name: "作業を検索" }).inputValue(),
       "告知",
     );
-    await dash.getByRole("searchbox", { name: "プロジェクトを検索" }).fill("");
+    await dash.getByRole("searchbox", { name: "作業を検索" }).fill("");
     assert.equal(new URL(page.url()).searchParams.get("projects"), "list");
     await dash.getByRole("button", { name: /^回答待ち 1$/ }).click();
     assert.equal(await projectList.locator("tbody tr").count(), 1);
     await dash.getByRole("button", { name: /^アーカイブ以外 3$/ }).click();
-    const search = dash.getByRole("searchbox", { name: "プロジェクトを検索" });
+    const search = dash.getByRole("searchbox", { name: "作業を検索" });
     await search.fill("再現テスト");
     await projectList
       .getByText("原因調査と回帰テストの設計を並行して進めています。")
@@ -248,7 +238,7 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
       name: "障害後の問い合わせ案内",
     });
     await projectList.locator("tbody tr").click();
-    const intro = page.getByLabel("プロジェクトの概要");
+    const intro = page.getByLabel("作業の概要");
     await intro.getByText("文書を読む", { exact: true }).click();
     await intro.getByRole("heading", { name: "お問い合わせの際に" }).waitFor();
     await page.goBack();
@@ -269,7 +259,7 @@ test("one directive starts a project; the portfolio shows work and resumes a dec
     assert.equal(new URL(page.url()).searchParams.get("project"), complete.id);
     await page.reload();
     await page.getByRole("tab", { name: "ファイル", exact: true }).click();
-    await page.getByRole("link", { name: "プロジェクト一覧" }).click();
+    await page.getByRole("link", { name: "作業一覧" }).click();
     await deliveredLink.waitFor();
     assert.equal(page.url(), listUrl.href);
     await page.reload();
@@ -374,9 +364,6 @@ test("project timeline retains the reader's place, accepts a decision inline and
   const { id } = await f.service.sessions.create(
     randomUUID(),
     "請求書の二重発行を調査",
-    undefined,
-    undefined,
-    true,
   );
   let release!: () => void,
     started = 0;
@@ -469,7 +456,7 @@ test("project timeline retains the reader's place, accepts a decision inline and
       .getByRole("link", { name: "請求書の二重発行を調査", exact: true })
       .click();
     const stream = page.getByLabel("進捗の履歴");
-    const overview = page.getByLabel("プロジェクトの概要");
+    const overview = page.getByLabel("作業の概要");
     await overview
       .getByText("調査対象の帳票を照合しました（26 件）。", { exact: true })
       .waitFor();
@@ -567,7 +554,7 @@ test("project timeline retains the reader's place, accepts a decision inline and
       await page.setViewportSize({ width, height: 900 });
       assert.ok(
         await page
-          .getByRole("tablist", { name: "プロジェクトの内容" })
+          .getByRole("tablist", { name: "セッションの内容" })
           .evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
         "All project tabs fit the viewport",
       );
@@ -643,21 +630,15 @@ test("mobile project questions keep their explanations, errors and unsent answer
   const label = "部署ごとに分けて配信する";
   const description =
     "最初は経理部だけに配信し、結果を確認した翌日に残りの部署に配信します。";
-  const first = await f.service.sessions.create(
-    randomUUID(),
-    "配信計画",
-    undefined,
-    undefined,
-    true,
-  );
-  const second = await f.service.sessions.create(
-    randomUUID(),
-    "検証環境",
-    undefined,
-    undefined,
-    true,
-  );
+  const first = await f.service.sessions.create(randomUUID(), "配信計画");
+  const second = await f.service.sessions.create(randomUUID(), "検証環境");
   f.faux.setResponses([
+    call("project_report", {
+      revision: 1,
+      intent: "new",
+      stage: "working",
+      summary: "準備中",
+    }),
     call("request_user_input", {
       question,
       context,
@@ -674,6 +655,12 @@ test("mobile project questions keep their explanations, errors and unsent answer
       (await f.service.history.view(first.id)).question?.question === question,
   );
   f.faux.setResponses([
+    call("project_report", {
+      revision: 1,
+      intent: "new",
+      stage: "working",
+      summary: "準備中",
+    }),
     call("request_user_input", {
       question: "どの環境で検証しますか？",
       options: ["共有環境", "専用環境"],
@@ -752,7 +739,7 @@ test("mobile project questions keep their explanations, errors and unsent answer
     await distribution
       .getByRole("link", { name: "配信計画", exact: true })
       .click();
-    const current = page.getByRole("region", { name: "プロジェクトの概要" });
+    const current = page.getByRole("region", { name: "作業の概要" });
     const currentReply = current.getByRole("textbox", { name: "質問への回答" });
     await currentReply.waitFor();
     assert.equal(await currentReply.inputValue(), response);
@@ -855,17 +842,19 @@ test("mobile project questions keep their explanations, errors and unsent answer
   });
 });
 
-test("a project directive survives a lost acknowledgement, reload and a stale edit without duplicate admission", async () => {
+test("a request survives a lost acknowledgement and reload, and a stale edit cannot replace a later question", async () => {
   const ask = () =>
     call("request_user_input", { question: "対象は？", options: ["西", "東"] });
-  await using f = await fixture([ask()]);
-  const { id } = await f.service.sessions.create(
-    randomUUID(),
-    "集計",
-    undefined,
-    undefined,
-    true,
-  );
+  await using f = await fixture([
+    call("project_report", {
+      revision: 1,
+      intent: "new",
+      stage: "working",
+      summary: "準備中",
+    }),
+    ask(),
+  ]);
+  const { id } = await f.service.sessions.create(randomUUID(), "集計");
   await withBrowser(f.service, async ({ browser, origin }) => {
     const page = await browser.newPage({
       viewport: { width: 390, height: 844 },
@@ -896,10 +885,17 @@ test("a project directive survives a lost acknowledgement, reload and a stale ed
     assert.equal(ids[0], ids[1]);
     assert.equal((await f.service.history.view(id)).project?.revision, 1);
     await page.getByRole("button", { name: "依頼を変更する" }).click();
-    const kind = page.getByLabel("送信内容の種類");
-    assert.equal(await kind.inputValue(), "change");
+    assert.equal(await page.getByLabel("送信内容の種類").count(), 0);
     await input.fill("集計の条件を変更");
-    f.faux.setResponses([ask()]);
+    f.faux.setResponses([
+      call("project_report", {
+        revision: 2,
+        intent: "change",
+        stage: "working",
+        summary: "準備中",
+      }),
+      ask(),
+    ]);
     const q = (await first())!;
     await f.service.admission.send(
       id,
@@ -907,21 +903,23 @@ test("a project directive survives a lost acknowledgement, reload and a stale ed
       "別の条件を指定",
       false,
       [],
-      {
-        project: { intent: "change", revision: 1, questionId: q.entryId },
-      },
+      { replacesQuestion: q.entryId },
     );
-    await until(async () => !!(await first()));
+    await until(
+      async () =>
+        (await f.service.history.view(id)).project?.revision === 2 &&
+        !!(await first()),
+    );
     await page.getByText("現在の依頼に合わせる").waitFor();
     await send.click();
     await page
-      .getByText(
-        "依頼の状況が変わりました。内容を確認してから送信してください。",
-        { exact: true },
-      )
+      .getByText("質問が変わりました。現在の依頼を確認してください。", {
+        exact: true,
+      })
       .first()
       .waitFor();
     assert.equal(await input.inputValue(), "集計の条件を変更");
+
     assert.equal((await f.service.history.view(id)).project?.revision, 2);
     assert.equal(
       (await f.service.projects.timeline(id)).posts.filter(

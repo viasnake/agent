@@ -1,5 +1,4 @@
 import { pendingQuestion, type Choice } from "./choices.js";
-import { ProjectDoc } from "../projects/state.js";
 import { autoModelId } from "../models/routing.js";
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
@@ -103,14 +102,12 @@ export class SessionStore {
     title: string,
     modelId?: string,
     model?: string,
-    managedProject = false,
     effort?: ModelThinkingLevel,
   ): Promise<{ id: string }> {
     return this.app.exclusive(async () => {
       this.app.assertHealthy();
       const digest = hash({
         title,
-        ...(managedProject ? { managedProject: true } : {}),
         ...(modelId ? { modelId } : {}),
         ...(model ? { model } : {}),
         ...(effort ? { effort } : {}),
@@ -134,10 +131,7 @@ export class SessionStore {
             ownership: { kind: "ownerless" },
           }),
           id = randomUUID();
-        if (managedProject)
-          (await tx.doc(ProjectDoc, pi.id)).updatedAt = Date.now();
         state.conversations.push({
-          ...(managedProject ? { managedProject: true } : {}),
           id,
           piId: pi.id,
           title,
@@ -261,6 +255,7 @@ export class SessionStore {
             if (
               input.data &&
               (input.kind === "agent.user-input" ||
+                input.kind === "agent.answer" ||
                 input.kind === "agent.resume")
             )
               branchSkills = skillVersions.parse(input.data);
