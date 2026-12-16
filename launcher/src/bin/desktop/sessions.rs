@@ -3,7 +3,7 @@ use super::{conversation, model_picker::ModelPicker, theme};
 use agent_launcher::{Config, Launcher};
 use anyhow::Result;
 use eframe::egui::{
-    self, Align, Button, Context, Frame, Layout, Margin, RichText, ScrollArea, TextEdit, Ui, vec2,
+    self, Align, Button, Context, Frame, Layout, Margin, ScrollArea, TextEdit, Ui, vec2,
 };
 use std::{
     collections::HashMap,
@@ -217,7 +217,23 @@ impl Sessions {
             |key| shortcuts && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
         let mut refresh = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("セッション").size(17.).strong());
+            ui.add_enabled_ui(!self.writing, |ui| {
+                let label = |kind| match kind {
+                    None => "すべて",
+                    Some(false) => "チャット",
+                    Some(true) => "プロジェクト",
+                };
+                egui::ComboBox::from_id_salt("kind")
+                    .width(116.)
+                    .selected_text(label(self.filter_project))
+                    .show_ui(ui, |ui| {
+                        for kind in [None, Some(false), Some(true)] {
+                            ui.selectable_value(&mut self.filter_project, kind, label(kind));
+                        }
+                    })
+                    .response
+                    .on_hover_text("セッションの種類で絞り込む");
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let enabled = free && !self.stale;
                 let create = theme::primary(ui, enabled, "＋ 新規").on_hover_text(
@@ -251,19 +267,6 @@ impl Sessions {
         if !self.writing && key(egui::Key::F) {
             search.request_focus();
         }
-        ui.add_enabled_ui(!self.writing, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.;
-                ui.spacing_mut().button_padding.x = 6.;
-                let previous = self.filter_project;
-                ui.selectable_value(&mut self.filter_project, None, "すべて");
-                ui.selectable_value(&mut self.filter_project, Some(false), "チャット");
-                ui.selectable_value(&mut self.filter_project, Some(true), "プロジェクト");
-                if previous != self.filter_project {
-                    self.select(None);
-                }
-            });
-        });
         egui::Panel::bottom("list-tools")
             .resizable(false)
             .frame(Frame::NONE.inner_margin(Margin {
@@ -327,9 +330,10 @@ impl Sessions {
             for row in &rows[visible] {
                 let draft = self.drafts.get(&row.id).is_some_and(Draft::has_text);
                 let selected = self.selected == Some(row.id);
+                let view = self.view.as_deref().filter(|_| selected);
                 if ui
                     .push_id(row.id, |ui| {
-                        session_row(ui, row, selected, draft, !self.writing, height)
+                        session_row(ui, row, selected, view, draft, !self.writing, height)
                     })
                     .inner
                 {
@@ -429,9 +433,7 @@ impl Sessions {
                             }
                         } else if empty {
                             ui.heading("最初のセッションを作成");
-                            ui.weak("チャットかプロジェクトを選んで始めます。");
-                            if theme::primary(ui, !self.stale, "セッションを作成").clicked()
-                            {
+                            if theme::primary(ui, !self.stale, "＋ 新規").clicked() {
                                 self.create = true;
                             }
                         } else {
@@ -445,13 +447,6 @@ impl Sessions {
             let dialog = theme::modal(ui.ctx(), "new").show(ui.ctx(), |ui| {
                 ui.set_width(340.);
                 ui.heading("セッションを作成");
-                ui.horizontal(|ui| {
-                    if !free {
-                        ui.disable();
-                    }
-                    ui.radio_value(&mut self.project, false, "チャット");
-                    ui.radio_value(&mut self.project, true, "プロジェクト");
-                });
                 let title = ui.add_enabled(
                     free,
                     TextEdit::singleline(&mut self.title)
@@ -465,6 +460,12 @@ impl Sessions {
                 {
                     title.request_focus();
                 }
+                ui.add_enabled(
+                    free,
+                    egui::Checkbox::new(&mut self.project, "プロジェクトとして管理"),
+                );
+                ui.weak("依頼を版ごとに記録し、成果物をレビューします。");
+                ui.add_space(3.);
                 ui.horizontal(|ui| {
                     if ui.add_enabled(free, Button::new("キャンセル")).clicked() {
                         self.create = false;
@@ -492,13 +493,14 @@ fn session_row(
     ui: &mut Ui,
     row: &Summary,
     selected: bool,
+    view: Option<&View>,
     draft: bool,
     enabled: bool,
     height: f32,
 ) -> bool {
     let item = Button::selectable(selected, "").min_size(vec2(ui.available_width(), height));
     let response = ui.add_enabled(enabled, item);
-    let status = row.status.label();
+    let (status, color) = conversation::status(ui, row.status, view);
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::Role::Button,
@@ -509,7 +511,6 @@ fn session_row(
     });
     let rect = response.rect;
     let v = ui.visuals();
-    let color = conversation::status_color(ui, row.status);
     let paint = ui.painter_at(rect);
     let origin = rect.left_center() + vec2(12., -19.);
     let mut job = egui::text::LayoutJob::simple_singleline(
@@ -530,23 +531,22 @@ fn session_row(
         egui::FontId::proportional(12.),
         color,
     );
-    let kind = if row.managed_project {
-        "プロジェクト"
-    } else {
-        "チャット"
-    };
-    let tag = if draft { "下書き" } else { kind };
-    paint.text(
-        egui::pos2(rect.right() - 12., sub.y),
-        egui::Align2::RIGHT_CENTER,
-        tag,
-        egui::FontId::proportional(12.),
-        if draft {
-            v.hyperlink_color
-        } else {
-            v.weak_text_color()
-        },
-    );
+    let mut right = rect.right() - 12.;
+    for (visible, text, tint) in [
+        (row.managed_project, "プロジェクト", theme::project(ui)),
+        (draft, "下書き", v.hyperlink_color),
+    ] {
+        if visible {
+            let label = paint.text(
+                egui::pos2(right, sub.y),
+                egui::Align2::RIGHT_CENTER,
+                text,
+                egui::FontId::proportional(12.),
+                tint,
+            );
+            right = label.left() - 8.;
+        }
+    }
     if selected {
         paint.vline(
             rect.left() + 1.5,

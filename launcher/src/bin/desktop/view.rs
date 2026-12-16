@@ -53,7 +53,7 @@ impl App {
                             if self.busy {
                                 ui.visuals().warn_fg_color
                             } else if running {
-                                ui.visuals().hyperlink_color
+                                theme::running(ui)
                             } else {
                                 ui.visuals().weak_text_color()
                             },

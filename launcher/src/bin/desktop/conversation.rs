@@ -39,16 +39,20 @@ pub(super) fn show(
                 )
                 .on_hover_text(&c.title);
                 ui.horizontal(|ui| {
-                    let color = status_color(ui, c.status);
+                    let (label, color) = status(ui, c.status, Some(view));
                     theme::dot(ui, color);
-                    ui.colored_label(color, RichText::new(c.status.label()).size(13.));
-                    if view.pending_inputs == 0 || width - reserve >= 250. {
-                        let kind = if c.managed_project {
-                            "プロジェクト"
+                    ui.colored_label(color, RichText::new(label).size(13.));
+                    if let Some(p) = &view.project
+                        && (view.pending_inputs == 0 || width - reserve >= 250.)
+                    {
+                        let available =
+                            width - reserve - if view.pending_inputs > 0 { 80. } else { 0. };
+                        let kind = if p.revision > 0 && available >= 230. {
+                            format!("プロジェクト  /  依頼 第{}版", p.revision)
                         } else {
-                            "チャット"
+                            "プロジェクト".to_owned()
                         };
-                        ui.weak(RichText::new(kind).size(13.));
+                        ui.colored_label(theme::project(ui), RichText::new(kind).size(13.));
                     }
                     if view.pending_inputs > 0 {
                         ui.weak(
@@ -87,7 +91,7 @@ pub(super) fn show(
             }
         });
     });
-    if !c.detail.is_empty() {
+    if !c.detail.is_empty() && c.status != Status::Idle {
         ui.add(egui::Label::new(RichText::new(&c.detail).weak().size(13.)).truncate())
             .on_hover_text(&c.detail);
     }
@@ -132,13 +136,38 @@ pub(super) fn show(
             if !view.progress.partial.is_empty() {
                 message(ui, false, true, &view.progress.partial, compact);
             } else if empty && view.question().is_none() && c.status == Status::Idle && !archived {
-                ui.weak("下の入力欄から最初の指示を送信できます。");
+                ui.weak(if c.managed_project {
+                    "最初の依頼には、目的と必要な成果物を入力してください。"
+                } else {
+                    "下の入力欄から最初の指示を送信できます。"
+                });
             }
-            if let Some(p) = &view.project
-                && !p.summary.is_empty()
-            {
-                ui.strong("プロジェクトの概要");
-                ui.label(&p.summary);
+            if let Some(p) = &view.project {
+                if !p.summary.is_empty() {
+                    ui.strong(if p.status == "delivered" {
+                        "完了報告"
+                    } else {
+                        "進捗"
+                    });
+                    ui.label(&p.summary);
+                }
+                if let Some(result) = view.delivery() {
+                    if let Some(text) = &result.deliverable {
+                        ui.separator();
+                        ui.strong("成果物");
+                        ui.add(body(text, compact));
+                    }
+                    if let Some(review) = &result.review {
+                        egui::CollapsingHeader::new("レビュー内容")
+                            .id_salt((c.id, p.revision))
+                            .show(ui, |ui| {
+                                ui.label(&review.evidence);
+                                ui.label(&review.reason);
+                            });
+                    }
+                } else if p.status == "delivered" {
+                    ui.weak("過去の成果物は Web GUI で確認できます。");
+                }
             }
             if let Some(q) = view.question() {
                 ui.add_space(4.);
@@ -172,6 +201,13 @@ pub(super) fn show(
     op
 }
 
+fn body(content: &str, compact: bool) -> egui::Label {
+    let text = RichText::new(content)
+        .size(if compact { 14. } else { 15. })
+        .line_height(Some(if compact { 20. } else { 22. }));
+    egui::Label::new(text).wrap().selectable(true)
+}
+
 fn message(ui: &mut Ui, user: bool, partial: bool, content: &str, compact: bool) {
     let fill = if user {
         ui.visuals().faint_bg_color
@@ -196,10 +232,7 @@ fn message(ui: &mut Ui, user: bool, partial: bool, content: &str, compact: bool)
                     }
                 });
             }
-            let body = RichText::new(content)
-                .size(if compact { 14. } else { 15. })
-                .line_height(Some(if compact { 20. } else { 22. }));
-            ui.add(egui::Label::new(body).wrap().selectable(true));
+            ui.add(body(content, compact));
         });
 }
 
@@ -225,14 +258,16 @@ fn composer(
             *intent = Some("new");
         } else {
             ui.horizontal_wrapped(|ui| {
-                ui.label("依頼");
                 if p.status != "delivered" {
-                    ui.radio_value(intent, Some("supplement"), "補足");
+                    ui.radio_value(intent, Some("supplement"), "補足")
+                        .on_hover_text("現在の依頼に情報を追加します。");
                 } else if *intent == Some("supplement") {
                     *intent = None;
                 }
-                ui.radio_value(intent, Some("change"), "変更");
-                ui.radio_value(intent, Some("new"), "新規");
+                ui.radio_value(intent, Some("change"), "依頼を変更")
+                    .on_hover_text("現在の指示を置き換え、最初の依頼を残します。");
+                ui.radio_value(intent, Some("new"), "新しい依頼")
+                    .on_hover_text("このプロジェクトで別の依頼を始めます。");
             });
         }
         if let Some(kind) = *intent {
@@ -246,6 +281,7 @@ fn composer(
     };
     let effort = c.effort.as_deref().unwrap_or("既定");
     let answer = question.is_some();
+    let needs_intent = !answer && c.managed_project && project.is_none();
     let can_send = ready
         && view.model_configured
         && !c.status.active()
@@ -258,6 +294,7 @@ fn composer(
         ui.visuals().window_stroke
     };
     Frame::NONE
+        .fill(ui.visuals().text_edit_bg_color())
         .inner_margin(10)
         .stroke(border)
         .corner_radius(8)
@@ -277,6 +314,10 @@ fn composer(
                             .desired_width(f32::INFINITY)
                             .hint_text(if answer {
                                 "回答を入力"
+                            } else if needs_intent && compact {
+                                "上で依頼の種類を選んでください"
+                            } else if c.managed_project {
+                                "依頼を入力"
                             } else {
                                 "指示を入力"
                             })
@@ -310,13 +351,17 @@ fn composer(
                     },
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let valid = can_send
-                        && !draft.trim().is_empty()
-                        && (answer || !c.managed_project || project.is_some());
+                    let valid = can_send && !draft.trim().is_empty() && !needs_intent;
+                    let hint = if needs_intent {
+                        "依頼の種類を選択"
+                    } else {
+                        shortcut
+                    };
                     let send = theme::primary(ui, valid, if answer { "回答" } else { "送信" })
-                        .on_hover_text(shortcut);
+                        .on_hover_text(shortcut)
+                        .on_disabled_hover_text(hint);
                     if !compact {
-                        ui.weak(RichText::new(shortcut).size(12.));
+                        ui.weak(RichText::new(hint).size(12.));
                     }
                     if send.clicked()
                         || (valid
@@ -341,10 +386,31 @@ fn composer(
     op
 }
 
-pub(super) fn status_color(ui: &Ui, status: Status) -> egui::Color32 {
-    match status {
-        Status::Running => ui.visuals().hyperlink_color,
+pub(super) fn status(
+    ui: &Ui,
+    status: Status,
+    view: Option<&View>,
+) -> (&'static str, egui::Color32) {
+    let v = ui.visuals();
+    if status == Status::Idle
+        && let Some(view) = view
+    {
+        if view.question().is_some() {
+            return ("回答待ち", v.warn_fg_color);
+        }
+        if let Some(project) = &view.project {
+            match project.status.as_str() {
+                "delivered" => return ("完了", theme::running(ui)),
+                "waiting" => return ("指示待ち", v.weak_text_color()),
+                "draft" => return ("依頼前", v.weak_text_color()),
+                _ => {}
+            }
+        }
+    }
+    let color = match status {
+        Status::Running => theme::running(ui),
         Status::Interrupted | Status::Stopping => ui.visuals().warn_fg_color,
         Status::Idle => ui.visuals().weak_text_color(),
-    }
+    };
+    (status.label(), color)
 }

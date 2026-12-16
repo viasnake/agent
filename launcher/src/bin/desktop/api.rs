@@ -60,11 +60,46 @@ pub struct Message {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Project {
     pub revision: u64,
     pub status: String,
     pub summary: String,
     pub question: Option<Question>,
+    result_post: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Timeline {
+    posts: Vec<Post>,
+}
+
+#[derive(Deserialize)]
+pub struct Post {
+    id: u64,
+    revision: u64,
+    kind: String,
+    pub deliverable: Option<String>,
+    pub review: Option<Review>,
+}
+
+#[derive(Deserialize)]
+pub struct Review {
+    pub evidence: String,
+    pub reason: String,
+}
+
+impl Project {
+    fn delivery<'a>(&self, timeline: &'a Timeline) -> Option<&'a Post> {
+        let id = self.result_post?;
+        if self.status != "delivered" {
+            return None;
+        }
+        timeline
+            .posts
+            .iter()
+            .find(|post| post.id == id && post.revision == self.revision && post.kind == "delivery")
+    }
 }
 
 #[derive(Deserialize)]
@@ -94,9 +129,14 @@ pub struct View {
     pub pending_inputs: u32,
     pub question: Option<Question>,
     pub project: Option<Project>,
+    timeline: Option<Timeline>,
 }
 
 impl View {
+    pub fn delivery(&self) -> Option<&Post> {
+        self.project.as_ref()?.delivery(self.timeline.as_ref()?)
+    }
+
     pub fn question(&self) -> Option<&Question> {
         self.question
             .as_ref()
@@ -368,6 +408,31 @@ mod tests {
         net::TcpListener,
         thread,
     };
+
+    #[test]
+    fn delivery_must_match_the_completed_revision_and_result_post() {
+        let mut project: Project = serde_json::from_value(json!({
+            "revision":2,"status":"delivered","resultPost":5,"summary":"done"
+        }))
+        .unwrap();
+        let timeline: Timeline = serde_json::from_value(json!({"posts":[
+            {"id":2,"kind":"delivery","revision":1,"deliverable":"prior"},
+            {"id":4,"kind":"review","revision":2},
+            {"id":5,"kind":"delivery","revision":2,"deliverable":"current",
+             "review":{"reason":"matched","evidence":"checked"}}
+        ]}))
+        .unwrap();
+        let result = project.delivery(&timeline).unwrap();
+        assert_eq!(result.deliverable.as_deref(), Some("current"));
+        assert_eq!(result.review.as_ref().unwrap().reason, "matched");
+        for id in [Some(2), Some(4), Some(6), None] {
+            project.result_post = id;
+            assert!(project.delivery(&timeline).is_none());
+        }
+        project.result_post = Some(5);
+        project.status = "working".into();
+        assert!(project.delivery(&timeline).is_none());
+    }
 
     fn exchange(replies: Vec<(u16, Value)>) -> (Client, thread::JoinHandle<Vec<Value>>) {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
