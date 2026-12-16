@@ -2,6 +2,7 @@ use agent_launcher::Config;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{collections::HashMap, time::Duration};
 use ureq::http::{Method, Request};
 use uuid::Uuid;
@@ -148,6 +149,7 @@ pub struct Client {
     origin: String,
     agent: ureq::Agent,
     credentials: Option<Credentials>,
+    unconfirmed: HashMap<String, ([u8; 32], Uuid)>,
 }
 
 fn token(value: &str) -> bool {
@@ -166,6 +168,7 @@ impl Client {
                 .build()
                 .new_agent(),
             credentials: None,
+            unconfirmed: HashMap::new(),
         }
     }
 
@@ -286,6 +289,21 @@ impl Client {
         unreachable!()
     }
 
+    fn submit<T: DeserializeOwned>(&mut self, path: &str, mut body: Value) -> Result<T> {
+        // A fresh manual attempt can follow a lost acknowledgement. Match the
+        // server's receipt without retaining another copy of the user's text.
+        let digest: [u8; 32] = Sha256::digest(serde_json::to_vec(&body)?).into();
+        let id = match self.unconfirmed.get(path) {
+            Some((previous, id)) if *previous == digest => *id,
+            _ => Uuid::new_v4(),
+        };
+        body["requestId"] = json!(id);
+        self.unconfirmed.insert(path.to_owned(), (digest, id));
+        let result = self.send(Method::POST, path, Some(body))?;
+        self.unconfirmed.remove(path);
+        Ok(result)
+    }
+
     pub fn execute(&mut self, selected: Option<Uuid>, op: &Operation) -> Result<Reply> {
         const LIST: &str = "conversations";
         match op {
@@ -315,15 +333,12 @@ impl Client {
                 struct Created {
                     id: Uuid,
                 }
-                let body =
-                    json!({"requestId":Uuid::new_v4(),"title":title,"managedProject":project});
-                Ok(Reply::Created(
-                    self.send::<Created>(Method::POST, LIST, Some(body))?.id,
-                ))
+                let body = json!({"title":title,"managedProject":project});
+                Ok(Reply::Created(self.submit::<Created>(LIST, body)?.id))
             }
             _ => {
                 let id = selected.context("セッションを選択してください。")?;
-                let (method, suffix, mut body) = match op {
+                let (method, suffix, body) = match op {
                     Operation::Message(input) => (Method::POST, "/messages", input.clone()),
                     Operation::Answer(input) => (Method::POST, "/choices", json!({"choice":input})),
                     Operation::Stop => (Method::POST, "/stop", json!({})),
@@ -332,14 +347,13 @@ impl Client {
                     Operation::Archive(value) => (Method::PATCH, "", json!({"archived":value})),
                     _ => unreachable!(),
                 };
-                if method == Method::POST && !matches!(op, Operation::Stop) {
-                    body["requestId"] = json!(Uuid::new_v4());
-                }
-                self.send::<serde::de::IgnoredAny>(
-                    method,
-                    &format!("{LIST}/{id}{suffix}"),
-                    Some(body),
-                )?;
+                let path = format!("{LIST}/{id}{suffix}");
+                let _: serde::de::IgnoredAny =
+                    if method == Method::POST && !matches!(op, Operation::Stop) {
+                        self.submit(&path, body)?
+                    } else {
+                        self.send(method, &path, Some(body))?
+                    };
                 Ok(Reply::Changed)
             }
         }
@@ -424,6 +438,50 @@ mod tests {
                 .get_version_num()
                 == 4
         );
+    }
+
+    #[test]
+    fn manual_retry_after_an_unreadable_creation_receipt_is_idempotent() {
+        let id = Uuid::new_v4();
+        let (mut client, task) = exchange(vec![
+            (200, json!({"csrf":"b".repeat(64)})),
+            (201, json!({})),
+            (200, json!({"conversations":[]})),
+            (201, json!({"id":id})),
+            (201, json!({"id":Uuid::new_v4()})),
+        ]);
+        let create = Operation::Create("plan".into(), true);
+        assert!(client.execute(None, &create).is_err());
+        client.execute(None, &Operation::Refresh).unwrap();
+        assert!(matches!(client.execute(None, &create), Ok(Reply::Created(found)) if found == id));
+        client.execute(None, &create).unwrap();
+        let sent = task.join().unwrap();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[0], sent[1]);
+        assert_ne!(sent[1]["requestId"], sent[2]["requestId"]);
+    }
+
+    #[test]
+    fn unconfirmed_messages_are_scoped_to_the_session_and_content() {
+        let (mut client, task) = exchange(vec![
+            (200, json!({"csrf":"b".repeat(64)})),
+            (502, json!({})),
+            (202, json!({})),
+            (502, json!({})),
+            (202, json!({})),
+        ]);
+        let first = Some(Uuid::new_v4());
+        let message = Operation::Message(json!({"text":"one"}));
+        assert!(client.execute(first, &message).is_err());
+        client.execute(Some(Uuid::new_v4()), &message).unwrap();
+        assert!(client.execute(first, &message).is_err());
+        client
+            .execute(first, &Operation::Message(json!({"text":"two"})))
+            .unwrap();
+        let sent = task.join().unwrap();
+        assert_ne!(sent[0]["requestId"], sent[1]["requestId"]);
+        assert_eq!(sent[0]["requestId"], sent[2]["requestId"]);
+        assert_ne!(sent[2]["requestId"], sent[3]["requestId"]);
     }
 
     #[test]

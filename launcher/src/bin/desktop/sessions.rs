@@ -20,6 +20,31 @@ struct Completion {
 }
 
 #[derive(Default)]
+struct Draft {
+    instruction: String,
+    question: Option<u64>,
+    answer: String,
+}
+
+impl Draft {
+    fn input(&mut self, question: Option<u64>) -> &mut String {
+        if self.question != question {
+            self.answer.clear();
+            self.question = question;
+        }
+        if question.is_some() {
+            &mut self.answer
+        } else {
+            &mut self.instruction
+        }
+    }
+
+    fn has_text(&self) -> bool {
+        !self.instruction.is_empty() || !self.answer.is_empty()
+    }
+}
+
+#[derive(Default)]
 pub struct Sessions {
     client: Option<Client>,
     pending: Option<mpsc::Receiver<Completion>>,
@@ -30,7 +55,7 @@ pub struct Sessions {
     rows: Vec<Summary>,
     selected: Option<Uuid>,
     view: Option<Box<View>>,
-    drafts: HashMap<Uuid, String>,
+    drafts: HashMap<Uuid, Draft>,
     filter: String,
     archived: bool,
     filter_project: Option<bool>,
@@ -99,6 +124,18 @@ impl Sessions {
         });
     }
 
+    fn failed(&mut self, message: String) {
+        self.stale = true;
+        self.error = Some(format!(
+            "{message}  「一覧を更新」で結果を確認してください。"
+        ));
+        if self.create {
+            // Make refresh reachable and show any session the server already created.
+            self.create = false;
+            self.clear_filters();
+        }
+    }
+
     pub fn poll(&mut self) {
         let Some(rx) = &self.pending else { return };
         let done = match rx.try_recv() {
@@ -107,8 +144,7 @@ impl Sessions {
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.pending = None;
                 self.writing = false;
-                self.error = Some("接続が切れました。操作結果を確認してください。".into());
-                self.stale = true;
+                self.failed("接続が切れました。".into());
                 return;
             }
         };
@@ -121,11 +157,7 @@ impl Sessions {
         self.refresh = None;
         self.error = None;
         match done.result {
-            Err(err) => {
-                self.error = Some(format!("{}  「一覧を更新」で再確認できます。", err));
-                self.stale = true;
-                // Preserve the draft. Never replay a failed write or hide an error by polling.
-            }
+            Err(err) => self.failed(err.to_string()),
             Ok(Reply::Snapshot(rows, view)) => {
                 let active = rows.iter().any(|r| r.status.active());
                 self.rows = rows;
@@ -160,10 +192,14 @@ impl Sessions {
                 self.select(Some(id));
             }
             Ok(Reply::Changed) => {
-                if let Some(id) = self.selected
-                    && matches!(done.op, Operation::Message(_) | Operation::Answer(_))
+                if matches!(done.op, Operation::Message(_) | Operation::Answer(_))
+                    && let Some(draft) = self.selected.and_then(|id| self.drafts.get_mut(&id))
                 {
-                    self.drafts.remove(&id);
+                    if matches!(done.op, Operation::Answer(_)) {
+                        draft.answer.clear();
+                    } else {
+                        draft.instruction.clear();
+                    }
                     self.intent = None;
                 }
                 if matches!(done.op, Operation::Archive(_)) {
@@ -289,7 +325,7 @@ impl Sessions {
         }
         list.show_rows(ui, height, rows.len(), |ui, visible| {
             for row in &rows[visible] {
-                let draft = self.drafts.get(&row.id).is_some_and(|s| !s.is_empty());
+                let draft = self.drafts.get(&row.id).is_some_and(Draft::has_text);
                 let selected = self.selected == Some(row.id);
                 if ui
                     .push_id(row.id, |ui| {
@@ -355,7 +391,11 @@ impl Sessions {
                 if let Some(view) = self.view.as_deref() {
                     let id = view.conversation.id;
                     ui.push_id(id, |ui| {
-                        let draft = self.drafts.entry(id).or_default();
+                        let draft = self
+                            .drafts
+                            .entry(id)
+                            .or_default()
+                            .input(view.question().map(|q| q.entry_id));
                         if let Some(action) = conversation::show(
                             ui,
                             view,
@@ -406,6 +446,9 @@ impl Sessions {
                 ui.set_width(340.);
                 ui.heading("セッションを作成");
                 ui.horizontal(|ui| {
+                    if !free {
+                        ui.disable();
+                    }
                     ui.radio_value(&mut self.project, false, "チャット");
                     ui.radio_value(&mut self.project, true, "プロジェクト");
                 });
@@ -421,9 +464,6 @@ impl Sessions {
                     && !ui.input(|i| i.pointer.any_click())
                 {
                     title.request_focus();
-                }
-                if let Some(error) = &self.error {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
                 }
                 ui.horizontal(|ui| {
                     if ui.add_enabled(free, Button::new("キャンセル")).clicked() {
@@ -515,4 +555,40 @@ fn session_row(
         );
     }
     response.on_hover_text(&row.title).clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_never_inherits_an_instruction_or_another_answer() {
+        let mut draft = Draft::default();
+        draft.input(None).push_str("next task");
+        assert!(draft.input(Some(1)).is_empty());
+        draft.input(Some(1)).push_str("first answer");
+        assert_eq!(draft.input(Some(1)), "first answer");
+        assert!(draft.input(Some(2)).is_empty());
+        assert_eq!(draft.input(None), "next task");
+    }
+
+    #[test]
+    fn failed_creation_exposes_refresh_and_keeps_the_form() {
+        let mut sessions = Sessions {
+            create: true,
+            project: true,
+            title: "new project".into(),
+            archived: true,
+            filter: "old".into(),
+            filter_project: Some(false),
+            ..Default::default()
+        };
+        sessions.failed("timeout".into());
+        assert!(sessions.stale && sessions.error.is_some() && !sessions.create);
+        assert!(
+            !sessions.archived && sessions.filter.is_empty() && sessions.filter_project.is_none()
+        );
+        assert!(sessions.project);
+        assert_eq!(sessions.title, "new project");
+    }
 }

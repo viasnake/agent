@@ -219,7 +219,9 @@ mod tests {
                 Ok(())
             });
             let result = exchange(&mut host, &config.id, id, command);
-            drop(host);
+            // A rejected second SEND can leave the guest's final OK unread.
+            // Signal EOF without resetting the guest while it checks the upload.
+            host.shutdown(std::net::Shutdown::Write)?;
             task.join().unwrap()?;
             if expected.is_empty() {
                 assert!(result.is_err());

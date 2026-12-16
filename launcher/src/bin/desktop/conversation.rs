@@ -251,7 +251,7 @@ fn composer(
         && !c.status.active()
         && (!answer || c.status == Status::Idle);
     let compact = ui.available_width() < 500.;
-    let id = ui.make_persistent_id("instruction");
+    let id = ui.make_persistent_id(("instruction", c.id, question.map(|q| q.entry_id)));
     let border = if ui.memory(|m| m.has_focus(id)) {
         egui::Stroke::new(1.5, ui.visuals().hyperlink_color)
     } else {
