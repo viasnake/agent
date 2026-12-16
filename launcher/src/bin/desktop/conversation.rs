@@ -17,48 +17,10 @@ pub(super) fn show(
     let width = ui.available_width();
     let compact = width < 500. || ui.available_height() < 445.;
     let archived = c.archived;
-    ui.horizontal(|ui| {
-        let reserve = match c.status {
-            Status::Stopping => 0.,
-            Status::Interrupted if !archived => 188.,
-            _ => 116.,
-        };
-        ui.allocate_ui_with_layout(
-            vec2((width - reserve).max(96.), 0.),
-            Layout::top_down(Align::Min),
-            |ui| {
-                ui.spacing_mut().item_spacing.y = 3.;
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(c.title.replace(['\r', '\n'], " "))
-                            .strong()
-                            .size(if compact { 17. } else { 20. }),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(&c.title);
-                ui.horizontal(|ui| {
-                    let (label, color) = status(ui, c.status, Some(view));
-                    theme::dot(ui, color);
-                    ui.colored_label(color, RichText::new(label).size(13.));
-                    if let Some(p) = view.current_work()
-                        && view.pending_inputs == 0
-                        && width - reserve >= 170.
-                    {
-                        ui.colored_label(
-                            theme::project(ui),
-                            RichText::new(format!("依頼 第{}版", p.revision)).size(13.),
-                        );
-                    }
-                    if view.pending_inputs > 0 {
-                        ui.weak(
-                            RichText::new(format!("未処理 {} 件", view.pending_inputs)).size(13.),
-                        );
-                    }
-                });
-            },
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    ui.allocate_ui_with_layout(
+        vec2(width, 30.),
+        Layout::right_to_left(Align::Center),
+        |ui| {
             if c.status == Status::Running {
                 if theme::danger(ui, ready, "応答を停止").clicked() {
                     op = Some(Operation::Stop);
@@ -85,8 +47,29 @@ pub(super) fn show(
                     op = Some(Operation::Resume);
                 }
             }
-        });
-    });
+            let (label, color) = status(ui, c.status, Some(view));
+            ui.colored_label(color, RichText::new(label).size(13.));
+            if view.pending_inputs > 0 {
+                ui.weak(RichText::new(format!("未処理 {} 件", view.pending_inputs)).size(13.));
+            } else if let Some(p) = view.current_work()
+                && p.revision > 1
+                && !compact
+            {
+                ui.weak(RichText::new(format!("依頼 第{}版", p.revision)).size(13.));
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(c.title.replace(['\r', '\n'], " "))
+                            .strong()
+                            .size(if compact { 16. } else { 18. }),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&c.title);
+            });
+        },
+    );
     if !c.detail.is_empty() && c.status != Status::Idle {
         ui.add(egui::Label::new(RichText::new(&c.detail).weak().size(13.)).truncate())
             .on_hover_text(&c.detail);
@@ -135,18 +118,25 @@ pub(super) fn show(
                 ui.weak("下の入力欄から最初の指示を送信できます。");
             }
             if let Some(p) = view.current_work() {
-                if !p.summary.is_empty() {
-                    ui.strong(if p.status == "delivered" {
-                        "完了報告"
-                    } else {
-                        "進捗"
-                    });
-                    ui.label(&p.summary);
-                }
                 if let Some(result) = view.delivery() {
+                    ui.separator();
+                    ui.strong("成果物");
+                    if !p.summary.is_empty() && result.deliverable.as_deref() != Some(&p.summary) {
+                        ui.label(&p.summary);
+                    }
                     result_body(ui, result, compact);
-                } else if p.status == "delivered" {
-                    ui.weak("過去の成果物は Web GUI で確認できます。");
+                } else {
+                    if !p.summary.is_empty() {
+                        ui.strong(if p.status == "delivered" {
+                            "完了報告"
+                        } else {
+                            "進捗"
+                        });
+                        ui.label(&p.summary);
+                    }
+                    if p.status == "delivered" {
+                        ui.weak("過去の成果物は Web GUI で確認できます。");
+                    }
                 }
             } else if let Some(result) = view.delivery() {
                 egui::CollapsingHeader::new("前の依頼の成果物")
@@ -187,8 +177,6 @@ pub(super) fn show(
 
 fn result_body(ui: &mut Ui, result: &super::api::Post, compact: bool) {
     if let Some(text) = &result.deliverable {
-        ui.separator();
-        ui.strong("成果物");
         ui.add(body(text, compact));
     }
     if let Some(review) = &result.review {
@@ -209,31 +197,24 @@ fn body(content: &str, compact: bool) -> egui::Label {
 }
 
 fn message(ui: &mut Ui, user: bool, partial: bool, content: &str, compact: bool) {
-    let fill = if user {
-        ui.visuals().faint_bg_color
-    } else {
-        egui::Color32::TRANSPARENT
-    };
-    Frame::NONE
-        .fill(fill)
-        .inner_margin(Margin::symmetric(12, if compact { 6 } else { 10 }))
-        .corner_radius(7)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 5.;
-            if user {
-                ui.weak(RichText::new("自分").size(13.));
-            } else {
-                ui.horizontal(|ui| {
-                    theme::mark(ui, 18.);
-                    ui.strong("Agent");
-                    if partial {
-                        ui.weak("応答中");
-                    }
-                });
-            }
-            ui.add(body(content, compact));
+    ui.horizontal_top(|ui| {
+        let author = if user {
+            RichText::new("自分").weak()
+        } else if partial {
+            RichText::new("応答中").color(ui.visuals().hyperlink_color)
+        } else {
+            RichText::new("Agent").color(ui.visuals().hyperlink_color)
+        };
+        ui.allocate_ui_with_layout(vec2(46., 0.), Layout::top_down(Align::Min), |ui| {
+            ui.set_min_width(46.);
+            ui.label(
+                author
+                    .size(13.)
+                    .line_height(Some(if compact { 20. } else { 22. })),
+            );
         });
+        ui.add(body(content, compact));
+    });
 }
 
 fn composer(
@@ -254,7 +235,6 @@ fn composer(
     } else {
         c.model.as_deref().unwrap_or("既定")
     };
-    let effort = c.effort.as_deref().unwrap_or("既定");
     let answer = question.is_some();
     let can_send = ready
         && view.model_configured
@@ -302,7 +282,10 @@ fn composer(
                     "Ctrl + Enter"
                 };
                 let width = ui.available_width();
-                let model_button = format!("モデル   {model}  /  {effort}  ▾");
+                let model_button = match &c.effort {
+                    Some(effort) => format!("モデル   {model}  /  {effort}  ▾"),
+                    None => format!("モデル   {model}  ▾"),
+                };
                 ui.allocate_ui_with_layout(
                     vec2(width - if compact { 90. } else { 200. }, 30.),
                     Layout::left_to_right(Align::Center),

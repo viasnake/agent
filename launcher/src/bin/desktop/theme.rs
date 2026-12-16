@@ -16,14 +16,6 @@ pub fn running(ui: &Ui) -> Color32 {
     }
 }
 
-pub fn project(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        rgb(0xd19ae8)
-    } else {
-        rgb(0x804498)
-    }
-}
-
 pub fn style(ctx: &egui::Context) {
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         ctx.style_mut_of(theme, |style| {
@@ -111,22 +103,6 @@ pub fn danger(ui: &mut Ui, enabled: bool, label: &str) -> egui::Response {
         enabled,
         Button::new(RichText::new(label).color(ui.visuals().error_fg_color)),
     )
-}
-
-pub fn mark(ui: &mut Ui, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
-    let paint = ui.painter();
-    let accent = ui.visuals().hyperlink_color;
-    paint.rect_filled(rect, 5, accent);
-    for i in [0.36, 0.64] {
-        let center = rect.min + vec2(0.5, i) * size;
-        paint.rect_filled(
-            egui::Rect::from_center_size(center, vec2(0.61, 0.18) * size),
-            1,
-            ui.visuals().extreme_bg_color,
-        );
-        paint.circle_filled(center + vec2(0.2 * size, 0.), size * 0.045, accent);
-    }
 }
 
 pub fn dot(ui: &mut Ui, color: Color32) {

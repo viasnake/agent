@@ -1,4 +1,4 @@
-use super::api::{Client, Operation, Reply, Summary, View};
+use super::api::{Client, Operation, Reply, Status, Summary, View};
 use super::{conversation, model_picker::ModelPicker, theme};
 use agent_launcher::{Config, Launcher};
 use anyhow::Result;
@@ -199,9 +199,15 @@ impl Sessions {
         let key =
             |key| shortcuts && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
         let mut refresh = false;
-        ui.horizontal(|ui| {
-            ui.strong("セッション");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let search = ui
+            .horizontal(|ui| {
+                let search = ui.add_enabled(
+                    !self.writing,
+                    TextEdit::singleline(&mut self.filter)
+                        .hint_text("セッションを検索")
+                        .margin(Margin::symmetric(8, 7))
+                        .desired_width(ui.available_width() - 66. - ui.spacing().item_spacing.x),
+                );
                 let enabled = free && !self.stale;
                 let create = theme::primary(ui, enabled, "＋ 新規").on_hover_text(
                     if cfg!(target_os = "macos") {
@@ -213,24 +219,14 @@ impl Sessions {
                 if create.clicked() || (enabled && key(egui::Key::N)) {
                     self.create = true;
                 }
-                if !free {
-                    ui.add(egui::Spinner::new().size(14.));
-                }
+                search
+            })
+            .inner
+            .on_hover_text(if cfg!(target_os = "macos") {
+                "Command + F"
+            } else {
+                "Ctrl + F"
             });
-        });
-        ui.add_space(3.);
-        let search = ui.add_enabled(
-            !self.writing,
-            TextEdit::singleline(&mut self.filter)
-                .hint_text("セッションを検索")
-                .margin(Margin::symmetric(10, 7))
-                .desired_width(f32::INFINITY),
-        );
-        let search = search.on_hover_text(if cfg!(target_os = "macos") {
-            "Command + F"
-        } else {
-            "Ctrl + F"
-        });
         if !self.writing && key(egui::Key::F) {
             search.request_focus();
         }
@@ -256,6 +252,9 @@ impl Sessions {
                         let button = ui
                             .add_enabled(free, Button::new("一覧を更新"))
                             .on_hover_text("F5");
+                        if self.writing {
+                            ui.add(egui::Spinner::new().size(14.));
+                        }
                         refresh = button.clicked()
                             || (shortcuts
                                 && free
@@ -281,11 +280,7 @@ impl Sessions {
                 .is_some_and(|id| !rows.iter().any(|r| r.id == id));
         let empty = rows.is_empty();
         ui.spacing_mut().item_spacing.y = 3.;
-        let height = if ui.available_height() < 310. {
-            44.
-        } else {
-            52.
-        };
+        let height = 34.;
         let mut list = ScrollArea::vertical()
             .id_salt(("list", self.archived))
             .auto_shrink([false, false]);
@@ -348,15 +343,15 @@ impl Sessions {
             .frame(
                 Frame::NONE
                     .fill(ui.visuals().faint_bg_color)
-                    .inner_margin(Margin::symmetric(12, 14)),
+                    .inner_margin(Margin::symmetric(12, 12)),
             );
         let (refresh, empty) = sidebar.show(ui, |ui| self.sidebar(ui, free)).inner;
         if refresh {
             op = Some(Operation::Refresh);
         }
-        let margin = if compact { 12 } else { 22 };
+        let margin = if compact { 12 } else { 18 };
         egui::CentralPanel::default()
-            .frame(Frame::NONE.inner_margin(Margin::symmetric(margin, 14)))
+            .frame(Frame::NONE.inner_margin(Margin::symmetric(margin, 12)))
             .show(ui, |ui| {
                 if let Some(view) = self.view.as_deref() {
                     let id = view.conversation.id;
@@ -458,40 +453,44 @@ fn session_row(
             egui::Role::Button,
             enabled,
             selected,
-            format!("{} {status}", row.title),
+            format!(
+                "{} {status}{}",
+                row.title,
+                if draft { " 下書き" } else { "" }
+            ),
         )
     });
     let rect = response.rect;
     let v = ui.visuals();
     let paint = ui.painter_at(rect);
-    let origin = rect.left_center() + vec2(12., -19.);
+    let mut right = rect.right() - 10.;
+    let mut note = |label: &str, color| {
+        let bounds = paint.text(
+            egui::pos2(right, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            label,
+            egui::FontId::proportional(12.),
+            color,
+        );
+        right = bounds.left() - 8.;
+    };
+    if draft {
+        note("下書き", v.hyperlink_color);
+    }
+    if row.status != Status::Idle || view.is_some_and(|v| v.question().is_some()) {
+        note(status, color);
+    }
     let mut job = egui::text::LayoutJob::simple_singleline(
         row.title.replace(['\r', '\n'], " "),
         egui::FontId::proportional(14.5),
         v.text_color(),
     );
-    job.wrap.max_width = rect.width() - 24.;
+    job.wrap.max_width = right - rect.left() - 10.;
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
-    paint.galley(origin, paint.layout_job(job), v.text_color());
-    let sub = origin + vec2(0., 29.);
-    paint.circle_filled(sub + vec2(3.5, 0.), 3., color);
-    paint.text(
-        sub + vec2(13., 0.),
-        egui::Align2::LEFT_CENTER,
-        status,
-        egui::FontId::proportional(12.),
-        color,
-    );
-    if draft {
-        paint.text(
-            egui::pos2(rect.right() - 12., sub.y),
-            egui::Align2::RIGHT_CENTER,
-            "下書き",
-            egui::FontId::proportional(12.),
-            v.hyperlink_color,
-        );
-    }
+    let title = paint.layout_job(job);
+    let origin = rect.left_center() + vec2(10., -title.size().y * 0.5);
+    paint.galley(origin, title, v.text_color());
     if selected {
         paint.vline(
             rect.left() + 1.5,
