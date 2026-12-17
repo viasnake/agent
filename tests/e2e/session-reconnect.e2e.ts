@@ -1,10 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
-import { withBrowser } from "./browser.js";
+import { testClient, withBrowser } from "./browser.js";
 import { fixture } from "../fixtures/support.js";
-import { createServer } from "../../src/http/server.js";
 
 test("a restarted server gets a new browser session and restores the live subscription without losing a draft", async () => {
   await using f = await fixture();
@@ -63,10 +61,7 @@ test("a restarted server gets a new browser session and restores the live subscr
         performance.now() - started < 5000,
         "server shutdown closes the active conversation subscription",
       );
-      const restarted = await createServer(
-        f.service,
-        resolve("dist/web") + "/",
-      );
+      const restarted = await testClient(f.service);
       const restored = page.waitForResponse(
         (response) =>
           response.url() ===

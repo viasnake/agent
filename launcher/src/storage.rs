@@ -35,6 +35,12 @@ pub struct Config {
     pub(crate) id: String,
     #[serde(rename = "Arch")]
     pub arch: String,
+    #[serde(
+        rename = "PortPending",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub(crate) port_pending: bool,
     #[serde(flatten)]
     pub resources: Resources,
 }
@@ -44,6 +50,7 @@ impl Config {
         let c = Self {
             id: crate::random::<16>()?,
             arch: arch.into(),
+            port_pending: false,
             resources,
         };
         c.validate(arch)?;
@@ -201,6 +208,68 @@ pub fn backup_name(s: &str) -> bool {
         && date.bytes().chain(time.bytes()).all(|b| b.is_ascii_digit())
 }
 
+const MANIFEST: &str = "SHA256.json";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Backup {
+    pub name: String,
+    pub bytes: u64,
+    manifest: String,
+    modified: Vec<std::time::SystemTime>,
+}
+
+impl Backup {
+    pub(crate) fn inspect(home: &Path, name: &str, arch: &str) -> Result<Self> {
+        ensure!(backup_name(name), "invalid backup name");
+        let dir = home.join(name);
+        let config = read_vm(&dir, arch)?;
+        let files = config.files();
+        let manifest = dir.join(MANIFEST);
+        let mut bytes = regular(&manifest)?;
+        ensure!(bytes <= 4096, "oversized manifest");
+        let hashes: BTreeMap<String, String> = serde_json::from_slice(&fs::read(&manifest)?)?;
+        ensure!(
+            hashes.len() == files.len()
+                && files.iter().all(|name| hashes
+                    .get(*name)
+                    .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))),
+            "invalid backup manifest"
+        );
+        ensure!(
+            fs::read_dir(&dir)?.count() == files.len() + 1,
+            "unexpected backup contents"
+        );
+        let mut modified = Vec::with_capacity(files.len());
+        for file in files {
+            modified.push(dir.join(file).symlink_metadata()?.modified()?);
+            bytes = bytes
+                .checked_add(regular(&dir.join(file))?)
+                .context("backup too large")?;
+        }
+        Ok(Self {
+            name: name.into(),
+            bytes,
+            manifest: crate::digest(&manifest)?,
+            modified,
+        })
+    }
+
+    pub(crate) fn delete(&self, home: &Path, arch: &str) -> Result<()> {
+        ensure!(
+            *self == Self::inspect(home, &self.name, arch)?,
+            "バックアップが変更されました。"
+        );
+        let dir = home.join(&self.name);
+        let config = read_vm(&dir, arch)?;
+        // No recursive deletion: unexpected files are never removed.
+        for file in config.files().into_iter().chain([MANIFEST]) {
+            fs::remove_file(dir.join(file))?;
+        }
+        fs::remove_dir(dir)?;
+        Ok(())
+    }
+}
+
 pub fn snapshot(src: &Path, dst: &Path, arch: &str, restore: bool) -> Result<()> {
     ensure!(
         absent(dst)?,
@@ -216,7 +285,6 @@ pub fn snapshot(src: &Path, dst: &Path, arch: &str, restore: bool) -> Result<()>
         File::options().write(true).open(&path)?.sync_all()?;
         actual.insert(name.to_owned(), crate::digest(&path)?);
     }
-    const MANIFEST: &str = "SHA256.json";
     if restore {
         let manifest = src.join(MANIFEST);
         ensure!(regular(&manifest)? <= 4096, "oversized manifest");
@@ -237,7 +305,13 @@ pub fn publish(stage: tempfile::TempDir, dst: &Path) -> Result<()> {
 
 pub fn destroy(dir: &Path, config: &Config) -> Result<()> {
     let mut known = config.files();
-    known.extend(["console.log", "qemu.log", "launch.pid", "qemu.pid"]);
+    known.extend([
+        "console.log",
+        "qemu.log",
+        "launch.pid",
+        "qemu.pid",
+        "editor.json",
+    ]);
     validate_entries(dir, Some(&known))?;
     fs::remove_dir_all(dir)?;
     Ok(())

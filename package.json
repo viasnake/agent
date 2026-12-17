@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "private": true,
   "agentHotDeployEpoch": 5,
-  "description": "A web-accessible Pi Durable agent for Fedora Cloud Base",
+  "description": "A desktop-managed Pi Durable agent for Fedora Cloud Base",
   "type": "module",
   "engines": {
     "node": "26.15.x"
@@ -12,7 +12,7 @@
     "build": "node build.mjs --clean && tsc -p tsconfig.build.json && node build.mjs",
     "check": "tsc --noEmit",
     "test": "node build.mjs --prepare-tests && tsc -p tsconfig.test.json && node --test --test-concurrency=1 .test-dist/tests/*/*.test.js",
-    "test:e2e": "node build.mjs --prepare-tests && tsc -p tsconfig.test.json && node --test .test-dist/tests/e2e/*.e2e.js",
+    "test:e2e": "node build.mjs --prepare-tests && tsc -p tsconfig.test.json && node tests/client/build.mjs && node --test .test-dist/tests/e2e/*.e2e.js",
     "test:guest": "node tests/guest.mjs",
     "test:live": "node tests/live.mjs",
     "verify": "npm run format:check && npm run check && npm run build && npm run test:install && npm test && npm run test:e2e && node dist/src/main.js --help",
@@ -28,7 +28,6 @@
     "@earendil-works/pi-durable": "1.10.0",
     "@fastify/cookie": "11.1.5",
     "@fastify/rate-limit": "11.3.0",
-    "@fastify/static": "11.0.0",
     "@fastify/websocket": "11.3.8",
     "@img/sharp-wasm32": "0.35.6",
     "@modelcontextprotocol/sdk": "1.32.2",

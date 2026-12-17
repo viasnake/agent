@@ -4,9 +4,8 @@ import { randomUUID } from "node:crypto";
 import { fixture, answer, call, until } from "../fixtures/support.js";
 import { createServer } from "../../src/http/server.js";
 import { loadConfig } from "../../src/config/config.js";
-import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { brotliCompressSync, gzipSync } from "node:zlib";
 import { join } from "node:path";
 
 test("local endpoint configuration rejects public origins and work preview ports", async () => {
@@ -40,70 +39,90 @@ test("local endpoint configuration rejects public origins and work preview ports
     await rm(directory, { recursive: true });
   }
 });
-test("only public assets negotiate compression and revalidate by representation", async () => {
-  const { service } = await fixture();
-  const root = await mkdtemp(join(tmpdir(), "agent-web-"));
-  const app = await createServer(service, root + "/");
-  const js = Buffer.from("console.log('ready')");
-  const br = brotliCompressSync(js);
-  const gzip = gzipSync(js);
-  const get = (url: string, encoding: string, etag?: string) =>
-    app.inject({
-      url,
-      headers: {
-        host: "127.0.0.1:8080",
-        "accept-encoding": encoding,
-        ...(etag ? { "if-none-match": etag } : {}),
-      },
-    });
+test("the root is read-only and no browser bundle is served", async () => {
+  await using f = await fixture();
+  const app = await createServer(f.service);
+  const get = (url: string) =>
+    app.inject({ url, headers: { host: "127.0.0.1:8080" } });
   try {
-    await writeFile(join(root, "app.js"), js);
-    await writeFile(join(root, "app.js.br"), br);
-    await writeFile(join(root, "app.js.gz"), gzip);
-    await writeFile(join(root, "index.html"), "<main></main>");
-    const first = await get("/app.js", "br");
-    assert.equal(first.statusCode, 200);
-    assert.equal(first.headers["content-encoding"], "br");
-    assert.match(first.headers["content-type"]!, /javascript/);
-    assert.equal(first.headers["cache-control"], "private, no-cache");
-    assert.match(first.headers.vary!, /accept-encoding/i);
-    assert.deepEqual(first.rawPayload, br);
-    const tag = first.headers.etag;
-    assert.ok(tag);
-    const cached = await get("/app.js", "br", tag);
-    assert.equal(cached.statusCode, 304);
-    assert.equal(cached.rawPayload.length, 0);
-    const fallback = await get("/app.js", "br;q=0, gzip", tag);
-    assert.equal(fallback.headers["content-encoding"], "gzip");
-    assert.deepEqual(fallback.rawPayload, gzip);
-    const plain = await get("/app.js", "gzip;q=0, br;q=0", tag);
-    assert.equal(plain.headers["content-encoding"], undefined);
-    assert.deepEqual(plain.rawPayload, js);
-    await mkdir(join(root, "chunks"));
-    await writeFile(join(root, "chunks/ABCD1234.js"), js);
-    const chunk = await get("/chunks/ABCD1234.js", "br");
-    assert.equal(
-      chunk.headers["cache-control"],
-      "private, max-age=31536000, immutable",
-    );
-    assert.deepEqual(chunk.rawPayload, js);
     for (const url of [
+      "/app.js",
+      "/style.css",
+      "/bootstrap.css",
+      "/terminal",
+      "/terminal.js",
+      "/terminal.css",
       "/app.js.br",
       "/chunks/ABCD1234.js.gz",
       "/chunks/..%2Fapp.js",
     ]) {
-      assert.equal((await get(url, "br")).statusCode, 404);
+      assert.equal((await get(url)).statusCode, 404);
     }
-    for (const url of ["/", "/api/session"]) {
-      const res = await get(url, "br");
+    for (const url of ["/", "/healthz", "/api/session"]) {
+      const res = await get(url);
       assert.equal(res.statusCode, 200);
       assert.equal(res.headers["cache-control"], "no-store");
       assert.equal(res.headers["content-encoding"], undefined);
+      if (url !== "/api/session")
+        assert.equal(res.headers["set-cookie"], undefined);
+      if (url === "/")
+        assert.match(res.headers["content-type"]!, /^text\/plain/);
     }
   } finally {
     await app.close();
-    await service.close();
-    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("explicit editor preparation initializes only the selected session as work", async () => {
+  await using f = await fixture();
+  const app = await createServer(f.service);
+  const host = "127.0.0.1:8080";
+  try {
+    const auth = await app.inject({ url: "/api/session", headers: { host } });
+    const headers = {
+      host,
+      origin: "http://" + host,
+      cookie: auth.headers["set-cookie"]!.toString().split(";")[0]!,
+      "x-csrf-token": auth.json().csrf,
+    };
+    const prepare = (id: string, payload = {}, csrf = true) =>
+      app.inject({
+        method: "POST",
+        url: `/api/conversations/${id}/workspace`,
+        payload,
+        headers: csrf ? headers : { ...headers, "x-csrf-token": "invalid" },
+      });
+    const { id } = await f.service.sessions.create(randomUUID(), "Edit");
+    const other = await f.service.sessions.create(randomUUID(), "Other");
+    assert.equal((await prepare(id, {}, false)).statusCode, 403);
+    assert.equal((await prepare(id, { path: "/etc" })).statusCode, 400);
+    assert.equal((await prepare(randomUUID())).statusCode, 404);
+    await f.service.sessions.update(other.id, { archived: true });
+    assert.equal((await prepare(other.id)).statusCode, 409);
+    assert.equal(
+      (await f.service.sessions.conversation(id)).workspaceCreated,
+      false,
+    );
+    assert.deepEqual((await prepare(id)).json(), { id });
+    const file = join(
+      f.config.dataRoot,
+      "work/conversations",
+      id,
+      "outputs",
+      "edit.txt",
+    );
+    await writeFile(file, "remote edit");
+    assert.deepEqual((await prepare(id)).json(), { id });
+    assert.equal(
+      (await f.service.files.download(id, "outputs/edit.txt")).toString(),
+      "remote edit",
+    );
+    assert.equal(
+      (await f.service.sessions.conversation(other.id)).workspaceCreated,
+      false,
+    );
+  } finally {
+    await app.close();
   }
 });
 

@@ -3,7 +3,7 @@ import type {
   ConversationUsage,
   RecordedUsage,
   UsageTotals,
-} from "../../src/api/contracts.js";
+} from "../../../src/api/contracts.js";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../api/client.js";

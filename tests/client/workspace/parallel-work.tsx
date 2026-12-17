@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { WorkView } from "../../src/api/contracts.js";
+import type { WorkView } from "../../../src/api/contracts.js";
 import { GitPatch } from "./git-patch.js";
 import { api } from "../api/client.js";
 const states = {

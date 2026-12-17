@@ -1,6 +1,6 @@
 import Menu from "bootstrap/js/dist/menu.js";
 import { useEffect, useId, useRef, useState } from "react";
-import type { GitReviewResult } from "../../src/api/contracts.js";
+import type { GitReviewResult } from "../../../src/api/contracts.js";
 import { api } from "../api/client.js";
 import { GitPatch } from "./git-patch.js";
 import { Icon } from "../components/icons.js";

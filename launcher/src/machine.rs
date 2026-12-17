@@ -144,7 +144,7 @@ impl Qemu {
         storage::publish(stage, &home.join("vm"))
     }
 
-    fn boot(&self, dir: &Path, config: &Config) -> std::process::Command {
+    fn boot(&self, dir: &Path, config: &Config, ssh_port: u16) -> std::process::Command {
         let mut cmd = self.base();
         let id = &config.id;
         let uuid = format!(
@@ -203,7 +203,10 @@ impl Qemu {
             "-device",
             "virtserialport,chardev=ops,name=org.viasnake.agent",
             "-netdev",
-            &format!("user,id=net0,hostfwd=tcp:127.0.0.1:{}-:8080", r.port),
+            &format!(
+                "user,id=net0,hostfwd=tcp:127.0.0.1:{}-:8080,hostfwd=tcp:127.0.0.1:{ssh_port}-:22",
+                r.port
+            ),
             "-device",
             "virtio-net-pci,netdev=net0",
         ]);
@@ -213,7 +216,8 @@ impl Qemu {
     fn launch(&self, dir: &Path, config: &Config) -> Result<()> {
         config.check_port()?;
         let log = File::create(dir.join("qemu.log"))?;
-        let mut cmd = self.boot(dir, config);
+        let ssh_port = crate::editor::pick_port(config.resources.port)?;
+        let mut cmd = self.boot(dir, config, ssh_port);
         cmd.stdout(log.try_clone()?).stderr(log);
         host::detach(&mut cmd);
         let marker = dir.join("launch.pid");
@@ -226,6 +230,7 @@ impl Qemu {
             let _ = child.wait();
         });
         fs::write(marker, pid.to_string())?;
+        storage::save(&dir.join("editor.json"), &(pid, ssh_port))?;
         sleep(Duration::from_millis(500));
         Ok(())
     }
@@ -334,6 +339,11 @@ pub fn web(config: &Config) -> bool {
 pub fn start(dir: &Path, config: &Config, mut cmd: Command, report: &dyn Fn(&str)) -> Result<()> {
     if !running(dir)? {
         Qemu::find(&config.arch)?.launch(dir, config)?;
+    } else {
+        ensure!(
+            !config.port_pending,
+            "ポート変更を反映するには VM を停止して起動し直してください。"
+        );
     }
     report("Waiting for Fedora Cloud");
     let deadline = Instant::now() + Duration::from_secs(360);
@@ -355,6 +365,10 @@ pub fn start(dir: &Path, config: &Config, mut cmd: Command, report: &dyn Fn(&str
     if cmd != Command::Start {
         report("Installing Agent");
         control::request(dir, config, cmd)?;
+    }
+    if config.port_pending {
+        report("接続ポートを反映しています");
+        control::request(dir, config, Command::Port(config.resources.port))?;
     }
     let deadline = Instant::now() + Duration::from_secs(120);
     while !web(config) {
@@ -428,7 +442,7 @@ mod tests {
                 firmware,
             };
             let dir = Path::new("path,with spaces");
-            let cmd = q.boot(dir, &c);
+            let cmd = q.boot(dir, &c, 2222);
             assert_eq!(cmd.get_current_dir(), Some(dir));
             let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap()).collect();
             assert_eq!(
@@ -436,7 +450,7 @@ mod tests {
                     .copied()
                     .filter(|a| a.contains("hostfwd="))
                     .collect::<Vec<_>>(),
-                ["user,id=net0,hostfwd=tcp:127.0.0.1:18081-:8080"]
+                ["user,id=net0,hostfwd=tcp:127.0.0.1:18081-:8080,hostfwd=tcp:127.0.0.1:2222-:22"]
             );
             assert!(args.contains(&"virtio-blk-pci,drive=data,serial=agentdata"));
             assert!(args.contains(&"if=none,id=data,format=qcow2,file=data.qcow2"));

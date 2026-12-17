@@ -12,7 +12,6 @@ pub struct Tray {
     state: MenuItem,
     open: MenuItem,
     restart: MenuItem,
-    stop: MenuItem,
     quit: MenuItem,
 }
 
@@ -21,16 +20,14 @@ impl Tray {
         let item = |id, text| MenuItem::with_id(id, text, true, None);
         let state = MenuItem::new("確認中", false, None);
         let open = item("open", "セッションを開く");
-        let restart = item("restart", "VM を再起動…");
-        let stop = item("stop", "VM を停止…");
-        let quit = item("quit", "管理アプリを終了");
+        let restart = item("restart", "VM を再起動");
+        let quit = item("quit", "終了");
         let menu = Menu::with_items(&[
             &state,
             &PredefinedMenuItem::separator(),
             &open,
             &item("show", "管理画面を表示"),
             &restart,
-            &stop,
             &PredefinedMenuItem::separator(),
             &quit,
         ])?;
@@ -49,7 +46,6 @@ impl Tray {
             state,
             open,
             restart,
-            stop,
             quit,
         })
     }
@@ -58,7 +54,6 @@ impl Tray {
         self.state.set_text(format!("Agent  ·  {text}"));
         self.open.set_enabled(exists && !busy);
         self.restart.set_enabled(running && !busy);
-        self.stop.set_enabled(running && !busy);
         self.quit.set_enabled(!busy);
     }
 }

@@ -1,17 +1,42 @@
 use super::api::{Operation, Status, View};
-use super::theme;
+use super::{images::Images, markdown::Renderer, setup, theme};
 use eframe::egui::{
     self, Align, Button, Frame, Layout, Margin, RichText, ScrollArea, TextEdit, Ui, vec2,
 };
 use serde_json::json;
 
+pub(super) fn applied_id(view: &View) -> egui::Id {
+    egui::Id::unique((
+        "setup-applied",
+        view.conversation.id,
+        view.transcript.first().map(|e| e.id),
+    ))
+}
+
+pub(super) struct Input<'a> {
+    pub draft: &'a mut String,
+    pub attachments: &'a [String],
+    pub ready: bool,
+    pub writing: bool,
+    pub opening_editor: bool,
+    pub picker: &'a mut super::model_picker::ModelPicker,
+}
+
 pub(super) fn show(
     ui: &mut Ui,
     view: &View,
-    draft: &mut String,
-    ready: bool,
-    writing: bool,
+    input: Input<'_>,
+    images: &mut Images,
+    expand: Option<&mut bool>,
 ) -> Option<Operation> {
+    let Input {
+        draft,
+        attachments,
+        ready,
+        writing,
+        opening_editor,
+        picker,
+    } = input;
     let c = &view.conversation;
     let mut op = None;
     let width = ui.available_width();
@@ -21,43 +46,71 @@ pub(super) fn show(
         vec2(width, 30.),
         Layout::right_to_left(Align::Center),
         |ui| {
+            if !archived {
+                ui.add_enabled_ui(ready, |ui| {
+                    if !c.status.active()
+                        && theme::icon(ui, theme::Icon::Archive, "アーカイブ").clicked()
+                    {
+                        op = Some(Operation::Archive(true));
+                    }
+                    if theme::icon(ui, theme::Icon::Terminal, "ターミナル").clicked() {
+                        op = Some(Operation::Terminal);
+                    }
+                });
+            }
+            if ui
+                .add_enabled_ui(ready, |ui| theme::icon(ui, theme::Icon::Folder, "ファイル"))
+                .inner
+                .clicked()
+            {
+                op = Some(Operation::Files);
+            }
+            if !archived {
+                if opening_editor {
+                    ui.spinner().on_hover_text("Remote SSH に接続中");
+                } else if ui
+                    .add_enabled(ready, theme::quiet("VS Code"))
+                    .on_hover_text("Remote SSH でセッションの作業フォルダーを開く")
+                    .clicked()
+                {
+                    op = Some(Operation::Editor);
+                }
+            }
             if c.status == Status::Running {
                 if theme::danger(ui, ready, "応答を停止").clicked() {
                     op = Some(Operation::Stop);
                 }
-            } else if !c.status.active() {
-                if ui
-                    .add_enabled(
-                        ready,
-                        Button::new(if archived {
-                            "一覧に戻す"
-                        } else {
-                            "アーカイブ"
-                        })
-                        .frame_when_inactive(archived),
-                    )
-                    .clicked()
-                {
-                    op = Some(Operation::Archive(!archived));
+            } else if archived && !c.status.active() {
+                if ui.add_enabled(ready, Button::new("一覧に戻す")).clicked() {
+                    op = Some(Operation::Archive(false));
                 }
-                if !archived
-                    && c.status == Status::Interrupted
-                    && theme::primary(ui, ready && view.model_configured, "再開").clicked()
-                {
-                    op = Some(Operation::Resume);
-                }
+            } else if c.status == Status::Interrupted
+                && theme::primary(ui, ready && view.model_configured, "再開").clicked()
+            {
+                op = Some(Operation::Resume);
             }
-            let (label, color) = status(ui, c.status, Some(view));
-            ui.colored_label(color, RichText::new(label).size(13.));
+            if c.status != Status::Idle || view.question().is_some() {
+                let (label, color) = status(ui, c.status, Some(view));
+                ui.colored_label(color, RichText::new(label).size(13.));
+            }
             if view.pending_inputs > 0 {
                 ui.weak(RichText::new(format!("未処理 {} 件", view.pending_inputs)).size(13.));
-            } else if let Some(p) = view.current_work()
-                && p.revision > 1
-                && !compact
-            {
-                ui.weak(RichText::new(format!("依頼 第{}版", p.revision)).size(13.));
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                if let Some(expand) = expand {
+                    // The toggle occupies the sidebar's inset without widening the conversation.
+                    let origin =
+                        egui::pos2(ui.ctx().content_rect().left() + 12., ui.max_rect().top());
+                    let rect =
+                        egui::Rect::from_min_size(origin, vec2(theme::CONTROL, theme::CONTROL));
+                    let mut toggle = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    *expand =
+                        theme::icon(&mut toggle, theme::Icon::Sidebar, "一覧を開く").clicked();
+                    ui.add_space(
+                        (rect.right() - ui.next_widget_position().x).max(0.)
+                            + ui.spacing().item_spacing.x,
+                    );
+                }
                 ui.add(
                     egui::Label::new(
                         RichText::new(c.title.replace(['\r', '\n'], " "))
@@ -74,7 +127,7 @@ pub(super) fn show(
         ui.add(egui::Label::new(RichText::new(&c.detail).weak().size(13.)).truncate())
             .on_hover_text(&c.detail);
     }
-    ui.separator();
+    ui.add_space(if compact { 6. } else { 16. });
     if !archived {
         egui::Panel::bottom("input")
             .resizable(false)
@@ -84,7 +137,8 @@ pub(super) fn show(
                 ..Default::default()
             }))
             .show(ui, |ui| {
-                if let Some(input) = composer(ui, view, draft, ready, writing) {
+                if let Some(input) = composer(ui, view, draft, attachments, ready, writing, picker)
+                {
                     op = Some(input);
                 }
             });
@@ -94,37 +148,47 @@ pub(super) fn show(
         .stick_to_bottom(true)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if view.cursor.is_some() {
-                ui.weak("直近の履歴を表示中。以前の履歴は Web GUI で確認できます。");
-            }
-            let mut empty = true;
-            for msg in view
-                .transcript
-                .iter()
-                .rev()
-                .flat_map(|entry| &entry.messages)
-                .filter(|m| m.visible_in_transcript)
+            if let Some(cursor) = &view.cursor
+                && ui
+                    .add_enabled(ready, Button::new("以前の履歴を読み込む"))
+                    .clicked()
             {
-                match msg.role.as_str() {
-                    "user" => message(ui, true, false, &msg.content, compact),
-                    "assistant" => message(ui, false, false, &msg.content, compact),
-                    _ => continue,
+                op = Some(Operation::Older(cursor.clone()));
+            }
+            let mut markdown = Renderer::new(ui, images, compact);
+            for entry in view.transcript.iter().rev() {
+                for msg in &entry.messages {
+                    if !msg.visible_in_transcript
+                        || !matches!(msg.role.as_str(), "user" | "assistant")
+                    {
+                        continue;
+                    }
+                    let user = msg.role == "user";
+                    ui.add_space(if compact { 6. } else { 12. });
+                    if !msg.content.is_empty() {
+                        if user {
+                            user_message(ui, &msg.content, compact);
+                        } else {
+                            markdown.show(ui, &msg.content);
+                        }
+                    }
+                    for image in msg.images.iter().take(8) {
+                        markdown.images.message(ui, entry.id, &image.url, user);
+                    }
                 }
-                empty = false;
             }
             if !view.progress.partial.is_empty() {
-                message(ui, false, true, &view.progress.partial, compact);
-            } else if empty && view.question().is_none() && c.status == Status::Idle && !archived {
-                ui.weak("下の入力欄から最初の指示を送信できます。");
+                ui.weak("応答中");
+                markdown.show(ui, &view.progress.partial);
             }
             if let Some(p) = view.current_work() {
                 if let Some(result) = view.delivery() {
                     ui.separator();
                     ui.strong("成果物");
                     if !p.summary.is_empty() && result.deliverable.as_deref() != Some(&p.summary) {
-                        ui.label(&p.summary);
+                        markdown.show(ui, &p.summary);
                     }
-                    result_body(ui, result, compact);
+                    result_body(ui, result, &mut markdown);
                 } else {
                     if !p.summary.is_empty() {
                         ui.strong(if p.status == "delivered" {
@@ -132,22 +196,32 @@ pub(super) fn show(
                         } else {
                             "進捗"
                         });
-                        ui.label(&p.summary);
-                    }
-                    if p.status == "delivered" {
-                        ui.weak("過去の成果物は Web GUI で確認できます。");
+                        markdown.show(ui, &p.summary);
                     }
                 }
             } else if let Some(result) = view.delivery() {
                 egui::CollapsingHeader::new("前の依頼の成果物")
                     .id_salt((c.id, result.revision, "previous"))
-                    .show(ui, |ui| result_body(ui, result, compact));
+                    .show(ui, |ui| result_body(ui, result, &mut markdown));
+            }
+            if ui.data(|d| d.get_temp::<bool>(applied_id(view)).unwrap_or_default()) {
+                ui.colored_label(theme::GREEN, "設定を適用しました");
+            } else if let Some(setup) = &view.setup
+                && !archived
+                && ui
+                    .add_enabled(ready, Button::new("設定案を確認").min_size(vec2(120., 36.)))
+                    .clicked()
+            {
+                op = Some(Operation::Configure(
+                    setup::Section::target(setup),
+                    Some(setup.clone()),
+                ));
             }
             if let Some(q) = view.question() {
                 ui.add_space(4.);
                 ui.strong(&q.question);
                 if let Some(context) = &q.context {
-                    ui.label(context);
+                    markdown.show(ui, context);
                 }
                 for (index, option) in q.options.iter().enumerate() {
                     let label = match q.option_details.get(index) {
@@ -171,49 +245,44 @@ pub(super) fn show(
                     }
                 }
             }
+            if ready && let Some(path) = markdown.open_file {
+                op = Some(Operation::Preview(path));
+            }
         });
     op
 }
 
-fn result_body(ui: &mut Ui, result: &super::api::Post, compact: bool) {
+fn result_body(ui: &mut Ui, result: &super::api::Post, markdown: &mut Renderer<'_>) {
     if let Some(text) = &result.deliverable {
-        ui.add(body(text, compact));
+        markdown.show(ui, text);
     }
     if let Some(review) = &result.review {
         egui::CollapsingHeader::new("レビュー内容")
             .id_salt(("review", result.revision))
             .show(ui, |ui| {
-                ui.label(&review.evidence);
-                ui.label(&review.reason);
+                markdown.show(ui, &review.evidence);
+                markdown.show(ui, &review.reason);
             });
     }
 }
 
 fn body(content: &str, compact: bool) -> egui::Label {
     let text = RichText::new(content)
-        .size(if compact { 14. } else { 15. })
-        .line_height(Some(if compact { 20. } else { 22. }));
+        .size(if compact { 15. } else { 16. })
+        .line_height(Some(if compact { 23. } else { 26. }));
     egui::Label::new(text).wrap().selectable(true)
 }
 
-fn message(ui: &mut Ui, user: bool, partial: bool, content: &str, compact: bool) {
-    ui.horizontal_top(|ui| {
-        let author = if user {
-            RichText::new("自分").weak()
-        } else if partial {
-            RichText::new("応答中").color(ui.visuals().hyperlink_color)
-        } else {
-            RichText::new("Agent").color(ui.visuals().hyperlink_color)
-        };
-        ui.allocate_ui_with_layout(vec2(46., 0.), Layout::top_down(Align::Min), |ui| {
-            ui.set_min_width(46.);
-            ui.label(
-                author
-                    .size(13.)
-                    .line_height(Some(if compact { 20. } else { 22. })),
-            );
-        });
-        ui.add(body(content, compact));
+fn user_message(ui: &mut Ui, content: &str, compact: bool) {
+    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        Frame::NONE
+            .fill(theme::REQUEST)
+            .corner_radius(16)
+            .inner_margin(Margin::symmetric(16, 10))
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width() * 0.85);
+                ui.add(body(content, compact).halign(Align::Min));
+            });
     });
 }
 
@@ -221,20 +290,14 @@ fn composer(
     ui: &mut Ui,
     view: &View,
     draft: &mut String,
+    attachments: &[String],
     ready: bool,
     writing: bool,
+    picker: &mut super::model_picker::ModelPicker,
 ) -> Option<Operation> {
     let c = &view.conversation;
     let mut op = None;
-    if !view.model_configured {
-        ui.label("「モデル」で接続を選んでください。接続は「保守」→「Web GUI（デバッグ用）」で登録できます。");
-    }
     let question = view.question();
-    let model = if c.model_config_id.as_deref() == Some("auto") {
-        "Auto"
-    } else {
-        c.model.as_deref().unwrap_or("既定")
-    };
     let answer = question.is_some();
     let can_send = ready
         && view.model_configured
@@ -242,6 +305,9 @@ fn composer(
         && (!answer || c.status == Status::Idle);
     let compact = ui.available_width() < 500.;
     let id = ui.make_persistent_id(("instruction", c.id, question.map(|q| q.entry_id)));
+    let shortcut_pressed = ready
+        && ui.memory(|m| m.has_focus(id))
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
     let border = if ui.memory(|m| m.has_focus(id)) {
         egui::Stroke::new(1.5, ui.visuals().hyperlink_color)
     } else {
@@ -249,12 +315,12 @@ fn composer(
     };
     Frame::NONE
         .fill(ui.visuals().text_edit_bg_color())
-        .inner_margin(10)
+        .inner_margin(Margin::symmetric(14, 12))
         .stroke(border)
-        .corner_radius(8)
+        .corner_radius(16)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let input = ScrollArea::vertical()
+            ScrollArea::vertical()
                 .id_salt("draft")
                 .max_height(if compact { 54. } else { 88. })
                 .auto_shrink([false, true])
@@ -264,6 +330,7 @@ fn composer(
                         TextEdit::multiline(draft)
                             .id(id)
                             .frame(Frame::NONE)
+                            .font(egui::FontId::proportional(16.))
                             .desired_rows(if compact { 1 } else { 2 })
                             .desired_width(f32::INFINITY)
                             .hint_text(if answer {
@@ -273,56 +340,49 @@ fn composer(
                             })
                             .char_limit(if answer { 2000 } else { 64000 }),
                     )
-                })
-                .inner;
+                });
             ui.horizontal(|ui| {
                 let shortcut = if cfg!(target_os = "macos") {
                     "Command + Enter"
                 } else {
                     "Ctrl + Enter"
                 };
-                let width = ui.available_width();
-                let model_button = match &c.effort {
-                    Some(effort) => format!("モデル   {model}  /  {effort}  ▾"),
-                    None => format!("モデル   {model}  ▾"),
-                };
-                ui.allocate_ui_with_layout(
-                    vec2(width - if compact { 90. } else { 200. }, 30.),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        if ui
-                            .add_enabled(
-                                ready && !c.status.active(),
-                                Button::new(RichText::new(&model_button).size(13.)).truncate(),
-                            )
-                            .on_hover_text(&model_button)
-                            .on_disabled_hover_text("応答の終了後に変更できます。")
-                            .clicked()
-                        {
-                            op = Some(Operation::Models);
+                ui.add_enabled_ui(ready && !answer, |ui| {
+                    if attachments.is_empty() {
+                        if theme::icon(ui, theme::Icon::Add, "ファイルを追加").clicked() {
+                            op = super::files::pick();
                         }
-                    },
-                );
+                    } else if ui
+                        .add(theme::quiet(format!("添付 {}", attachments.len())))
+                        .clicked()
+                    {
+                        op = Some(Operation::Files);
+                    }
+                });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let valid = can_send && !draft.trim().is_empty();
-                    let send = theme::primary(ui, valid, if answer { "回答" } else { "送信" })
-                        .on_hover_text(shortcut);
-                    if !compact {
-                        ui.weak(RichText::new(shortcut).size(12.));
+                    if !view.model_configured {
+                        if theme::primary(ui, ready, "接続を設定").clicked() {
+                            op = Some(Operation::Configure(setup::Section::Models, None));
+                        }
+                    } else {
+                        let send = theme::primary(ui, valid, if answer { "回答" } else { "送信" })
+                            .on_hover_text(shortcut);
+                        if send.clicked() || (valid && shortcut_pressed) {
+                            op = Some(if let Some(q) = question {
+                                Operation::Answer(
+                                    json!({"entryId":q.entry_id, "answer": draft.trim()}),
+                                )
+                            } else {
+                                Operation::Message(json!({"text":draft,"attachments":attachments}))
+                            });
+                        }
                     }
-                    if send.clicked()
-                        || (valid
-                            && input.has_focus()
-                            && ui.input_mut(|i| {
-                                i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
-                            }))
-                    {
-                        op = Some(if let Some(q) = question {
-                            Operation::Answer(json!({"entryId":q.entry_id, "answer": draft.trim()}))
-                        } else {
-                            Operation::Message(json!({"text":draft}))
-                        });
-                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        if let Some(change) = picker.show(ui, c, ready) {
+                            op = Some(change);
+                        }
+                    });
                 });
             });
         });
@@ -343,14 +403,14 @@ pub(super) fn status(
         }
         if let Some(project) = view.current_work() {
             match project.status.as_str() {
-                "delivered" => return ("完了", theme::running(ui)),
+                "delivered" => return ("完了", theme::GREEN),
                 "waiting" => return ("指示待ち", v.weak_text_color()),
                 _ => {}
             }
         }
     }
     let color = match status {
-        Status::Running => theme::running(ui),
+        Status::Running => theme::GREEN,
         Status::Interrupted | Status::Stopping => ui.visuals().warn_fg_color,
         Status::Idle => ui.visuals().weak_text_color(),
     };

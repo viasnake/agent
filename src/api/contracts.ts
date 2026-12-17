@@ -11,6 +11,7 @@ import type { TimelinePage } from "../projects/timeline.js";
 import type { WorkView } from "../parallel/state.js";
 import type { ConversationUsage } from "../sessions/usage.js";
 import type { PendingQuestion } from "../sessions/choices.js";
+import type { proposedSetup } from "../sessions/setup.js";
 import type { CommandState } from "../execution/long-command.js";
 
 export type {
@@ -101,6 +102,7 @@ export type View = HistoryPage & {
   modelConfigured: boolean;
   pendingInputs: number;
   question?: PendingQuestion;
+  setup?: ReturnType<typeof proposedSetup>;
   command?: {
     id: string;
     state: CommandState;

@@ -2,7 +2,7 @@ use crate::{
     APP, Config,
     host::{self, UnixStream},
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -18,6 +18,8 @@ pub enum Command {
     Logs,
     Initial,
     Update,
+    Port(u16),
+    Editor([u8; 68]),
     Hot,
 }
 
@@ -29,15 +31,15 @@ impl Command {
             Self::Stop => "stop",
             Self::Logs => "logs",
             Self::Initial => "initial",
-            Self::Update => "update",
-            Self::Hot => "hot",
+            Self::Update | Self::Port(_) => "update",
+            Self::Hot | Self::Editor(_) => "hot",
         }
     }
 
     fn timeout(self) -> Duration {
         Duration::from_secs(match self {
             Self::Status => 15,
-            Self::Start => 120,
+            Self::Start | Self::Port(_) | Self::Editor(_) => 120,
             Self::Stop => 20,
             Self::Logs => 30,
             _ => 45 * 60,
@@ -45,8 +47,37 @@ impl Command {
     }
 
     fn deploy(self) -> bool {
-        matches!(self, Self::Initial | Self::Update | Self::Hot)
+        matches!(
+            self,
+            Self::Initial | Self::Update | Self::Hot | Self::Port(_) | Self::Editor(_)
+        )
     }
+}
+
+// The installed controller unpacks verified cold updates and runs
+// install/install.sh --update. A port change needs no application reinstall.
+fn port_update(port: u16) -> Result<Vec<u8>> {
+    ensure!(
+        port >= 1024 && !(3000..4000).contains(&port),
+        "invalid host port"
+    );
+    package(
+        include_bytes!("../guest/port-update.sh"),
+        "install/port",
+        &port.to_string(),
+    )
+}
+
+fn package(script: &[u8], filename: &str, data: &str) -> Result<Vec<u8>> {
+    let compressed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut archive = tar::Builder::new(compressed);
+    for (path, bytes) in [("install/install.sh", script), (filename, data.as_bytes())] {
+        let mut header = tar::Header::new_ustar();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o600);
+        archive.append_data(&mut header, path, bytes)?;
+    }
+    Ok(archive.into_inner()?.finish()?)
 }
 
 pub struct Timed<'a> {
@@ -115,14 +146,31 @@ fn exchange(
     id: &str,
     command: Command,
 ) -> Result<Option<String>> {
+    let update;
+    let archive = if let Command::Port(port) = command {
+        update = port_update(port)?;
+        update.as_slice()
+    } else if let Command::Editor(key) = command {
+        let public = std::str::from_utf8(&key)?;
+        crate::editor::key(public)?;
+        update = package(
+            include_bytes!("../guest/editor.sh"),
+            "install/editor-key",
+            &format!("{id} {public}\n"),
+        )?;
+        update.as_slice()
+    } else {
+        APP
+    };
     let mut upload = command.deploy();
+    let mut host_key = None;
     let mut header = format!("{vm} {id} {}", command.name());
     if upload {
         ensure!(
-            (1..100_000_000).contains(&APP.len()),
+            (1..100_000_000).contains(&archive.len()),
             "invalid archive length"
         );
-        header.push_str(&format!(" {} {:x}", APP.len(), Sha256::digest(APP)));
+        header.push_str(&format!(" {} {:x}", archive.len(), Sha256::digest(archive)));
     }
     stream.write_all(format!("{header}\n").as_bytes())?;
     let mut reader = BufReader::new(stream.take(1 << 20));
@@ -147,9 +195,18 @@ fn exchange(
             );
             continue;
         }
+        if let Command::Editor(_) = command
+            && let Some(key) = body.strip_prefix("HOSTKEY ")
+        {
+            ensure!(!upload && host_key.is_none(), "unexpected SSH host key");
+            let public = key.trim_end();
+            crate::editor::key(public)?;
+            host_key = Some(public.to_owned());
+            continue;
+        }
         match (command, body.trim()) {
             (_, "SEND") if upload => {
-                reader.get_mut().get_mut().write_all(APP)?;
+                reader.get_mut().get_mut().write_all(archive)?;
                 upload = false;
             }
             (_, "ERROR") => return Ok(None),
@@ -159,6 +216,9 @@ fn exchange(
             (Command::Status, "READY")
             | (Command::Start, "INITIAL" | "OK")
             | (Command::Stop, "STOPPING") => return Ok(Some(body.trim().into())),
+            (Command::Editor(_), "OK") if !upload => {
+                return Ok(Some(host_key.context("SSH ホスト鍵を取得できません。")?));
+            }
             (_, "OK") if command.deploy() && !upload => return Ok(Some("OK".into())),
             _ => bail!("unexpected guest response to {}", command.name()),
         }
@@ -169,6 +229,146 @@ fn exchange(
 mod tests {
     use super::*;
     use Command::*;
+
+    #[test]
+    fn port_change_only_deploys_the_managed_origin_update() -> Result<()> {
+        assert!(port_update(80).is_err());
+        assert!(port_update(3999).is_err());
+        let bytes = port_update(18081)?;
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice()));
+        let mut entries = archive.entries()?;
+        for (name, expected) in [
+            (
+                "install/install.sh",
+                include_str!("../guest/port-update.sh"),
+            ),
+            ("install/port", "18081"),
+        ] {
+            let mut file = entries.next().unwrap()?;
+            assert_eq!(file.path()?.as_ref(), Path::new(name));
+            let mut contents = String::new();
+            file.read_to_string(&mut contents)?;
+            assert_eq!(contents, expected);
+        }
+        assert!(entries.next().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn editor_guest_replies_on_the_control_descriptor_without_a_private_key() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::create_dir(dir.path().join("install"))?;
+        let input = dir.path().join("install/editor-key");
+        let public = format!("AAAAC3NzaC1lZDI1NTE5AAAAI{}", "A".repeat(43));
+        let request = "0123456789abcdef";
+        // Parse the privileged portion without executing it. Substitute a public host key.
+        let run = || {
+            std::process::Command::new("bash")
+                .args([
+                    "-c",
+                    r#"
+                sudo() {
+                    case "$2" in
+                        /usr/bin/bash) [[ "$5" == "$PUBLIC" ]] && bash -n ;;
+                        /usr/bin/ssh-keygen) echo "ssh-ed25519 $PUBLIC" ;;
+                        *) return 1 ;;
+                    esac
+                }
+                exec 3>&1
+                . "$1" --hot-update
+            "#,
+                    "editor-test",
+                    concat!(env!("CARGO_MANIFEST_DIR"), "/guest/editor.sh"),
+                ])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("PUBLIC", &public)
+                .current_dir(dir.path())
+                .output()
+        };
+        std::fs::write(&input, format!("{request} {public}\n"))?;
+        let out = run()?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            out.stdout,
+            format!("{request} HOSTKEY {public}\n").as_bytes()
+        );
+        for invalid in [
+            format!("{request} {public} extra"),
+            format!("invalid {public}"),
+        ] {
+            std::fs::write(&input, format!("{invalid}\n"))?;
+            let out = run()?;
+            assert!(!out.status.success() && out.stdout.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn editor_requires_a_valid_host_key_over_the_same_private_channel() -> Result<()> {
+        let vm = "0123456789abcdef0123456789abcdef";
+        let request = "0123456789abcdef";
+        let public = format!("AAAAC3NzaC1lZDI1NTE5AAAAI{}", "A".repeat(43));
+        let cmd = Editor(crate::editor::key(&public)?);
+        let replies = [
+            ("SEND\nOK\n".to_owned(), false),
+            ("SEND\nHOSTKEY invalid\nOK\n".to_owned(), false),
+            (format!("HOSTKEY {public}\nSEND\nOK\n"), false),
+            (
+                format!("SEND\nHOSTKEY {public}\nHOSTKEY {public}\nOK\n"),
+                false,
+            ),
+            (format!("SEND\nHOSTKEY {public}\nOK\n"), true),
+        ];
+        for (replies, valid) in replies {
+            let (mut host, mut guest) = UnixStream::pair()?;
+            for line in replies.lines() {
+                writeln!(guest, "{request} {line}")?;
+            }
+            guest.shutdown(std::net::Shutdown::Write)?;
+            let result = exchange(&mut host, vm, request, cmd);
+            drop(host);
+            if !valid {
+                assert!(result.is_err());
+                continue;
+            }
+            assert_eq!(result?.as_deref(), Some(public.as_str()));
+            let mut reader = BufReader::new(guest);
+            let mut header = String::new();
+            reader.read_line(&mut header)?;
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes)?;
+            assert_eq!(
+                header,
+                format!(
+                    "{vm} {request} hot {} {:x}\n",
+                    bytes.len(),
+                    Sha256::digest(&bytes)
+                )
+            );
+            let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice()));
+            let mut entries = archive.entries()?;
+            for (path, expected) in [
+                (
+                    "install/install.sh",
+                    include_str!("../guest/editor.sh").to_owned(),
+                ),
+                ("install/editor-key", format!("{request} {public}\n")),
+            ] {
+                let mut file = entries.next().unwrap()?;
+                assert_eq!(file.path()?.as_ref(), Path::new(path));
+                let mut content = String::new();
+                file.read_to_string(&mut content)?;
+                assert_eq!(content, expected);
+            }
+            assert!(entries.next().is_none());
+        }
+        Ok(())
+    }
 
     #[test]
     fn bounded_exchange_and_no_duplicate_upload() -> Result<()> {
@@ -185,6 +385,8 @@ mod tests {
                 false,
             ),
             (Initial, "SEND\nOK\n", "OK", true),
+            (Port(18081), "SEND\nOK\n", "OK", true),
+            (Port(18081), "SEND\nSEND\n", "", true),
             (Hot, "SEND\nOK\n", "OK", true),
             (Update, "SEND\nSEND\nOK\n", "", true),
             (Hot, "SEND\nOK", "", true),
@@ -204,9 +406,20 @@ mod tests {
                 assert_eq!(fields.next().unwrap().len(), 32);
                 assert_eq!(fields.next(), Some(id));
                 assert_eq!(fields.next(), Some(command.name()));
+                let update;
+                let expected = if let Port(port) = command {
+                    assert_eq!(command.name(), "update");
+                    update = port_update(port)?;
+                    update.as_slice()
+                } else {
+                    APP
+                };
                 if command.deploy() {
-                    assert_eq!(fields.next().unwrap(), APP.len().to_string());
-                    assert_eq!(fields.next().unwrap(), format!("{:x}", Sha256::digest(APP)));
+                    assert_eq!(fields.next().unwrap(), expected.len().to_string());
+                    assert_eq!(
+                        fields.next().unwrap(),
+                        format!("{:x}", Sha256::digest(expected))
+                    );
                 }
                 writeln!(reader.get_mut(), "deadbeefdeadbeef SEND")?;
                 for line in replies.split_inclusive('\n') {
@@ -215,7 +428,7 @@ mod tests {
                 reader.get_mut().shutdown(std::net::Shutdown::Write)?;
                 let mut body = Vec::new();
                 reader.read_to_end(&mut body)?;
-                assert_eq!(body, if sent { APP } else { &[] });
+                assert_eq!(body, if sent { expected } else { &[] });
                 Ok(())
             });
             let result = exchange(&mut host, &config.id, id, command);

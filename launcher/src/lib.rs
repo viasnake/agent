@@ -1,4 +1,5 @@
 mod control;
+mod editor;
 mod host;
 mod image;
 mod machine;
@@ -12,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub use storage::{Config, Resources};
+pub use storage::{Backup, Config, Resources};
 pub const REVISION: &str = env!("AGENT_REVISION");
 const APP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/agent.tar.gz"));
 
@@ -25,10 +26,17 @@ pub enum Action {
     Status,
     Logs,
     Stop,
-    Update { hot: bool },
+    Update {
+        hot: bool,
+    },
     Backup,
+    DeleteBackup(Backup),
     Restore(String),
-    Resize { cpus: u16, memory: u32 },
+    Resize {
+        cpus: u16,
+        memory: u32,
+        port: Option<u16>,
+    },
     Destroy,
 }
 
@@ -36,7 +44,9 @@ pub enum Action {
 pub struct Overview {
     pub config: Option<Config>,
     pub running: bool,
-    pub backups: Vec<String>,
+    pub ssh_port: Option<u16>,
+    pub backups: Vec<Backup>,
+    pub invalid_backups: usize,
     pub disk_bytes: u64,
 }
 
@@ -65,7 +75,7 @@ impl Launcher {
     pub fn check_guest(&self, config: &Config, verify_peer: bool) -> Result<()> {
         ensure!(
             self.config()?.as_ref() == Some(config) && machine::running(&self.dir())?,
-            "VM の状態が変わりました。「状態を確認」を押してください。"
+            "VM の状態が変わりました。再接続してください。"
         );
         if verify_peer {
             control::request(&self.dir(), config, control::Command::Status)
@@ -74,11 +84,11 @@ impl Launcher {
         Ok(())
     }
 
-    pub fn open_debug(&self) -> Result<()> {
+    pub fn open_diagnostics(&self) -> Result<()> {
         let config = self.config()?.context("VM が作成されていません。")?;
         self.check_guest(&config, true)?;
-        ensure!(machine::web(&config), "Web GUI に接続できません。");
-        host::browse(&config.url()).context("ブラウザーを開けません。")
+        ensure!(machine::web(&config), "診断ページに接続できません。");
+        host::browse(&format!("{}/healthz", config.url())).context("ブラウザーを開けません。")
     }
 
     pub fn open() -> Result<Self> {
@@ -114,14 +124,18 @@ impl Launcher {
         let config = self.config()?;
         let running = config.is_some() && machine::running(&self.dir())?;
         let mut backups = Vec::new();
+        let mut invalid_backups = 0;
         for entry in fs::read_dir(&self.home)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
             if storage::backup_name(&name) && entry.file_type()?.is_dir() {
-                backups.push(name);
+                match Backup::inspect(&self.home, &name, self.arch) {
+                    Ok(info) => backups.push(info),
+                    Err(_) => invalid_backups += 1,
+                }
             }
         }
-        backups.sort_unstable_by(|a, b| b.cmp(a));
+        backups.sort_unstable_by(|a, b| b.name.cmp(&a.name));
         let mut disk_bytes = 0;
         if config.is_some() {
             for name in ["system.qcow2", "data.qcow2"] {
@@ -131,7 +145,13 @@ impl Launcher {
         Ok(Overview {
             config,
             running,
+            ssh_port: if running {
+                editor::port(&self.dir()).ok()
+            } else {
+                None
+            },
             backups,
+            invalid_backups,
             disk_bytes,
         })
     }
@@ -150,6 +170,15 @@ impl Launcher {
                 ));
                 qemu.probe(&self.home)?;
                 report("Acceleration available");
+            }
+            Action::DeleteBackup(backup) => {
+                ensure!(
+                    self.config()?.is_none() || !machine::running(&dir)?,
+                    "VM を停止してから削除してください。"
+                );
+                backup.delete(&self.home, self.arch)?;
+                report("バックアップを削除しました。");
+                return Ok(());
             }
             Action::Restore(name) => {
                 ensure!(
@@ -205,10 +234,20 @@ impl Launcher {
                             dst.display()
                         ));
                     }
-                    Action::Resize { cpus, memory } => {
+                    Action::Resize { cpus, memory, port } => {
                         config.resources.cpus = cpus;
                         config.resources.memory = memory;
+                        let changed = port.is_some_and(|p| p != config.resources.port);
+                        if let Some(port) = port {
+                            config.resources.port = port;
+                        }
                         config.validate(self.arch)?;
+                        if changed {
+                            config.check_port().with_context(|| {
+                                format!("ポート {} を使用できません。", config.resources.port)
+                            })?;
+                            config.port_pending = true;
+                        }
                         storage::save(&dir.join("config.json"), &config)?;
                     }
                     Action::Destroy => storage::destroy(&dir, &config)?,
@@ -225,12 +264,17 @@ impl Launcher {
                     _ => control::Command::Start,
                 };
                 machine::start(&dir, &config, mode, report)?;
+                if config.port_pending {
+                    config.port_pending = false;
+                    storage::save(&dir.join("config.json"), &config)?;
+                }
                 report(&config.url());
                 if open && mode == control::Command::Start {
-                    host::browse(&config.url()).context("Open the URL manually")?;
+                    host::browse(&format!("{}/healthz", config.url()))
+                        .context("Open the URL manually")?;
                 }
             }
-            Action::Restore(_) => unreachable!(),
+            Action::Restore(_) | Action::DeleteBackup(_) => unreachable!(),
         }
         Ok(())
     }
@@ -291,6 +335,41 @@ mod tests {
     }
 
     #[test]
+    fn port_changes_are_validated_and_pending_until_start() -> Result<()> {
+        let (_home, l) = fixture()?;
+        let resize = |port| {
+            l.run(
+                Action::Resize {
+                    cpus: 2,
+                    memory: 4096,
+                    port,
+                },
+                false,
+                &|_| {},
+            )
+        };
+        let initial = l.config()?.unwrap();
+        assert!(!initial.port_pending);
+        let occupied = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        let port = occupied.local_addr()?.port();
+        for invalid in [80, 3012, port] {
+            assert!(resize(Some(invalid)).is_err());
+            assert_eq!(l.config()?.unwrap(), initial);
+        }
+        drop(occupied);
+        resize(Some(initial.resources.port))?;
+        assert!(!l.config()?.unwrap().port_pending);
+        resize(Some(port))?;
+        for next in [None, Some(port)] {
+            resize(next)?;
+            let saved = l.config()?.unwrap();
+            assert!(saved.port_pending);
+            assert_eq!(saved.url(), format!("http://127.0.0.1:{port}"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn exclusive_and_confirmed_shutdown_required() -> Result<()> {
         let (home, l) = fixture()?;
         assert!(Launcher::at(l.arch, home.path().to_owned()).is_err());
@@ -303,6 +382,7 @@ mod tests {
                 Action::Resize {
                     cpus: 1,
                     memory: 4096,
+                    port: None,
                 },
             ] {
                 assert!(l.run(action, false, &|_| {}).is_err());
@@ -330,6 +410,7 @@ mod tests {
             Action::Resize {
                 cpus: 2,
                 memory: 4096,
+                port: None,
             },
         )?;
         assert!(
@@ -337,7 +418,8 @@ mod tests {
                 &l,
                 Action::Resize {
                     cpus: 0,
-                    memory: 8192
+                    memory: 8192,
+                    port: None,
                 }
             )
             .is_err()
@@ -345,7 +427,7 @@ mod tests {
         let config = l.config()?.unwrap();
         assert_eq!((config.resources.cpus, config.resources.memory), (2, 4096));
         run(&l, Action::Backup)?;
-        let name = l.overview()?.backups.pop().unwrap();
+        let name = l.overview()?.backups.pop().unwrap().name;
         let restore = Action::Restore(name.clone());
         fs::write(l.dir().join("data.qcow2"), "edited")?;
         assert!(run(&l, restore.clone()).is_err());
@@ -364,6 +446,43 @@ mod tests {
         fs::write(home.path().join(name).join("data.qcow2"), "damaged")?;
         assert!(run(&l, restore).is_err());
         assert!(!l.dir().exists());
+        Ok(())
+    }
+
+    #[test]
+    fn delete_only_the_reviewed_backup_after_shutdown() -> Result<()> {
+        let (home, l) = fixture()?;
+        let run = |a| l.run(a, false, &|_| {});
+        run(Action::Backup)?;
+        let mut info = l.overview()?.backups.pop().unwrap();
+        let remove = Action::DeleteBackup(info.clone());
+        let dir = home.path().join(&info.name);
+        let marker = l.dir().join("launch.pid");
+        fs::write(&marker, std::process::id().to_string())?;
+        assert!(run(remove.clone()).is_err());
+        fs::remove_file(marker)?;
+        info.name = format!("../{}", info.name);
+        assert!(run(Action::DeleteBackup(info)).is_err());
+        let extra = dir.join("keep");
+        fs::write(&extra, "keep")?;
+        assert_eq!(l.overview()?.invalid_backups, 1);
+        assert!(run(remove.clone()).is_err());
+        assert!(dir.join("config.json").is_file());
+        fs::remove_file(extra)?;
+        let manifest = dir.join("SHA256.json");
+        let original = fs::read_to_string(&manifest)?;
+        fs::write(&manifest, format!("{original} "))?;
+        assert!(run(remove.clone()).is_err());
+        fs::write(manifest, original)?;
+        let other = home.path().join("backup-20200101-000001");
+        storage::snapshot(&l.dir(), &other, l.arch, false)?;
+        run(remove.clone())?;
+        assert!(!dir.exists() && l.config()?.is_some() && other.is_dir());
+        assert!(run(remove).is_err());
+        let last = l.overview()?.backups.pop().unwrap();
+        run(Action::Destroy)?;
+        run(Action::DeleteBackup(last))?;
+        assert!(l.overview()?.backups.is_empty());
         Ok(())
     }
 
@@ -428,7 +547,6 @@ mod tests {
             "install/policy/agent.sudoers",
             "src/main.ts",
             "src/execution/terminal-pty.py",
-            "web/app.tsx",
             "tsconfig.json",
             "tsconfig.build.json",
             "package-lock.json",
@@ -443,7 +561,6 @@ mod tests {
                     name.split('/').next().unwrap(),
                     "install"
                         | "src"
-                        | "web"
                         | "package.json"
                         | "package-lock.json"
                         | "tsconfig.json"

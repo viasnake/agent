@@ -3,10 +3,7 @@ import type { FastifyInstance } from "fastify";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import websocket from "@fastify/websocket";
-import fastifyStatic from "@fastify/static";
-import { readFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
-import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type { AgentService } from "../app.js";
 import { AppError } from "../security.js";
@@ -94,7 +91,6 @@ function inputError(error: z.ZodError): string {
 }
 export async function createServer(
   service: AgentService,
-  webRoot = fileURLToPath(new URL("../../web/", import.meta.url)),
   deployment = new DeploymentGate(),
 ): Promise<FastifyInstance> {
   if (!service.config.server.origins.every(isLocalOrigin))
@@ -126,7 +122,7 @@ export async function createServer(
     // Count handler completion, not socket lifetime: a client disconnect does
     // not necessarily cancel a settings write or a worker operation.
     if (
-      !(route.url.startsWith("/api/") || route.url === "/oauth/callback") ||
+      !(route.url.startsWith("/api/") || route.url.startsWith("/oauth/")) ||
       [
         "/api/session",
         "/api/terminal",
@@ -152,15 +148,13 @@ export async function createServer(
     closing = true;
   });
   app.addHook("onRequest", async (request, reply) => {
-    const terminalPage = request.url.split("?", 1)[0] === "/terminal";
     reply
       .header("X-Content-Type-Options", "nosniff")
       .header("Referrer-Policy", "no-referrer")
       .header("Cache-Control", "no-store")
       .header(
         "Content-Security-Policy",
-        // The terminal renderer generates style elements for its character grid.
-        `default-src 'none'; script-src 'self'; style-src 'self'${terminalPage ? " 'unsafe-inline'" : ""}; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`,
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
       );
     if (request.url === "/healthz") return;
     if (
@@ -176,7 +170,7 @@ export async function createServer(
       throw new AppError(403, "Origin の確認が必要です");
     const site = request.headers["sec-fetch-site"];
     if (
-      (request.url.startsWith("/api/") || terminalPage) &&
+      request.url.startsWith("/api/") &&
       site &&
       site !== "same-origin" &&
       site !== "none"
@@ -221,7 +215,7 @@ export async function createServer(
   app.get("/healthz", async (_request, reply) =>
     reply.code(service.healthy() ? 200 : 503).send({ ok: service.healthy() }),
   );
-  // The local page establishes a CSRF session without user credentials.
+  // The native client establishes a CSRF session without user credentials.
   app.get("/api/session", async (request, reply) => {
     for (const [token, session] of sessions)
       if (session.expires < Date.now()) sessions.delete(token);
@@ -297,44 +291,16 @@ export async function createServer(
     (token) => (sessions.get(token)?.expires ?? 0) > Date.now(),
     () => closing,
   );
-  // Use explicit routes so the build directory is never exposed.
-  await app.register(fastifyStatic, {
-    serve: false,
-    preCompressed: true,
-    cacheControl: false,
+  app.get("/", async (_request, reply) => {
+    const ok = service.healthy();
+    return reply
+      .code(ok ? 200 : 503)
+      .type("text/plain; charset=utf-8")
+      .header(
+        "Content-Security-Policy",
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      )
+      .send(ok ? "Agent は正常に応答しています。" : "Agent に異常があります。");
   });
-  for (const name of [
-    "app.js",
-    "style.css",
-    "bootstrap.css",
-    "terminal.js",
-    "terminal.css",
-  ]) {
-    app.get("/" + name, async (_request, reply) =>
-      reply
-        .header("Cache-Control", "private, no-cache")
-        .sendFile(name, webRoot),
-    );
-  }
-  app.get<{ Params: { name: string } }>(
-    "/chunks/:name",
-    async (request, reply) => {
-      const { name } = request.params;
-      if (!/^[A-Z0-9]+\.js$/.test(name)) return reply.callNotFound();
-      return reply
-        .header("Cache-Control", "private, max-age=31536000, immutable")
-        .sendFile("chunks/" + name, webRoot);
-    },
-  );
-  for (const [path, name] of [
-    ["/", "index.html"],
-    ["/terminal", "terminal.html"],
-  ] as const) {
-    app.get(path, async (_request, reply) =>
-      reply
-        .type("text/html; charset=utf-8")
-        .send(await readFile(webRoot + name)),
-    );
-  }
   return app;
 }

@@ -5,6 +5,11 @@ import { rm } from "node:fs/promises";
 import { test } from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { questionInput } from "../../src/sessions/choices.js";
+import {
+  setupDraft,
+  setupInput,
+  setupSummary,
+} from "../../src/sessions/setup.js";
 import { answer, call, fixture, until } from "../fixtures/support.js";
 
 const question = {
@@ -13,6 +18,124 @@ const question = {
 };
 const messages = (view: View) =>
   view.transcript.flatMap((entry) => entry.messages);
+
+test("setup suggestions only stage bounded choices in the requesting turn", async (t) => {
+  for (const bad of [
+    { target: "openai", key: "secret" },
+    { target: "mcp", command: "/bin/sh" },
+    { target: "git", runSeconds: 2 },
+    { target: "agent", runSeconds: 3601 },
+    { target: "mcp", enabled: true, server: 1 },
+    { target: "mcp", baseRevision: 2, server: 1 },
+    { target: "mcp", baseRevision: 2, enabled: true, server: 0 },
+    { target: "instructions", instruction: "a" },
+    { target: "instructions", baseRevision: 1, instruction: "a\u202eb" },
+    { target: "instructions", baseRevision: 1, instruction: "a".repeat(301) },
+    { target: "agent", baseRevision: 1, instruction: "x" },
+  ])
+    assert.equal(setupInput.safeParse(bad).success, false);
+  const draft = { target: "agent", runSeconds: 90 };
+  const f = await fixture([call("propose_setup", draft), answer("review")]);
+  t.after(async () => {
+    await f.service.close();
+    await rm(f.root, { recursive: true, force: true });
+  });
+  const before = f.service.settings.snapshot();
+  const { id } = await f.service.sessions.create(randomUUID(), "setup");
+  await f.service.admission.send(id, randomUUID(), "change timeout");
+  await until(
+    async () => (await f.service.sessions.conversation(id)).status === "idle",
+  );
+  assert.deepEqual((await f.service.history.view(id)).setup, {
+    ...draft,
+    revision: before.revision,
+  });
+  assert.deepEqual(f.service.settings.snapshot(), before);
+  await f.service.saveSettings({
+    revision: before.revision,
+    instructions: before.instructions,
+    models: [],
+    mcp: [],
+    limits: { ...before.limits, runSeconds: 90 },
+  });
+  assert.equal((await f.service.history.view(id)).setup, undefined);
+  f.faux.setResponses([answer("next")]);
+  await f.service.admission.send(id, randomUUID(), "next");
+  await until(
+    async () => (await f.service.sessions.conversation(id)).status === "idle",
+  );
+  assert.equal((await f.service.history.view(id)).setup, undefined);
+});
+
+test("Agent can inspect non-sensitive setup and propose an append without writing settings", async () => {
+  await using f = await fixture();
+  const { service } = f;
+  const s = service.settings.snapshot();
+  const secret = "test-only-private-key";
+  await service.saveSettings({
+    revision: s.revision,
+    models: [
+      {
+        id: randomUUID(),
+        name: "internal",
+        provider: "openai",
+        auth: "api_key",
+        key: secret,
+      },
+    ],
+    instructions: "Keep this private",
+    limits: s.limits,
+    mcp: [
+      {
+        id: randomUUID(),
+        name: "private-server",
+        enabled: false,
+        transport: "stdio",
+        command: "/private/binary",
+      },
+    ],
+  });
+  const before = service.settings.snapshot();
+  const baseRevision = before.revision;
+  const draft = {
+    target: "instructions",
+    baseRevision,
+    instruction: "日本語で回答する",
+  };
+  f.faux.setResponses([
+    call("inspect_setup", {}),
+    call("propose_setup", draft),
+    answer("review"),
+  ]);
+  const { id } = await service.sessions.create(randomUUID(), "setup");
+  await service.admission.send(id, randomUUID(), "save my preference");
+  await until(
+    async () => (await service.sessions.conversation(id)).status === "idle",
+  );
+  const view = await service.history.view(id);
+  const read = messages(view).find((m) => m.toolName === "inspect_setup");
+  assert.ok(read && !read.isError);
+  assert.deepEqual(JSON.parse(read.content), {
+    revision: baseRevision,
+    models: [{ provider: "openai", auth: "api_key", configured: true }],
+    auto: false,
+    mcp: [{ server: 1, transport: "stdio", enabled: false }],
+    workCredentials: 0,
+    hasInstructions: true,
+    limits: s.limits,
+  });
+  assert.deepEqual(view.setup, { ...draft, revision: baseRevision });
+  assert.deepEqual(service.settings.snapshot(), before);
+  const propose = (v: unknown) =>
+    setupDraft(v, before, (text) => service.redact(text));
+  assert.throws(() => propose({ ...draft, instruction: secret }));
+  assert.throws(() => propose({ ...draft, baseRevision: baseRevision - 1 }));
+  const mcp = { target: "mcp", baseRevision, server: 1, enabled: true };
+  assert.deepEqual(propose(mcp), { revision: baseRevision, proposal: mcp });
+  assert.throws(() => propose({ ...mcp, server: 2 }));
+  assert.throws(() => propose({ ...mcp, baseRevision: baseRevision - 1 }));
+  assert.doesNotMatch(JSON.stringify(setupSummary(before)), /private|internal/);
+});
 
 test("a choice ends the response and is validated, deduplicated, and recorded as user input", async (t) => {
   const f = await fixture([call("request_user_input", question)]);

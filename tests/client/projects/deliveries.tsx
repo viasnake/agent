@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { DeliveryPage } from "../../src/api/contracts.js";
+import type { DeliveryPage } from "../../../src/api/contracts.js";
 import { api } from "../api/client.js";
 import { DeliveryHistory } from "./timeline.js";
 import { ProjectDeliverable, ProjectFiles } from "./response.js";

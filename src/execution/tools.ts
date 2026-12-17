@@ -1,5 +1,11 @@
 import { z } from "zod";
 import {
+  setupDraft,
+  setupInput,
+  setupSummary,
+  setupTool,
+} from "../sessions/setup.js";
+import {
   presentQuestion,
   questionDetails,
   questionInput,
@@ -122,6 +128,45 @@ export function agentTools(service: AgentService) {
               context.abortSignal,
             ),
           );
+        },
+      },
+      {
+        name: "inspect_setup",
+        description:
+          "Inspect Agent's current shared settings when the user asks about setup. Returns configuration flags, provider types, numbered MCP servers, limits and revision. Never returns names, credentials or instruction text. Configured does not imply working. No network or inference test.",
+        parameters: z.toJSONSchema(z.object({}).strict()),
+        replay: "unsafe",
+        execute: async (_, api) => {
+          await service.toolConversation(api.conversationId);
+          return {
+            output: [
+              {
+                type: "text" as const,
+                text: JSON.stringify(setupSummary(service.settings.snapshot())),
+              },
+            ],
+          };
+        },
+      },
+      {
+        name: setupTool,
+        description:
+          "When the user asks to configure Agent, inspect_setup first and pass its revision as baseRevision. Offer one desktop change per response. Use agent with numeric limits, instructions with one short user-requested non-sensitive instruction to append globally, or mcp with an unambiguous existing server number and enabled flag. Never guess a server. Choose a provider target to prepare a connection (chatgpt for ChatGPT OAuth, openai for an API key, amazon-bedrock for an AWS profile). Other targets open the corresponding editor. Never ask for credentials in chat. Only the user's explicit desktop approval saves a change. Do not claim it was applied.",
+        parameters: z.toJSONSchema(setupInput),
+        replay: "unsafe",
+        execute: async (value, api) => {
+          await service.toolConversation(api.conversationId);
+          return {
+            details: setupDraft(value, service.settings.snapshot(), (text) =>
+              service.redact(text),
+            ),
+            output: [
+              {
+                type: "text" as const,
+                text: "管理アプリのセッションに設定案を表示します。ユーザーの確認と保存が必要です。認証情報は設定画面でのみ入力してください。",
+              },
+            ],
+          };
         },
       },
       {

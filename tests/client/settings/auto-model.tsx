@@ -1,8 +1,8 @@
-import { autoRoutingLimits } from "../../src/api/routing.js";
+import { autoRoutingLimits } from "../../../src/api/routing.js";
 import { useEffect, useState } from "react";
 import { api, type ModelOptions } from "../api/client.js";
 import { SettingsDisclosure } from "./layout.js";
-import type { SettingsInput } from "../../src/api/contracts.js";
+import type { SettingsInput } from "../../../src/api/contracts.js";
 
 type AutoModel = NonNullable<SettingsInput["autoModel"]>;
 

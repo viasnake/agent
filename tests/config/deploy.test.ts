@@ -36,7 +36,7 @@ test(
       { root, runner },
     );
     const gate = new DeploymentGate();
-    const app = await createServer(f.service, undefined, gate);
+    const app = await createServer(f.service, gate);
     const path = join(root, "deploy.sock");
     let stopped!: () => void;
     const stopping = new Promise<void>((resolve) => {

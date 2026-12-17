@@ -1,7 +1,7 @@
 import type {
   WorkCredentialInput,
   WorkCredential,
-} from "../../src/api/contracts.js";
+} from "../../../src/api/contracts.js";
 import { SettingsDisclosure, SettingsEmpty } from "./layout.js";
 import { useRef, type ReactNode } from "react";
 

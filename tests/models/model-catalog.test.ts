@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { fixture } from "../fixtures/support.js";
 import { settingsInput } from "../../src/config/settings.js";
-import { modelChoices } from "../../web/api/model-choices.js";
+import { modelChoices } from "../client/api/model-choices.js";
 
 test("conversation models are account-specific, cached, secret-free and never require inference", async (t) => {
   const f = await fixture([], { modelCatalog: undefined, noModel: true });

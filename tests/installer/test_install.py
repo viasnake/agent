@@ -35,9 +35,9 @@ def user(name, uid, gid, home="/nonexistent"):
 
 class HotUpdateChecks(unittest.TestCase):
     def make_app(self, app, marker):
-        for name in ["dist/src", "dist/web", "install/systemd", "node_modules"]:
+        for name in ["dist/src", "install/systemd", "node_modules"]:
             (app / name).mkdir(parents=True)
-        for name in ["dist/src/main.js", "dist/src/deploy.js", "dist/web/app.js"]:
+        for name in ["dist/src/main.js", "dist/src/deploy.js"]:
             (app / name).write_text(marker)
         (app / "install/systemd/agent.service").write_text("unchanged unit")
         (app / "package.json").write_text(json.dumps({"agentHotDeployEpoch": 1}))
@@ -497,12 +497,11 @@ download_runtime https://example.test/runtime "$2" "$3"
             root = Path(temporary)
             source, node, python = root / "source", root / "node", root / "python"
             source.mkdir()
-            for name in ["dist/src/execution", "dist/web", "node_modules"]:
+            for name in ["dist/src/execution", "node_modules"]:
                 (source / name).mkdir(parents=True)
             for name in [
                 "dist/src/main.js",
                 "dist/src/execution/terminal-pty.py",
-                "dist/web/app.js",
                 "package.json",
                 "package-lock.json",
             ]:

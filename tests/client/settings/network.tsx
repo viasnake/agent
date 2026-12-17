@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type {
   Destination,
   DestinationSettings,
-} from "../../src/api/contracts.js";
+} from "../../../src/api/contracts.js";
 import { api, ApiError } from "../api/client.js";
 import { useNotify } from "../components/notifications.js";
 import { SettingsEmpty } from "./layout.js";

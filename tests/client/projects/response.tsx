@@ -4,7 +4,7 @@ import type {
   ResultFile,
   Interruption,
   PendingQuestion,
-} from "../../src/api/contracts.js";
+} from "../../../src/api/contracts.js";
 import type { ComponentProps } from "react";
 import { api, ApiError } from "../api/client.js";
 import { Icon } from "../components/icons.js";
