@@ -25,11 +25,17 @@ pub enum Action {
     Status,
     Logs,
     Stop,
-    Update { hot: bool },
+    Update {
+        hot: bool,
+    },
     Backup,
     DeleteBackup(Backup),
     Restore(String),
-    Resize { cpus: u16, memory: u32 },
+    Resize {
+        cpus: u16,
+        memory: u32,
+        port: Option<u16>,
+    },
     Destroy,
 }
 
@@ -221,10 +227,20 @@ impl Launcher {
                             dst.display()
                         ));
                     }
-                    Action::Resize { cpus, memory } => {
+                    Action::Resize { cpus, memory, port } => {
                         config.resources.cpus = cpus;
                         config.resources.memory = memory;
+                        let changed = port.is_some_and(|p| p != config.resources.port);
+                        if let Some(port) = port {
+                            config.resources.port = port;
+                        }
                         config.validate(self.arch)?;
+                        if changed {
+                            config.check_port().with_context(|| {
+                                format!("ポート {} を使用できません。", config.resources.port)
+                            })?;
+                            config.port_pending = true;
+                        }
                         storage::save(&dir.join("config.json"), &config)?;
                     }
                     Action::Destroy => storage::destroy(&dir, &config)?,
@@ -241,6 +257,10 @@ impl Launcher {
                     _ => control::Command::Start,
                 };
                 machine::start(&dir, &config, mode, report)?;
+                if config.port_pending {
+                    config.port_pending = false;
+                    storage::save(&dir.join("config.json"), &config)?;
+                }
                 report(&config.url());
                 if open && mode == control::Command::Start {
                     host::browse(&config.url()).context("Open the URL manually")?;
@@ -307,6 +327,41 @@ mod tests {
     }
 
     #[test]
+    fn port_changes_are_validated_and_pending_until_start() -> Result<()> {
+        let (_home, l) = fixture()?;
+        let resize = |port| {
+            l.run(
+                Action::Resize {
+                    cpus: 2,
+                    memory: 4096,
+                    port,
+                },
+                false,
+                &|_| {},
+            )
+        };
+        let initial = l.config()?.unwrap();
+        assert!(!initial.port_pending);
+        let occupied = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        let port = occupied.local_addr()?.port();
+        for invalid in [80, 3012, port] {
+            assert!(resize(Some(invalid)).is_err());
+            assert_eq!(l.config()?.unwrap(), initial);
+        }
+        drop(occupied);
+        resize(Some(initial.resources.port))?;
+        assert!(!l.config()?.unwrap().port_pending);
+        resize(Some(port))?;
+        for next in [None, Some(port)] {
+            resize(next)?;
+            let saved = l.config()?.unwrap();
+            assert!(saved.port_pending);
+            assert_eq!(saved.url(), format!("http://127.0.0.1:{port}"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn exclusive_and_confirmed_shutdown_required() -> Result<()> {
         let (home, l) = fixture()?;
         assert!(Launcher::at(l.arch, home.path().to_owned()).is_err());
@@ -319,6 +374,7 @@ mod tests {
                 Action::Resize {
                     cpus: 1,
                     memory: 4096,
+                    port: None,
                 },
             ] {
                 assert!(l.run(action, false, &|_| {}).is_err());
@@ -346,6 +402,7 @@ mod tests {
             Action::Resize {
                 cpus: 2,
                 memory: 4096,
+                port: None,
             },
         )?;
         assert!(
@@ -353,7 +410,8 @@ mod tests {
                 &l,
                 Action::Resize {
                     cpus: 0,
-                    memory: 8192
+                    memory: 8192,
+                    port: None,
                 }
             )
             .is_err()

@@ -18,6 +18,7 @@ pub enum Command {
     Logs,
     Initial,
     Update,
+    Port(u16),
     Hot,
 }
 
@@ -29,7 +30,7 @@ impl Command {
             Self::Stop => "stop",
             Self::Logs => "logs",
             Self::Initial => "initial",
-            Self::Update => "update",
+            Self::Update | Self::Port(_) => "update",
             Self::Hot => "hot",
         }
     }
@@ -37,7 +38,7 @@ impl Command {
     fn timeout(self) -> Duration {
         Duration::from_secs(match self {
             Self::Status => 15,
-            Self::Start => 120,
+            Self::Start | Self::Port(_) => 120,
             Self::Stop => 20,
             Self::Logs => 30,
             _ => 45 * 60,
@@ -45,8 +46,36 @@ impl Command {
     }
 
     fn deploy(self) -> bool {
-        matches!(self, Self::Initial | Self::Update | Self::Hot)
+        matches!(
+            self,
+            Self::Initial | Self::Update | Self::Hot | Self::Port(_)
+        )
     }
+}
+
+// The installed controller unpacks verified cold updates and runs
+// install/install.sh --update. A port change needs no application reinstall.
+fn port_update(port: u16) -> Result<Vec<u8>> {
+    ensure!(
+        port >= 1024 && !(3000..4000).contains(&port),
+        "invalid host port"
+    );
+    let compressed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut archive = tar::Builder::new(compressed);
+    let number = port.to_string();
+    for (path, bytes) in [
+        (
+            "install/install.sh",
+            include_bytes!("../guest/port-update.sh").as_slice(),
+        ),
+        ("install/port", number.as_bytes()),
+    ] {
+        let mut header = tar::Header::new_ustar();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o600);
+        archive.append_data(&mut header, path, bytes)?;
+    }
+    Ok(archive.into_inner()?.finish()?)
 }
 
 pub struct Timed<'a> {
@@ -115,14 +144,21 @@ fn exchange(
     id: &str,
     command: Command,
 ) -> Result<Option<String>> {
+    let update;
+    let archive = if let Command::Port(port) = command {
+        update = port_update(port)?;
+        update.as_slice()
+    } else {
+        APP
+    };
     let mut upload = command.deploy();
     let mut header = format!("{vm} {id} {}", command.name());
     if upload {
         ensure!(
-            (1..100_000_000).contains(&APP.len()),
+            (1..100_000_000).contains(&archive.len()),
             "invalid archive length"
         );
-        header.push_str(&format!(" {} {:x}", APP.len(), Sha256::digest(APP)));
+        header.push_str(&format!(" {} {:x}", archive.len(), Sha256::digest(archive)));
     }
     stream.write_all(format!("{header}\n").as_bytes())?;
     let mut reader = BufReader::new(stream.take(1 << 20));
@@ -149,7 +185,7 @@ fn exchange(
         }
         match (command, body.trim()) {
             (_, "SEND") if upload => {
-                reader.get_mut().get_mut().write_all(APP)?;
+                reader.get_mut().get_mut().write_all(archive)?;
                 upload = false;
             }
             (_, "ERROR") => return Ok(None),
@@ -171,6 +207,30 @@ mod tests {
     use Command::*;
 
     #[test]
+    fn port_change_only_deploys_the_managed_origin_update() -> Result<()> {
+        assert!(port_update(80).is_err());
+        assert!(port_update(3999).is_err());
+        let bytes = port_update(18081)?;
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice()));
+        let mut entries = archive.entries()?;
+        for (name, expected) in [
+            (
+                "install/install.sh",
+                include_str!("../guest/port-update.sh"),
+            ),
+            ("install/port", "18081"),
+        ] {
+            let mut file = entries.next().unwrap()?;
+            assert_eq!(file.path()?.as_ref(), Path::new(name));
+            let mut contents = String::new();
+            file.read_to_string(&mut contents)?;
+            assert_eq!(contents, expected);
+        }
+        assert!(entries.next().is_none());
+        Ok(())
+    }
+
+    #[test]
     fn bounded_exchange_and_no_duplicate_upload() -> Result<()> {
         let config = Config::new("x86_64", Default::default())?;
         for (command, replies, expected, sent) in [
@@ -185,6 +245,8 @@ mod tests {
                 false,
             ),
             (Initial, "SEND\nOK\n", "OK", true),
+            (Port(18081), "SEND\nOK\n", "OK", true),
+            (Port(18081), "SEND\nSEND\n", "", true),
             (Hot, "SEND\nOK\n", "OK", true),
             (Update, "SEND\nSEND\nOK\n", "", true),
             (Hot, "SEND\nOK", "", true),
@@ -204,9 +266,20 @@ mod tests {
                 assert_eq!(fields.next().unwrap().len(), 32);
                 assert_eq!(fields.next(), Some(id));
                 assert_eq!(fields.next(), Some(command.name()));
+                let update;
+                let expected = if let Port(port) = command {
+                    assert_eq!(command.name(), "update");
+                    update = port_update(port)?;
+                    update.as_slice()
+                } else {
+                    APP
+                };
                 if command.deploy() {
-                    assert_eq!(fields.next().unwrap(), APP.len().to_string());
-                    assert_eq!(fields.next().unwrap(), format!("{:x}", Sha256::digest(APP)));
+                    assert_eq!(fields.next().unwrap(), expected.len().to_string());
+                    assert_eq!(
+                        fields.next().unwrap(),
+                        format!("{:x}", Sha256::digest(expected))
+                    );
                 }
                 writeln!(reader.get_mut(), "deadbeefdeadbeef SEND")?;
                 for line in replies.split_inclusive('\n') {
@@ -215,7 +288,7 @@ mod tests {
                 reader.get_mut().shutdown(std::net::Shutdown::Write)?;
                 let mut body = Vec::new();
                 reader.read_to_end(&mut body)?;
-                assert_eq!(body, if sent { APP } else { &[] });
+                assert_eq!(body, if sent { expected } else { &[] });
                 Ok(())
             });
             let result = exchange(&mut host, &config.id, id, command);

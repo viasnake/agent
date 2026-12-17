@@ -137,7 +137,6 @@ pub(super) enum Action {
     Send(Request),
     Navigate(Tab),
     Applied,
-    Pick,
 }
 
 #[derive(Default)]
@@ -180,7 +179,6 @@ pub struct Setup {
     section: Section,
     editor: Editor,
     proposal: Option<Value>,
-    pick: bool,
     confirm: Option<Confirm>,
     destination: Option<Destination>,
     login: Value,
@@ -191,12 +189,11 @@ pub struct Setup {
 }
 
 impl Setup {
-    pub fn new(pick: bool, section: Section, proposal: Option<Value>) -> Self {
+    pub fn new(section: Section, proposal: Option<Value>) -> Self {
         Self {
             section,
             editor: Editor::default(),
             proposal,
-            pick,
             confirm: None,
             destination: None,
             login: Value::Null,
@@ -378,7 +375,7 @@ impl Setup {
             && !self.editor.saved.is_null()
             && self.editor.error.is_none();
         let saved = std::mem::take(&mut self.editor.saved);
-        *self = Self::new(self.pick, section, None);
+        *self = Self::new(section, None);
         if same_source {
             self.editor.replace(saved);
             self.reload = false;
@@ -506,17 +503,6 @@ impl Setup {
                         {
                             action = Some(Action::Send(req));
                         }
-                        if matches!(self.section, Section::Models | Section::Auto)
-                            && self.pick
-                            && !self.dirty()
-                            && self.editor.has_available_model()
-                            && (self.section == Section::Auto
-                                || !detail
-                                || self.editor.model_available())
-                            && ui.add(theme::quiet("セッションのモデルを選ぶ")).clicked()
-                        {
-                            action = Some(Action::Pick);
-                        }
                     });
                 }
             });
@@ -587,7 +573,6 @@ mod tests {
 
     fn model_draft(revision: u64) -> Setup {
         let mut s = Setup::new(
-            true,
             Section::Models,
             Some(json!({"target":"chatgpt","revision":revision})),
         );
@@ -615,7 +600,6 @@ mod tests {
     #[test]
     fn review_is_dismissed_only_after_the_change_is_saved() {
         let mut s = Setup::new(
-            true,
             Section::Agent,
             Some(json!({"target":"agent","runSeconds":90,"revision":3})),
         );
@@ -663,7 +647,7 @@ mod tests {
 
     #[test]
     fn a_pending_read_keeps_the_destination_and_never_populates_another_section() {
-        let mut s = Setup::new(false, Section::Git, None);
+        let mut s = Setup::new(Section::Git, None);
         s.reload = false;
         s.navigate(Destination::Section(Section::Memory));
         let ctx = Context::default();
@@ -691,7 +675,7 @@ mod tests {
 
     #[test]
     fn opening_an_item_or_returning_to_its_original_text_does_not_create_a_draft() {
-        let mut s = Setup::new(false, Section::Skills, None);
+        let mut s = Setup::new(Section::Skills, None);
         s.complete(
             Request::read(Task::Skill, "skills/demo"),
             Ok(json!({"content":"Example"})),
@@ -705,7 +689,7 @@ mod tests {
 
     #[test]
     fn login_completion_discards_the_callback_and_loads_the_current_revision() {
-        let mut s = Setup::new(false, Section::Models, None);
+        let mut s = Setup::new(Section::Models, None);
         s.reload = false;
         s.complete(
             Request::read(Task::Login, "settings/model-login"),

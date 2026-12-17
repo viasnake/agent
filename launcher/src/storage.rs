@@ -35,6 +35,12 @@ pub struct Config {
     pub(crate) id: String,
     #[serde(rename = "Arch")]
     pub arch: String,
+    #[serde(
+        rename = "PortPending",
+        default,
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub(crate) port_pending: bool,
     #[serde(flatten)]
     pub resources: Resources,
 }
@@ -44,6 +50,7 @@ impl Config {
         let c = Self {
             id: crate::random::<16>()?,
             arch: arch.into(),
+            port_pending: false,
             resources,
         };
         c.validate(arch)?;

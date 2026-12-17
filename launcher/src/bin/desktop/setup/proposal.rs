@@ -162,7 +162,7 @@ mod tests {
     use super::*;
 
     fn stage(proposal: Value) -> Setup {
-        let mut s = Setup::new(true, Section::target(&proposal), None);
+        let mut s = Setup::new(Section::target(&proposal), None);
         s.editor.replace(json!({
             "revision":4, "instructions":"Existing", "models":[], "workCredentials":[],
             "mcp":[{"id":"one","enabled":false},{"id":"two","enabled":false}], "limits":{"runSeconds":120}

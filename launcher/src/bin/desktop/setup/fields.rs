@@ -163,16 +163,6 @@ impl Editor {
             connection_kind(row)
         })
     }
-
-    pub(super) fn has_available_model(&self) -> bool {
-        self.draft["models"]
-            .as_array()
-            .is_some_and(|list| list.iter().any(available))
-    }
-
-    pub(super) fn model_available(&self) -> bool {
-        self.current("models").is_some_and(available)
-    }
 }
 
 fn available(model: &Value) -> bool {
@@ -322,25 +312,13 @@ fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Op
             line(ui, row, "location", "ロケーション");
         }
         let oauth = row["auth"] == "oauth";
-        if oauth {
-            if new {
-                ui.weak("保存後に「ログイン」から認証を開始できます。");
-            }
-        } else if row["auth"] == "aws" || row["auth"] == "adc" {
-            ui.weak("VM 内の認証情報を利用します。");
-        } else {
+        if !oauth && row["auth"] != "aws" && row["auth"] != "adc" {
             secret(ui, row, "key", "API キー", row["hasKey"] == true);
         }
         if new {
             return;
         }
-        if let Some(status) = row["status"].as_str() {
-            ui.weak(status);
-        }
-        if !clean {
-            return;
-        }
-        ui.horizontal(|ui| {
+        ui.add_enabled_ui(clean, |ui| {
             let post = |action: &str, body: Value| {
                 Request::write(
                     if action == "oauth" {
@@ -353,17 +331,20 @@ fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Op
                     body,
                 )
             };
-            if oauth && row["authorized"] != true && theme::primary(ui, true, "ログイン").clicked()
-            {
-                request = Some(post("oauth", json!({})));
-            }
-            let menu = theme::icon(ui, theme::Icon::More, "接続の操作");
-            egui::Popup::menu(&menu).show(|ui| {
-                theme::menu(ui);
-                ui.set_min_width(170.);
-                if oauth && row["authorized"] == true && ui.button("再ログイン").clicked() {
-                    request = Some(post("oauth", json!({})));
-                    ui.close();
+            let authorized = row["authorized"] == true;
+            ui.horizontal_wrapped(|ui| {
+                if let Some(status) = row["status"].as_str() {
+                    ui.weak(status);
+                }
+                if oauth {
+                    let login = if authorized {
+                        ui.add(theme::quiet("再ログイン"))
+                    } else {
+                        theme::primary(ui, true, "ログイン")
+                    };
+                    if login.clicked() {
+                        request = Some(post("oauth", json!({})));
+                    }
                 }
                 if ui
                     .add_enabled(available(row), Button::new("接続テスト…"))
@@ -373,19 +354,18 @@ fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Op
                         "推論を1回実行します。料金が発生する場合があります。接続をテストしますか？",
                         post("test", json!({"confirmPaid":true})),
                     ));
-                    ui.close();
                 }
-                if oauth && row["authorized"] == true && ui.button("認証を解除…").clicked() {
+            });
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                if oauth && authorized && ui.add(theme::quiet("認証を解除…")).clicked() {
                     *confirm = Some(Confirm::Request(
                         "この接続の認証を解除しますか？",
                         post("disconnect", json!({})),
                     ));
-                    ui.close();
                 }
-                ui.separator();
-                if theme::danger(ui, true, "削除…").clicked() {
+                if theme::danger(ui, true, "接続を削除…").clicked() {
                     *confirm = Some(Confirm::Remove("models", i));
-                    ui.close();
                 }
             });
         });
@@ -394,7 +374,6 @@ fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Op
 }
 
 fn auto(ui: &mut Ui, d: &mut Value) {
-    ui.label("短い依頼文と条件を Cloudflare Workers AI に送り、モデルを選びます。");
     let mut enabled = !d["autoModel"].is_null();
     if ui.checkbox(&mut enabled, "Auto を使う").changed() {
         d["autoModel"] = if enabled {
@@ -446,7 +425,6 @@ fn auto(ui: &mut Ui, d: &mut Value) {
     line(ui, a, "fallback", "既定のモデル ID");
     line(ui, a, "accountId", "Cloudflare アカウント ID");
     secret(ui, a, "token", "Workers AI トークン", false);
-    ui.weak("同じアカウントでは空欄で登録済みトークンを保持します。");
     if let Some(rules) = a["rules"].as_array_mut() {
         edit_rows(ui, rules, |ui, r| {
             line(ui, r, "condition", "条件");
@@ -534,13 +512,13 @@ fn connections(
     let mcp = key == "mcp";
     let rows = editor.draft[key].as_array_mut()?;
     let Some(id) = editor.selected.as_deref() else {
-        ui.weak(if !clean {
-            "削除を反映するには「変更を保存」を押してください。"
-        } else if mcp {
-            "有効なツールは全セッションで利用できます。"
-        } else {
-            "全セッションのコマンドで利用できます。作業コードから環境変数を読み取れます。"
-        });
+        if rows.is_empty() {
+            ui.weak(if mcp {
+                "登録済みのサーバーはありません。"
+            } else {
+                "登録済みの認証情報はありません。"
+            });
+        }
         ui.spacing_mut().item_spacing.y = 6.;
         for row in rows {
             let kind = connection_kind(row);
@@ -661,36 +639,28 @@ fn connections(
                 },
             )
         };
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if mcp && row["auth"] == "oauth" && theme::primary(ui, true, "認証").clicked() {
                 request = Some(post("oauth"));
             }
-            let menu = theme::icon(ui, theme::Icon::More, "その他の操作");
-            egui::Popup::menu(&menu).show(|ui| {
-                theme::menu(ui);
-                ui.set_min_width(170.);
-                if mcp {
-                    if ui.button("接続テスト…").clicked() {
-                        *confirm = Some(Confirm::Request(
-                            "登録したサーバーを起動または接続してツールを確認しますか？",
-                            post("test"),
-                        ));
-                        ui.close();
-                    }
-                    if ui.button("認証を解除…").clicked() {
-                        *confirm = Some(Confirm::Request(
-                            "認証情報と環境変数を削除しますか？",
-                            post("disconnect"),
-                        ));
-                        ui.close();
-                    }
-                    ui.separator();
-                }
-                if theme::danger(ui, true, "削除…").clicked() {
-                    *confirm = Some(Confirm::Remove(key, i));
-                    ui.close();
-                }
-            });
+            if mcp && ui.button("接続テスト…").clicked() {
+                *confirm = Some(Confirm::Request(
+                    "登録したサーバーを起動または接続してツールを確認しますか？",
+                    post("test"),
+                ));
+            }
+        });
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            if mcp && ui.add(theme::quiet("認証を解除…")).clicked() {
+                *confirm = Some(Confirm::Request(
+                    "認証情報と環境変数を削除しますか？",
+                    post("disconnect"),
+                ));
+            }
+            if theme::danger(ui, true, "削除…").clicked() {
+                *confirm = Some(Confirm::Remove(key, i));
+            }
         });
     });
     request
@@ -808,7 +778,7 @@ fn items(
                 let editable = writable && !row["revision"].is_null();
                 let width = ui.available_width()
                     - if editable {
-                        theme::CONTROL + ui.spacing().item_spacing.x
+                        80. + ui.spacing().item_spacing.x
                     } else {
                         0.
                     };
@@ -819,27 +789,20 @@ fn items(
                         |ui| list_row(ui, label, if writable { "編集" } else { "表示" }),
                     )
                     .inner;
-                if editable {
-                    let menu = theme::icon(ui, theme::Icon::More, "その他の操作");
-                    egui::Popup::menu(&menu).show(|ui| {
-                        theme::menu(ui);
-                        ui.set_min_width(140.);
-                        if ui.button("編集").clicked() {
-                            open = true;
-                            ui.close();
-                        }
-                        if theme::danger(ui, true, "削除…").clicked() {
-                            let req = Request::write(
-                                if skills { Task::Save } else { Task::Memory },
-                                Method::DELETE,
-                                &path,
-                                json!({"revision":row["revision"]}),
-                            );
-                            *confirm =
-                                Some(Confirm::Request("全セッションから削除しますか？", req));
-                            ui.close();
-                        }
-                    });
+                if editable
+                    && ui
+                        .add(theme::quiet(
+                            egui::RichText::new("削除…").color(ui.visuals().error_fg_color),
+                        ))
+                        .clicked()
+                {
+                    let req = Request::write(
+                        if skills { Task::Save } else { Task::Memory },
+                        Method::DELETE,
+                        &path,
+                        json!({"revision":row["revision"]}),
+                    );
+                    *confirm = Some(Confirm::Request("全セッションから削除しますか？", req));
                 }
             });
             if skills {
@@ -890,7 +853,6 @@ pub(super) fn show(
             return items(ui, editor, section == Section::Skills, confirm);
         }
         Section::Git => {
-            ui.strong("Git のコミット作成者");
             line(ui, d, "name", "作成者名");
             line(ui, d, "email", "メールアドレス");
         }
@@ -906,13 +868,11 @@ pub(super) fn show(
             );
         }
         Section::Agent => {
-            ui.weak("すべてのセッションで、次の応答から適用されます。");
             for (key, label, max) in LIMITS {
                 number(ui, &mut d["limits"], key, label, max);
             }
         }
         Section::Network => {
-            ui.strong("作業環境から接続を許可する宛先");
             if d["applied"] == false {
                 ui.weak("未反映です。");
             }

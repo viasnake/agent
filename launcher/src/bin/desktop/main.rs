@@ -328,7 +328,7 @@ impl App {
             Some(Action::Update { .. }) => "Agent を更新しています",
             Some(Action::Doctor) => "動作を確認しています",
             Some(Action::Logs) => "ログを取得しています",
-            Some(Action::Resize { .. }) => "リソースを変更しています",
+            Some(Action::Resize { .. }) => "仮想マシンの設定を保存しています",
             None if !diagnostics => "仮想マシンを確認しています",
             Some(Action::Backup) => "バックアップを作成しています",
             Some(Action::DeleteBackup(_)) => "バックアップを削除しています",

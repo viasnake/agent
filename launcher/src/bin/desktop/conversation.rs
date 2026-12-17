@@ -18,6 +18,7 @@ pub(super) struct Input<'a> {
     pub attachments: &'a [String],
     pub ready: bool,
     pub writing: bool,
+    pub picker: &'a mut super::model_picker::ModelPicker,
 }
 
 pub(super) fn show(
@@ -32,6 +33,7 @@ pub(super) fn show(
         attachments,
         ready,
         writing,
+        picker,
     } = input;
     let c = &view.conversation;
     let mut op = None;
@@ -42,29 +44,18 @@ pub(super) fn show(
         vec2(width, 30.),
         Layout::right_to_left(Align::Center),
         |ui| {
-            let menu = theme::icon(ui, theme::Icon::More, "セッションの操作");
-            egui::Popup::menu(&menu).show(|ui| {
-                theme::menu(ui);
-                ui.set_min_width(176.);
+            if !archived {
                 ui.add_enabled_ui(ready, |ui| {
-                    if ui.button("設定").clicked() {
-                        op = Some(Operation::Configure(setup::Section::Models, None));
-                        ui.close();
+                    if !c.status.active()
+                        && theme::icon(ui, theme::Icon::Archive, "アーカイブ").clicked()
+                    {
+                        op = Some(Operation::Archive(true));
                     }
-                    ui.separator();
-                    if !archived && ui.button("ターミナル").clicked() {
+                    if theme::icon(ui, theme::Icon::Terminal, "ターミナル").clicked() {
                         op = Some(Operation::Terminal);
-                        ui.close();
-                    }
-                    if !archived && !c.status.active() {
-                        ui.separator();
-                        if ui.button("アーカイブ").clicked() {
-                            op = Some(Operation::Archive(true));
-                            ui.close();
-                        }
                     }
                 });
-            });
+            }
             if c.status == Status::Running {
                 if theme::danger(ui, ready, "応答を停止").clicked() {
                     op = Some(Operation::Stop);
@@ -119,7 +110,8 @@ pub(super) fn show(
                 ..Default::default()
             }))
             .show(ui, |ui| {
-                if let Some(input) = composer(ui, view, draft, attachments, ready, writing) {
+                if let Some(input) = composer(ui, view, draft, attachments, ready, writing, picker)
+                {
                     op = Some(input);
                 }
             });
@@ -274,19 +266,11 @@ fn composer(
     attachments: &[String],
     ready: bool,
     writing: bool,
+    picker: &mut super::model_picker::ModelPicker,
 ) -> Option<Operation> {
     let c = &view.conversation;
     let mut op = None;
     let question = view.question();
-    let model = if c.model_config_id.as_deref() == Some("auto") {
-        "Auto"
-    } else {
-        c.model.as_deref().unwrap_or(if view.model_configured {
-            "既定"
-        } else {
-            "モデルを選ぶ"
-        })
-    };
     let answer = question.is_some();
     let can_send = ready
         && view.model_configured
@@ -367,20 +351,8 @@ fn composer(
                         }
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let label = match &c.effort {
-                            Some(effort) => format!("{model}  /  {effort}  ▾"),
-                            None => format!("{model}  ▾"),
-                        };
-                        if ui
-                            .add_enabled(
-                                ready && !c.status.active(),
-                                theme::quiet(&label).truncate(),
-                            )
-                            .on_hover_text(format!("モデルを変更  {model}"))
-                            .on_disabled_hover_text("応答の終了後に変更できます。")
-                            .clicked()
-                        {
-                            op = Some(Operation::Models);
+                        if let Some(change) = picker.show(ui, c, ready) {
+                            op = Some(change);
                         }
                     });
                 });

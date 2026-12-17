@@ -201,7 +201,8 @@ pub enum Icon {
     Search,
     Add,
     Close,
-    More,
+    Terminal,
+    Archive,
 }
 
 pub fn icon(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
@@ -234,10 +235,20 @@ pub fn icon(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
             line(vec2(-5., -5.), vec2(5., 5.));
             line(vec2(-5., 5.), vec2(5., -5.));
         }
-        Icon::More => {
-            for x in [-6., 0., 6.] {
-                paint.circle_filled(center + vec2(x, 0.), 1.65, stroke.color);
-            }
+        Icon::Terminal => {
+            let rect = egui::Rect::from_center_size(center, vec2(20., 16.));
+            paint.rect_stroke(rect, 3, stroke, egui::StrokeKind::Inside);
+            line(vec2(-5., -3.), vec2(-2., 0.));
+            line(vec2(-2., 0.), vec2(-5., 3.));
+            line(vec2(0., 3.), vec2(5., 3.));
+        }
+        Icon::Archive => {
+            let lid = egui::Rect::from_center_size(center - vec2(0., 5.5), vec2(19., 5.));
+            paint.rect_stroke(lid, 1, stroke, egui::StrokeKind::Inside);
+            line(vec2(-7., -3.), vec2(-7., 7.));
+            line(vec2(-7., 7.), vec2(7., 7.));
+            line(vec2(7., 7.), vec2(7., -3.));
+            line(vec2(-2.5, 0.5), vec2(2.5, 0.5));
         }
     }
     response.on_hover_text(label)

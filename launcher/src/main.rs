@@ -50,12 +50,14 @@ enum Command {
         #[arg(long)]
         hot: bool,
     },
-    /// Change CPU count and memory (MiB) while stopped
+    /// Change CPU count, memory (MiB) and optionally the loopback port while stopped
     Resize {
         #[arg(long)]
         cpus: u16,
         #[arg(long)]
         memory: u32,
+        #[arg(long)]
+        port: Option<u16>,
     },
     /// Copy the stopped VM, including secrets
     Backup,
@@ -92,7 +94,7 @@ impl Command {
             Self::Update { hot } => Action::Update { hot },
             Self::Backup => Action::Backup,
             Self::Restore { backup } => Action::Restore(backup),
-            Self::Resize { cpus, memory } => Action::Resize { cpus, memory },
+            Self::Resize { cpus, memory, port } => Action::Resize { cpus, memory, port },
             Self::Destroy { yes: true } => Action::Destroy,
             Self::Destroy { yes: false } => unreachable!("--yes required"),
         };
@@ -114,12 +116,28 @@ fn parses_before_host_setup() {
         "update --invalid",
         "restore",
         "init --port 65536",
+        "resize --cpus 4 --memory 8192 --port 65536",
     ] {
         assert!(
             Cli::try_parse_from(std::iter::once("agent").chain(args.split_whitespace())).is_err(),
             "{args}"
         );
     }
+    assert_eq!(
+        Cli::parse_from([
+            "agent", "resize", "--cpus", "4", "--memory", "8192", "--port", "18081"
+        ])
+        .command
+        .operation(),
+        (
+            Action::Resize {
+                cpus: 4,
+                memory: 8192,
+                port: Some(18081)
+            },
+            false
+        )
+    );
     assert_eq!(
         Cli::parse_from(["agent", "destroy", "--yes"])
             .command

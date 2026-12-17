@@ -205,6 +205,7 @@ pub enum Reply {
     Older(Page),
     Setup(Value),
     Models(Models),
+    Selected(Summary),
     Created(Uuid),
     Changed,
 }
@@ -509,6 +510,20 @@ impl Client {
                 "model-options",
                 None,
             )?)),
+            Operation::Model(input) => {
+                #[derive(Deserialize)]
+                struct Changed {
+                    conversation: Summary,
+                }
+                let id = selected.context("セッションを選択してください。")?;
+                let reply: Changed = self.send(
+                    Method::PUT,
+                    &format!("{LIST}/{id}/model"),
+                    Some(input.clone()),
+                )?;
+                ensure!(reply.conversation.id == id, "セッションが一致しません。");
+                Ok(Reply::Selected(reply.conversation))
+            }
             Operation::Create(title) => {
                 #[derive(Deserialize)]
                 struct Created {
@@ -524,7 +539,6 @@ impl Client {
                     Operation::Answer(input) => (Method::POST, "/choices", json!({"choice":input})),
                     Operation::Stop => (Method::POST, "/stop", json!({})),
                     Operation::Resume => (Method::POST, "/resume", json!({})),
-                    Operation::Model(input) => (Method::PUT, "/model", input.clone()),
                     Operation::Archive(value) => (Method::PATCH, "", json!({"archived":value})),
                     _ => unreachable!(),
                 };
@@ -600,7 +614,7 @@ mod tests {
                 }
                 assert!(headers.contains(&format!("origin: {origin}\r\n")));
                 assert!(headers.contains("sec-fetch-site: same-origin"));
-                if headers.starts_with("post ") {
+                if headers.starts_with("post ") || headers.starts_with("put ") {
                     assert!(headers.contains(&format!("cookie: agent_session={}", "a".repeat(64))));
                     assert!(headers.contains(&format!("x-csrf-token: {}", "b".repeat(64))));
                     let len = headers
@@ -689,6 +703,34 @@ mod tests {
         assert!(download.execute(&mut client, &session).is_err());
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "edited");
         task.join().unwrap();
+    }
+
+    #[test]
+    fn model_change_uses_the_confirmed_session_without_refetching_history() {
+        let id = Uuid::new_v4();
+        let changed = |id: Uuid| {
+            (
+                200,
+                json!({
+                    "conversation":{"id":id, "title":"Session","status":"idle","detail":"",
+                                    "modelConfigId":"local","model":"one","effort":"high"}
+                }),
+            )
+        };
+        let (mut client, task) = exchange(vec![
+            (200, json!({"csrf":"b".repeat(64)})),
+            changed(id),
+            changed(Uuid::new_v4()),
+        ]);
+        let body = json!({"modelId":"local","model":"one","effort":"high"});
+        let op = Operation::Model(body.clone());
+        let Reply::Selected(c) = client.execute(Some(id), &op).unwrap() else {
+            panic!()
+        };
+        assert_eq!(c.id, id);
+        assert_eq!(c.effort.as_deref(), Some("high"));
+        assert!(client.execute(Some(id), &op).is_err());
+        assert_eq!(task.join().unwrap(), [body.clone(), body]);
     }
 
     #[test]

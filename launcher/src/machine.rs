@@ -334,6 +334,11 @@ pub fn web(config: &Config) -> bool {
 pub fn start(dir: &Path, config: &Config, mut cmd: Command, report: &dyn Fn(&str)) -> Result<()> {
     if !running(dir)? {
         Qemu::find(&config.arch)?.launch(dir, config)?;
+    } else {
+        ensure!(
+            !config.port_pending,
+            "ポート変更を反映するには VM を停止して起動し直してください。"
+        );
     }
     report("Waiting for Fedora Cloud");
     let deadline = Instant::now() + Duration::from_secs(360);
@@ -355,6 +360,10 @@ pub fn start(dir: &Path, config: &Config, mut cmd: Command, report: &dyn Fn(&str
     if cmd != Command::Start {
         report("Installing Agent");
         control::request(dir, config, cmd)?;
+    }
+    if config.port_pending {
+        report("接続ポートを反映しています");
+        control::request(dir, config, Command::Port(config.resources.port))?;
     }
     let deadline = Instant::now() + Duration::from_secs(120);
     while !web(config) {

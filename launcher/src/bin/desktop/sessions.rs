@@ -53,6 +53,7 @@ pub struct Sessions {
     loaded: bool,
     queued: Option<Operation>,
     writing: bool,
+    changing_model: bool,
     refresh: Option<Instant>,
     error: Option<String>,
     stale: bool,
@@ -119,7 +120,7 @@ impl Sessions {
             return;
         }
         if let Operation::Configure(section, proposal) = op {
-            self.setup = Some(setup::Setup::new(self.can_pick(), section, proposal));
+            self.setup = Some(setup::Setup::new(section, proposal));
             ctx.request_repaint();
             return;
         }
@@ -135,6 +136,7 @@ impl Sessions {
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         self.refreshing = matches!(op, Operation::Refresh);
+        self.changing_model = matches!(op, Operation::Model(_));
         self.writing = match &op {
             Operation::Setup(req) => req.writing(),
             Operation::Refresh | Operation::Models | Operation::Older(_) | Operation::Files => {
@@ -217,10 +219,20 @@ impl Sessions {
             }
             return;
         }
-        self.refresh = None;
+        if !matches!(done.op, Operation::Models | Operation::Model(_)) {
+            self.refresh = None;
+        }
         self.error = None;
         match done.result {
-            Err(err) => self.failed(err.to_string()),
+            Err(err) if matches!(done.op, Operation::Models) => {
+                self.picker.loaded(Err(err.to_string()));
+            }
+            Err(err) => {
+                if matches!(done.op, Operation::Model(_)) {
+                    self.picker = ModelPicker::default();
+                }
+                self.failed(err.to_string());
+            }
             Ok(Reply::Setup(_) | Reply::Files(_) | Reply::Downloaded) => unreachable!(),
             Ok(Reply::Older(page)) => {
                 if let Some(view) = &mut self.view {
@@ -252,9 +264,11 @@ impl Sessions {
                 self.refresh =
                     Some(Instant::now() + Duration::from_secs(if active { 3 } else { 15 }));
             }
-            Ok(Reply::Models(models)) => {
-                if let Some(view) = &self.view {
-                    self.picker = ModelPicker::open(models, &view.conversation);
+            Ok(Reply::Models(models)) => self.picker.loaded(Ok(models)),
+            Ok(Reply::Selected(conversation)) => {
+                if let Some(view) = &mut self.view {
+                    view.conversation = conversation;
+                    view.model_configured = true;
                 }
             }
             Ok(Reply::Created(id)) => {
@@ -354,7 +368,7 @@ impl Sessions {
             let title = if self.archived {
                 "アーカイブ ▾"
             } else {
-                "セッション ▾"
+                "一覧 ▾"
             };
             egui::containers::menu::MenuButton::from_button(theme::quiet(
                 egui::RichText::new(title).size(15.).strong(),
@@ -362,7 +376,7 @@ impl Sessions {
             .ui(ui, |ui| {
                 theme::menu(ui);
                 ui.add_enabled_ui(!self.writing, |ui| {
-                    for (value, label) in [(false, "セッション"), (true, "アーカイブ")] {
+                    for (value, label) in [(false, "一覧"), (true, "アーカイブ")] {
                         if ui.selectable_label(self.archived == value, label).clicked() {
                             archived = value;
                             ui.close();
@@ -470,25 +484,12 @@ impl Sessions {
         }
     }
 
-    fn can_pick(&self) -> bool {
-        self.view
-            .as_ref()
-            .is_some_and(|v| !v.conversation.status.active() && !v.conversation.archived)
-    }
     fn modal(&self) -> bool {
-        self.create
-            || self.picker.is_open()
-            || self.setup.is_some()
-            || self.files.is_some()
-            || self.terminal.is_some()
+        self.create || self.setup.is_some() || self.files.is_some() || self.terminal.is_some()
     }
 
-    pub fn open_setup(&mut self, from_session: bool, section: setup::Section) {
-        self.setup = Some(setup::Setup::new(
-            from_session && self.can_pick(),
-            section,
-            None,
-        ));
+    pub fn open_setup(&mut self, section: setup::Section) {
+        self.setup = Some(setup::Setup::new(section, None));
     }
 
     pub(super) fn setup_section(&self) -> Option<setup::Section> {
@@ -496,9 +497,9 @@ impl Sessions {
     }
 
     pub(super) fn can_navigate(&self) -> bool {
-        self.setup
-            .as_ref()
-            .is_none_or(|s| !self.writing && s.can_navigate())
+        !self.writing
+            && self.queued.is_none()
+            && self.setup.as_ref().is_none_or(setup::Setup::can_navigate)
     }
 
     pub(super) fn navigate(&mut self, dest: setup::Destination) {
@@ -515,6 +516,7 @@ impl Sessions {
             setup::Action::Send(req) => self.start(ctx, config, Operation::Setup(req)),
             action => {
                 self.setup = None;
+                self.picker = ModelPicker::default();
                 if matches!(action, setup::Action::Applied)
                     && let Some(view) = &mut self.view
                 {
@@ -526,9 +528,6 @@ impl Sessions {
                 ctx.request_discard("Leave settings");
                 if let setup::Action::Navigate(tab) = action {
                     return Some(tab);
-                }
-                if matches!(action, setup::Action::Pick) && self.can_pick() {
-                    self.start(ctx, config, Operation::Models);
                 }
             }
         }
@@ -604,7 +603,9 @@ impl Sessions {
                                     draft,
                                     attachments: &attachments,
                                     ready: free && !self.stale,
-                                    writing: self.writing || self.queued.is_some(),
+                                    writing: (self.writing && !self.changing_model)
+                                        || self.queued.is_some(),
+                                    picker: &mut self.picker,
                                 },
                                 &mut self.images,
                                 (!sidebar_visible).then_some(&mut expand),
@@ -678,9 +679,6 @@ impl Sessions {
             if dialog.should_close() && free {
                 self.create = false;
             }
-        }
-        if let Some(change) = self.picker.show(ui.ctx()) {
-            op = Some(change);
         }
         if let (Some(files), Some(id)) = (&mut self.files, self.selected) {
             let (close, change) = files.show(
@@ -796,7 +794,7 @@ mod tests {
         app.sessions.selected = Some(id);
         app.sessions.drafts.entry(id).or_default().instruction = "unsent".into();
         app.sessions.filter = "query".into();
-        app.sessions.open_setup(true, setup::Section::Models);
+        app.sessions.open_setup(setup::Section::Models);
         app.resources.cpus = 12;
         app.accept_check(Err(anyhow::anyhow!("lock busy")), Ok(()));
         assert!(app.overview.is_some() && app.check_error.is_some());

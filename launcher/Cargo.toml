@@ -29,6 +29,8 @@ clap = { version = "4", features = ["derive"] }
 eframe = { version = "0.38", default-features = false, features = ["clipboard", "links", "default_fonts", "system_fonts", "glow", "x11"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"], optional = true }
 pulldown-cmark = { version = "0.13", default-features = false, optional = true }
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 getrandom = "0.4"
 libmkiso = "0.1.5"
 serde = { version = "1", features = ["derive"] }
