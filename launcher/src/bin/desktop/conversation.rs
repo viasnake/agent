@@ -1,5 +1,5 @@
 use super::api::{Operation, Status, View};
-use super::{setup, theme};
+use super::{images::Images, markdown::Renderer, setup, theme};
 use eframe::egui::{
     self, Align, Button, Frame, Layout, Margin, RichText, ScrollArea, TextEdit, Ui, vec2,
 };
@@ -13,15 +13,26 @@ pub(super) fn applied_id(view: &View) -> egui::Id {
     ))
 }
 
+pub(super) struct Input<'a> {
+    pub draft: &'a mut String,
+    pub attachments: &'a [String],
+    pub ready: bool,
+    pub writing: bool,
+}
+
 pub(super) fn show(
     ui: &mut Ui,
     view: &View,
-    draft: &mut String,
-    attachments: &[String],
-    ready: bool,
-    writing: bool,
-    toggle_list: &mut bool,
+    input: Input<'_>,
+    images: &mut Images,
+    expand: Option<&mut bool>,
 ) -> Option<Operation> {
+    let Input {
+        draft,
+        attachments,
+        ready,
+        writing,
+    } = input;
     let c = &view.conversation;
     let mut op = None;
     let width = ui.available_width();
@@ -75,9 +86,13 @@ pub(super) fn show(
                 ui.weak(RichText::new(format!("未処理 {} 件", view.pending_inputs)).size(13.));
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                *toggle_list =
-                    theme::icon(ui, theme::Icon::Sidebar, "セッション一覧の表示を切り替え")
-                        .clicked();
+                if let Some(expand) = expand {
+                    // Keep the toggle at the sidebar's original position on wide windows.
+                    ui.add_space(
+                        ui.ctx().content_rect().left() + 12. - ui.next_widget_position().x,
+                    );
+                    *expand = theme::icon(ui, theme::Icon::Sidebar, "一覧を開く").clicked();
+                }
                 ui.add(
                     egui::Label::new(
                         RichText::new(c.title.replace(['\r', '\n'], " "))
@@ -121,30 +136,40 @@ pub(super) fn show(
             {
                 op = Some(Operation::Older(cursor.clone()));
             }
-            for msg in view
-                .transcript
-                .iter()
-                .rev()
-                .flat_map(|entry| &entry.messages)
-                .filter(|m| m.visible_in_transcript)
-            {
-                match msg.role.as_str() {
-                    "user" => message(ui, true, false, &msg.content, compact),
-                    "assistant" => message(ui, false, false, &msg.content, compact),
-                    _ => continue,
+            let mut markdown = Renderer::new(ui, images, compact);
+            for entry in view.transcript.iter().rev() {
+                for msg in &entry.messages {
+                    if !msg.visible_in_transcript
+                        || !matches!(msg.role.as_str(), "user" | "assistant")
+                    {
+                        continue;
+                    }
+                    let user = msg.role == "user";
+                    ui.add_space(if compact { 6. } else { 12. });
+                    if !msg.content.is_empty() {
+                        if user {
+                            user_message(ui, &msg.content, compact);
+                        } else {
+                            markdown.show(ui, &msg.content);
+                        }
+                    }
+                    for image in msg.images.iter().take(8) {
+                        markdown.images.message(ui, entry.id, &image.url, user);
+                    }
                 }
             }
             if !view.progress.partial.is_empty() {
-                message(ui, false, true, &view.progress.partial, compact);
+                ui.weak("応答中");
+                markdown.show(ui, &view.progress.partial);
             }
             if let Some(p) = view.current_work() {
                 if let Some(result) = view.delivery() {
                     ui.separator();
                     ui.strong("成果物");
                     if !p.summary.is_empty() && result.deliverable.as_deref() != Some(&p.summary) {
-                        ui.label(&p.summary);
+                        markdown.show(ui, &p.summary);
                     }
-                    result_body(ui, result, compact);
+                    result_body(ui, result, &mut markdown);
                 } else {
                     if !p.summary.is_empty() {
                         ui.strong(if p.status == "delivered" {
@@ -152,13 +177,13 @@ pub(super) fn show(
                         } else {
                             "進捗"
                         });
-                        ui.label(&p.summary);
+                        markdown.show(ui, &p.summary);
                     }
                 }
             } else if let Some(result) = view.delivery() {
                 egui::CollapsingHeader::new("前の依頼の成果物")
                     .id_salt((c.id, result.revision, "previous"))
-                    .show(ui, |ui| result_body(ui, result, compact));
+                    .show(ui, |ui| result_body(ui, result, &mut markdown));
             }
             if ui.data(|d| d.get_temp::<bool>(applied_id(view)).unwrap_or_default()) {
                 ui.colored_label(theme::GREEN, "設定を適用しました");
@@ -177,7 +202,7 @@ pub(super) fn show(
                 ui.add_space(4.);
                 ui.strong(&q.question);
                 if let Some(context) = &q.context {
-                    ui.label(context);
+                    markdown.show(ui, context);
                 }
                 for (index, option) in q.options.iter().enumerate() {
                     let label = match q.option_details.get(index) {
@@ -201,20 +226,23 @@ pub(super) fn show(
                     }
                 }
             }
+            if markdown.open_files && ready {
+                op = Some(Operation::Files);
+            }
         });
     op
 }
 
-fn result_body(ui: &mut Ui, result: &super::api::Post, compact: bool) {
+fn result_body(ui: &mut Ui, result: &super::api::Post, markdown: &mut Renderer<'_>) {
     if let Some(text) = &result.deliverable {
-        ui.add(body(text, compact));
+        markdown.show(ui, text);
     }
     if let Some(review) = &result.review {
         egui::CollapsingHeader::new("レビュー内容")
             .id_salt(("review", result.revision))
             .show(ui, |ui| {
-                ui.label(&review.evidence);
-                ui.label(&review.reason);
+                markdown.show(ui, &review.evidence);
+                markdown.show(ui, &review.reason);
             });
     }
 }
@@ -226,25 +254,17 @@ fn body(content: &str, compact: bool) -> egui::Label {
     egui::Label::new(text).wrap().selectable(true)
 }
 
-fn message(ui: &mut Ui, user: bool, partial: bool, content: &str, compact: bool) {
-    ui.add_space(if compact { 6. } else { 12. });
-    if user {
-        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            Frame::NONE
-                .fill(theme::REQUEST)
-                .corner_radius(16)
-                .inner_margin(Margin::symmetric(16, 10))
-                .show(ui, |ui| {
-                    ui.set_max_width(ui.available_width() * 0.85);
-                    ui.add(body(content, compact).halign(Align::Min));
-                });
-        });
-    } else {
-        if partial {
-            ui.weak("応答中");
-        }
-        ui.add(body(content, compact));
-    }
+fn user_message(ui: &mut Ui, content: &str, compact: bool) {
+    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+        Frame::NONE
+            .fill(theme::REQUEST)
+            .corner_radius(16)
+            .inner_margin(Margin::symmetric(16, 10))
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width() * 0.85);
+                ui.add(body(content, compact).halign(Align::Min));
+            });
+    });
 }
 
 fn composer(

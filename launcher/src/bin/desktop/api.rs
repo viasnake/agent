@@ -62,6 +62,13 @@ pub struct Message {
     pub role: String,
     pub visible_in_transcript: bool,
     pub content: String,
+    #[serde(default)]
+    pub images: Vec<MessageImage>,
+}
+
+#[derive(Deserialize)]
+pub struct MessageImage {
+    pub url: String,
 }
 
 #[derive(Deserialize)]
@@ -202,6 +209,13 @@ pub enum Reply {
     Changed,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Format {
+    Json,
+    Binary,
+    Image,
+}
+
 struct Credentials {
     cookie: String,
     csrf: String,
@@ -243,14 +257,21 @@ impl Client {
         method: Method,
         path: &str,
         body: Option<&[u8]>,
-        binary: bool,
+        format: Format,
     ) -> Result<ureq::http::Response<ureq::Body>> {
         let mut req = Request::builder()
             .uri(format!("{}/api/{path}", self.origin))
             .method(method)
             .header("Origin", &self.origin)
             .header("Sec-Fetch-Site", "same-origin")
-            .header("Accept", if binary { "*/*" } else { "application/json" });
+            .header(
+                "Accept",
+                match format {
+                    Format::Json => "application/json",
+                    Format::Binary => "*/*",
+                    Format::Image => "image/png,image/jpeg,image/webp",
+                },
+            );
         if let Some(auth) = &self.credentials {
             req = req
                 .header("Cookie", format!("agent_session={}", auth.cookie))
@@ -260,7 +281,7 @@ impl Client {
             self.agent.run(
                 req.header(
                     "Content-Type",
-                    if binary {
+                    if format == Format::Binary {
                         "application/octet-stream"
                     } else {
                         "application/json"
@@ -272,31 +293,32 @@ impl Client {
             self.agent.run(req.body(())?)
         }
         .context("Agent との通信に失敗しました。")?;
-        ensure!(
-            response
-                .headers()
-                .get("content-type")
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|mime| mime
-                    .split(';')
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .eq_ignore_ascii_case(
-                        if binary && body.is_none() && response.status().is_success() {
-                            "application/octet-stream"
-                        } else {
-                            "application/json"
-                        }
-                    )),
-            "Agent の応答を確認できません。"
-        );
+        let mime = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        let valid = if body.is_some() || !response.status().is_success() {
+            mime == "application/json"
+        } else {
+            match format {
+                Format::Json => mime == "application/json",
+                Format::Binary => mime == "application/octet-stream",
+                Format::Image => matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/webp"),
+            }
+        };
+        ensure!(valid, "Agent の応答を確認できません。");
         Ok(response)
     }
 
     fn connect(&mut self) -> Result<()> {
         self.credentials = None;
-        let mut response = self.request(Method::GET, "session", None, false)?;
+        let mut response = self.request(Method::GET, "session", None, Format::Json)?;
         ensure!(response.status() == 200, "Agent に接続できません。");
         let cookie = response
             .headers()
@@ -349,21 +371,42 @@ impl Client {
         data: Option<&[u8]>,
         binary: bool,
     ) -> Result<Vec<u8>> {
+        self.exchange_as(
+            method,
+            path,
+            data,
+            if binary { Format::Binary } else { Format::Json },
+        )
+    }
+
+    pub(super) fn image(&mut self, path: &str) -> Result<Vec<u8>> {
+        self.exchange_as(Method::GET, path, None, Format::Image)
+    }
+
+    fn exchange_as(
+        &mut self,
+        method: Method,
+        path: &str,
+        data: Option<&[u8]>,
+        format: Format,
+    ) -> Result<Vec<u8>> {
         for attempt in 0..=1 {
             if self.credentials.is_none() {
                 self.connect()?;
             }
-            let mut response = self.request(method.clone(), path, data, binary)?;
+            let mut response = self.request(method.clone(), path, data, format)?;
             let status = response.status();
             let bytes = response
                 .body_mut()
                 .with_config()
                 .limit(if !status.is_success() {
                     65536
-                } else if binary {
-                    20 << 20
                 } else {
-                    16 << 20
+                    match format {
+                        Format::Image => 5_000_000,
+                        Format::Binary => 20 << 20,
+                        Format::Json => 16 << 20,
+                    }
                 })
                 .read_to_vec()
                 .context("Agent の応答を読み込めません。")?;

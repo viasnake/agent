@@ -62,6 +62,7 @@ pub struct Sessions {
     older_loaded: bool,
     drafts: HashMap<Uuid, Draft>,
     collapsed: bool,
+    images: super::images::Images,
     narrow_list: bool,
     searching: bool,
     focus_search: bool,
@@ -105,6 +106,7 @@ impl Sessions {
     fn select(&mut self, id: Option<Uuid>) {
         self.queued = None;
         self.older_loaded = false;
+        self.images = Default::default();
         self.selected = id;
         self.narrow_list = false;
         self.view = None;
@@ -317,6 +319,18 @@ impl Sessions {
         let mut archived = self.archived;
         let mut reset_scroll = false;
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.;
+            ui.spacing_mut().button_padding.x = 6.;
+            if self.view.is_some()
+                && theme::icon(ui, theme::Icon::Sidebar, "一覧を閉じる").clicked()
+            {
+                if ui.ctx().content_rect().width() < 800. {
+                    self.narrow_list = false;
+                } else {
+                    self.collapsed = true;
+                }
+                ui.ctx().request_discard("Collapse sidebar");
+            }
             if self.searching {
                 let search = ui.add_enabled(
                     !self.writing,
@@ -521,7 +535,7 @@ impl Sessions {
         None
     }
 
-    pub fn show(&mut self, ui: &mut Ui, config: &Config, interactive: bool) {
+    pub fn show(&mut self, ui: &mut Ui, config: &Config, interactive: bool, sidebar_visible: bool) {
         if self.free()
             && interactive
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
@@ -563,7 +577,7 @@ impl Sessions {
                 });
         }
         let width = ui.available_width();
-        let margin = ((width - 760.) * 0.5).max(if width < 530. { 16. } else { 32. });
+        let margin = (width * 0.032).clamp(16., 56.).round();
         let narrow = ui.ctx().content_rect().width() < 800.;
         egui::CentralPanel::default()
             .frame(Frame::NONE.inner_margin(Margin::symmetric(0, 16)))
@@ -577,24 +591,31 @@ impl Sessions {
                             let draft = self.drafts.entry(id).or_default();
                             let attachments = draft.attachments.clone();
                             let draft = draft.input(view.question().map(|q| q.entry_id));
-                            let mut toggle = false;
+                            let mut expand = false;
+                            self.images.begin(
+                                ui.ctx(),
+                                id,
+                                view.transcript.first().map(|entry| entry.id),
+                            );
                             if let Some(action) = conversation::show(
                                 ui,
                                 view,
-                                draft,
-                                &attachments,
-                                free && !self.stale,
-                                self.writing || self.queued.is_some(),
-                                &mut toggle,
+                                conversation::Input {
+                                    draft,
+                                    attachments: &attachments,
+                                    ready: free && !self.stale,
+                                    writing: self.writing || self.queued.is_some(),
+                                },
+                                &mut self.images,
+                                (!sidebar_visible).then_some(&mut expand),
                             ) {
                                 op = Some(action);
                             }
-                            if toggle {
-                                if narrow {
-                                    self.narrow_list = !self.narrow_list;
-                                } else {
-                                    self.collapsed = !self.collapsed;
-                                }
+                            self.images.fetch(ui.ctx(), config);
+                            if expand {
+                                self.narrow_list = narrow;
+                                self.collapsed = false;
+                                ui.ctx().request_discard("Expand sidebar");
                             }
                         });
                     } else if self.error.is_none() {

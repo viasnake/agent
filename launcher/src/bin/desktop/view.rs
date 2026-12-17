@@ -97,7 +97,8 @@ impl App {
     }
 
     fn session_panel(&mut self, ui: &mut Ui) {
-        if self.sessions.list_visible(ui) {
+        let visible = self.sessions.list_visible(ui);
+        if visible {
             egui::Panel::left("sessions")
                 .default_size(252.)
                 .size_range(228.0..=(ui.available_width() * 0.4).min(360.))
@@ -133,7 +134,8 @@ impl App {
                 });
         }
         if let Some(config) = self.overview.as_ref().and_then(|v| v.config.as_ref()) {
-            self.sessions.show(ui, config, self.pending.is_none());
+            self.sessions
+                .show(ui, config, self.pending.is_none(), visible);
         }
     }
 

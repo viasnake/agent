@@ -12,9 +12,9 @@ pub const SIDEBAR: Color32 = rgb(0x21252b);
 pub const BACKGROUND: Color32 = rgb(0x282c34);
 pub const REQUEST: Color32 = rgb(0x2c313c);
 const INPUT: Color32 = rgb(0x1d1f23);
-const TEXT: Color32 = rgb(0xabb2bf);
-const STRONG: Color32 = rgb(0xd7dae0);
-const MUTED: Color32 = rgb(0x9da5b4);
+pub const TEXT: Color32 = rgb(0xabb2bf);
+pub const STRONG: Color32 = rgb(0xd7dae0);
+pub const MUTED: Color32 = rgb(0x9da5b4);
 const BORDER: Color32 = rgb(0x3e4452);
 const BUTTON: Color32 = rgb(0x30333d);
 const HOVER: Color32 = rgb(0x404754);
@@ -29,15 +29,17 @@ pub const TITLE: f32 = 18.;
 #[cfg(any(windows, target_os = "macos"))]
 fn system_typeface(ctx: &egui::Context) {
     #[cfg(windows)]
-    let (file, index) = {
+    let (file, bold, index) = {
         let Some(root) = std::env::var_os("SystemRoot") else {
             return;
         };
-        (std::path::PathBuf::from(root).join("Fonts/YuGothM.ttc"), 1)
+        let root = std::path::PathBuf::from(root).join("Fonts");
+        (root.join("YuGothM.ttc"), root.join("YuGothB.ttc"), 1)
     };
     #[cfg(target_os = "macos")]
-    let (file, index) = (
+    let (file, bold, index) = (
         std::path::PathBuf::from("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"),
+        std::path::PathBuf::from("/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc"),
         0,
     );
     if let Ok(bytes) = std::fs::read(file) {
@@ -50,8 +52,25 @@ fn system_typeface(ctx: &egui::Context) {
             .entry(egui::FontFamily::Proportional)
             .or_default()
             .insert(0, "agent-ui".into());
+        if let Ok(bytes) = std::fs::read(bold) {
+            let mut face = egui::FontData::from_owned(bytes);
+            face.index = index;
+            let mut names = fonts.families[&egui::FontFamily::Proportional].clone();
+            fonts.font_data.insert("agent-bold".into(), face.into());
+            names.insert(0, "agent-bold".into());
+            fonts.families.insert(bold_family(), names);
+        }
+        fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .insert(1, "agent-ui".into());
         ctx.set_fonts(fonts);
     }
+}
+
+pub fn bold_family() -> egui::FontFamily {
+    egui::FontFamily::Name("agent-bold".into())
 }
 
 pub fn style(ctx: &egui::Context) {

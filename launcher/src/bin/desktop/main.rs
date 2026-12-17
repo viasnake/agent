@@ -3,7 +3,9 @@
 mod api;
 mod conversation;
 mod files;
+mod images;
 mod login;
+mod markdown;
 mod model_picker;
 mod sessions;
 mod setup;
@@ -19,7 +21,7 @@ use eframe::egui::{self, ViewportCommand as Window};
 use login::Login;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-// Both workers acquire the launcher's exclusive VM lock. Queue local reads
+// Background workers acquire the launcher's exclusive VM lock. Queue local reads
 // behind one another instead of reporting spurious lock failures.
 static VM_ACCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
