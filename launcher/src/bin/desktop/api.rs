@@ -184,6 +184,7 @@ pub enum Operation {
     Refresh,
     Files,
     Terminal,
+    Preview(String),
     Transfer(super::files::Transfer),
     Older(String),
     Configure(super::setup::Section, Option<Value>),
@@ -200,7 +201,9 @@ pub enum Operation {
 
 pub enum Reply {
     Files(super::files::Listing),
+    Preview(super::files::Preview),
     Downloaded,
+    List(Vec<Summary>),
     Snapshot(Vec<Summary>, Option<Box<View>>),
     Older(Page),
     Setup(Value),
@@ -215,8 +218,10 @@ enum Format {
     Json,
     Binary,
     Image,
+    Events,
 }
 
+#[derive(Clone)]
 struct Credentials {
     cookie: String,
     csrf: String,
@@ -271,6 +276,7 @@ impl Client {
                     Format::Json => "application/json",
                     Format::Binary => "*/*",
                     Format::Image => "image/png,image/jpeg,image/webp",
+                    Format::Events => "text/event-stream",
                 },
             );
         if let Some(auth) = &self.credentials {
@@ -310,11 +316,51 @@ impl Client {
             match format {
                 Format::Json => mime == "application/json",
                 Format::Binary => mime == "application/octet-stream",
+                Format::Events => mime == "text/event-stream",
                 Format::Image => matches!(mime.as_str(), "image/png" | "image/jpeg" | "image/webp"),
             }
         };
         ensure!(valid, "Agent の応答を確認できません。");
         Ok(response)
+    }
+
+    pub fn event_client(&self) -> Self {
+        Self {
+            origin: self.origin.clone(),
+            agent: ureq::Agent::config_builder()
+                .max_redirects(0)
+                .proxy(None)
+                .http_status_as_error(false)
+                .timeout_connect(Some(Duration::from_secs(4)))
+                .timeout_recv_response(Some(Duration::from_secs(15)))
+                .timeout_per_read(Some(Duration::from_secs(20)))
+                .build()
+                .new_agent(),
+            credentials: self.credentials.clone(),
+            unconfirmed: HashMap::new(),
+        }
+    }
+
+    pub fn events(&self, id: Uuid) -> Result<impl std::io::BufRead + use<>> {
+        ensure!(self.credentials.is_some(), "missing event credentials");
+        let response = self.request(
+            Method::GET,
+            &format!("conversations/{id}/events"),
+            None,
+            Format::Events,
+        )?;
+        ensure!(response.status() == 200, "event stream unavailable");
+        Ok(std::io::BufReader::new(response.into_body().into_reader()))
+    }
+
+    pub fn list(&mut self) -> Result<Vec<Summary>> {
+        #[derive(Deserialize)]
+        struct List {
+            conversations: Vec<Summary>,
+        }
+        Ok(self
+            .send::<List>(Method::GET, "conversations", None)?
+            .conversations)
     }
 
     fn connect(&mut self) -> Result<()> {
@@ -407,6 +453,7 @@ impl Client {
                         Format::Image => 5_000_000,
                         Format::Binary => 20 << 20,
                         Format::Json => 16 << 20,
+                        Format::Events => unreachable!(),
                     }
                 })
                 .read_to_vec()
@@ -457,6 +504,11 @@ impl Client {
     pub fn execute(&mut self, selected: Option<Uuid>, op: &Operation) -> Result<Reply> {
         const LIST: &str = "conversations";
         match op {
+            Operation::Preview(path) => {
+                let id = selected.context("セッションを選択してください。")?;
+                let bytes = super::files::read(self, &format!("{LIST}/{id}"), path)?;
+                Ok(Reply::Preview(super::files::Preview::new(path, bytes)))
+            }
             Operation::Files | Operation::Transfer(_) => {
                 let id = selected.context("セッションを選択してください。")?;
                 let path = format!("{LIST}/{id}");
@@ -490,11 +542,7 @@ impl Client {
                 )?))
             }
             Operation::Refresh => {
-                #[derive(Deserialize)]
-                struct List {
-                    conversations: Vec<Summary>,
-                }
-                let rows = self.send::<List>(Method::GET, LIST, None)?.conversations;
+                let rows = self.list()?;
                 let view = if let Some(id) = selected.filter(|id| rows.iter().any(|r| r.id == *id))
                 {
                     let view: Box<View> = self.send(Method::GET, &format!("{LIST}/{id}"), None)?;

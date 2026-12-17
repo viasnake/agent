@@ -50,12 +50,15 @@ pub struct Sessions {
     client: Option<Client>,
     pending: Option<mpsc::Receiver<Completion>>,
     refreshing: bool,
+    events: Option<super::events::Events>,
+    reconnect_at: Option<Instant>,
     loaded: bool,
     queued: Option<Operation>,
     writing: bool,
     changing_model: bool,
     refresh: Option<Instant>,
     error: Option<String>,
+    load_error: Option<String>,
     stale: bool,
     rows: Vec<Summary>,
     selected: Option<Uuid>,
@@ -87,9 +90,10 @@ impl Sessions {
     pub fn writing(&self) -> bool {
         self.writing
     }
-    pub fn refresh_now(&mut self) {
+    fn refresh_now(&mut self) {
         self.refresh = None;
         self.error = None;
+        self.load_error = None;
     }
     pub fn disconnect(&mut self) {
         // Keep unsent text across a VM restart, never reuse the connection.
@@ -109,6 +113,9 @@ impl Sessions {
         self.older_loaded = false;
         self.images = Default::default();
         self.selected = id;
+        self.files = None;
+        self.events = None;
+        self.reconnect_at = None;
         self.narrow_list = false;
         self.view = None;
         self.refresh_now();
@@ -130,21 +137,27 @@ impl Sessions {
             }
             return;
         }
-        if matches!(op, Operation::Files) {
-            self.files.get_or_insert_with(Default::default);
+        if matches!(
+            op,
+            Operation::Files | Operation::Preview(_) | Operation::Transfer(_)
+        ) {
+            self.files.get_or_insert_with(Default::default).begin(&op);
         }
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
-        self.refreshing = matches!(op, Operation::Refresh);
+        self.refreshing = matches!(op, Operation::Refresh | Operation::Files);
         self.changing_model = matches!(op, Operation::Model(_));
         self.writing = match &op {
             Operation::Setup(req) => req.writing(),
-            Operation::Refresh | Operation::Models | Operation::Older(_) | Operation::Files => {
-                false
-            }
+            Operation::Refresh
+            | Operation::Models
+            | Operation::Older(_)
+            | Operation::Files
+            | Operation::Preview(_) => false,
             _ => true,
         };
         let selected = self.selected;
+        let list_only = matches!(op, Operation::Refresh) && self.events.is_some() && !self.stale;
         let ctx = ctx.clone();
         let config = config.clone();
         let verify_peer = self.client.is_none() || self.stale || self.writing;
@@ -153,7 +166,11 @@ impl Sessions {
             let _guard = super::VM_ACCESS.lock().unwrap_or_else(|e| e.into_inner());
             let result = Launcher::open().and_then(|launcher| {
                 launcher.check_guest(&config, verify_peer)?;
-                client.execute(selected, &op)
+                if list_only {
+                    client.list().map(Reply::List)
+                } else {
+                    client.execute(selected, &op)
+                }
             });
             let _ = tx.send(Completion {
                 client,
@@ -168,15 +185,58 @@ impl Sessions {
     fn failed(&mut self, message: String) {
         self.queued = None;
         self.stale = true;
+        // Reconcile with a read. Leave an ambiguous write visible until dismissed.
         self.error = Some(message);
+        self.refresh = Some(Instant::now() + Duration::from_secs(2));
         if self.create {
-            // Make refresh reachable and show any session the server already created.
+            // Reconcile the list before allowing another creation attempt.
             self.create = false;
             self.clear_filters();
         }
     }
 
+    fn replace_view(&mut self, mut view: Box<View>) {
+        if self.older_loaded
+            && let Some(prev) = &mut self.view
+            && let Some(tail) = view.transcript.last()
+            && let Some(index) = prev.transcript.iter().position(|e| e.id == tail.id)
+        {
+            view.transcript.extend(prev.transcript.drain(index + 1..));
+            view.cursor = prev.cursor.take();
+        }
+        self.view = Some(view);
+    }
+
+    fn poll_events(&mut self) {
+        let Some(events) = &self.events else { return };
+        let (latest, closed) = events.poll();
+        if let Some(view) = latest
+            && Some(view.conversation.id) == self.selected
+        {
+            if let Some(row) = self.rows.iter_mut().find(|r| r.id == view.conversation.id) {
+                row.status = view.conversation.status;
+                row.detail.clone_from(&view.conversation.detail);
+            }
+            let done = !view.conversation.status.active();
+            self.replace_view(view);
+            if done {
+                if let Some(files) = &mut self.files {
+                    files.next_list = Some(Instant::now());
+                }
+                self.events = None;
+                self.refresh = None;
+                return;
+            }
+        }
+        if closed {
+            self.events = None;
+            self.reconnect_at = Some(Instant::now() + Duration::from_secs(2));
+            self.refresh = self.reconnect_at;
+        }
+    }
+
     pub fn poll(&mut self) {
+        self.poll_events();
         let Some(rx) = &self.pending else { return };
         let done = match rx.try_recv() {
             Ok(done) => done,
@@ -208,9 +268,14 @@ impl Sessions {
         if self.selected != done.selected {
             return;
         }
-        if matches!(done.op, Operation::Files | Operation::Transfer(_)) {
+        if matches!(
+            done.op,
+            Operation::Files | Operation::Preview(_) | Operation::Transfer(_)
+        ) {
             if let Some(files) = self.files.as_mut() {
+                files.next_list = Some(Instant::now() + Duration::from_secs(5));
                 match done.result {
+                    Ok(Reply::Preview(content)) => files.preview = Some(content),
                     Ok(Reply::Downloaded) => files.saved = true,
                     Ok(Reply::Files(listing)) => files.listing = listing,
                     Err(e) => files.error = Some(e.to_string()),
@@ -222,8 +287,16 @@ impl Sessions {
         if !matches!(done.op, Operation::Models | Operation::Model(_)) {
             self.refresh = None;
         }
-        self.error = None;
+        if !matches!(done.op, Operation::Refresh) {
+            self.error = None;
+        }
         match done.result {
+            Err(err) if matches!(done.op, Operation::Refresh) => {
+                self.queued = None;
+                self.stale = true;
+                self.load_error = Some(err.to_string());
+                self.refresh = Some(Instant::now() + Duration::from_secs(3));
+            }
             Err(err) if matches!(done.op, Operation::Models) => {
                 self.picker.loaded(Err(err.to_string()));
             }
@@ -233,7 +306,9 @@ impl Sessions {
                 }
                 self.failed(err.to_string());
             }
-            Ok(Reply::Setup(_) | Reply::Files(_) | Reply::Downloaded) => unreachable!(),
+            Ok(Reply::Setup(_) | Reply::Files(_) | Reply::Preview(_) | Reply::Downloaded) => {
+                unreachable!()
+            }
             Ok(Reply::Older(page)) => {
                 if let Some(view) = &mut self.view {
                     self.older_loaded = true;
@@ -242,27 +317,29 @@ impl Sessions {
                 }
                 self.refresh = Some(Instant::now() + Duration::from_secs(3));
             }
-            Ok(Reply::Snapshot(rows, mut view)) => {
+            Ok(Reply::List(rows)) => {
+                self.load_error = None;
+                self.rows = rows;
+                if !self.rows.iter().any(|r| Some(r.id) == self.selected) {
+                    self.select(None);
+                } else if self.events.is_some() {
+                    self.refresh = Some(Instant::now() + Duration::from_secs(5));
+                }
+            }
+            Ok(Reply::Snapshot(rows, view)) => {
+                self.load_error = None;
                 self.loaded = true;
-                let active = rows.iter().any(|r| r.status.active());
                 self.rows = rows;
                 self.stale = false;
-                if view.is_none() {
-                    self.selected = None;
-                    if done.selected.is_some() {
-                        self.queued = None;
+                if let Some(view) = view {
+                    if !view.conversation.status.active() {
+                        self.events = None;
                     }
-                } else if self.older_loaded
-                    && let (Some(prev), Some(next)) = (&mut self.view, &mut view)
-                    && let Some(tail) = next.transcript.last()
-                    && let Some(index) = prev.transcript.iter().position(|e| e.id == tail.id)
-                {
-                    next.transcript.extend(prev.transcript.drain(index + 1..));
-                    next.cursor = prev.cursor.take();
+                    self.replace_view(view);
+                } else if done.selected.is_some() {
+                    self.select(None);
                 }
-                self.view = view;
-                self.refresh =
-                    Some(Instant::now() + Duration::from_secs(if active { 3 } else { 15 }));
+                self.refresh = Some(Instant::now() + Duration::from_secs(5));
             }
             Ok(Reply::Models(models)) => self.picker.loaded(Ok(models)),
             Ok(Reply::Selected(conversation)) => {
@@ -314,12 +391,18 @@ impl Sessions {
             {
                 self.focus_search = true;
                 self.searching = true;
+                if ui.available_width() < 1100. {
+                    self.files = None;
+                }
                 self.collapsed = false;
                 self.narrow_list = narrow;
             }
         }
+        if self.files.is_some() && ui.available_width() < 1100. {
+            return false;
+        }
         self.selected.is_none()
-            || (self.view.is_none() && self.error.is_some())
+            || (self.view.is_none() && (self.error.is_some() || self.load_error.is_some()))
             || if narrow {
                 self.narrow_list
             } else {
@@ -329,7 +412,6 @@ impl Sessions {
 
     pub fn sidebar(&mut self, ui: &mut Ui) {
         let free = self.free();
-        let mut refresh = false;
         let mut archived = self.archived;
         let mut reset_scroll = false;
         ui.horizontal(|ui| {
@@ -383,12 +465,6 @@ impl Sessions {
                         }
                     }
                 });
-                ui.separator();
-                refresh = theme::refresh(ui, free, Button::new("一覧を更新").shortcut_text("F5"))
-                    .clicked();
-                if refresh {
-                    ui.close();
-                }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.;
@@ -426,9 +502,6 @@ impl Sessions {
         if archived != self.archived {
             self.archived = archived;
             self.select(None);
-        }
-        if refresh {
-            self.refresh_now();
         }
         ui.add_space(8.);
         let needle = self.filter.trim().to_lowercase();
@@ -485,7 +558,7 @@ impl Sessions {
     }
 
     fn modal(&self) -> bool {
-        self.create || self.setup.is_some() || self.files.is_some() || self.terminal.is_some()
+        self.create || self.setup.is_some() || self.terminal.is_some()
     }
 
     pub fn open_setup(&mut self, section: setup::Section) {
@@ -535,18 +608,29 @@ impl Sessions {
     }
 
     pub fn show(&mut self, ui: &mut Ui, config: &Config, interactive: bool, sidebar_visible: bool) {
-        if self.free()
-            && interactive
-            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
-        {
-            self.refresh_now();
-        }
         if self.pending.is_none()
             && let Some(op) = self.queued.take()
         {
             self.start(ui.ctx(), config, op);
         }
-        if interactive && !self.modal() && self.pending.is_none() && self.error.is_none() {
+        if interactive
+            && !self.stale
+            && self.events.is_none()
+            && let Some(view) = self
+                .view
+                .as_ref()
+                .filter(|v| v.conversation.status.active())
+            && let Some(client) = &self.client
+            && self.reconnect_at.is_none_or(|at| at <= Instant::now())
+        {
+            self.events = Some(super::events::Events::start(
+                ui.ctx(),
+                client.event_client(),
+                view.conversation.id,
+            ));
+            self.reconnect_at = None;
+        }
+        if interactive && !self.modal() && self.pending.is_none() {
             let wait = self.refresh.map_or(Duration::ZERO, |t| {
                 t.saturating_duration_since(Instant::now())
             });
@@ -561,89 +645,151 @@ impl Sessions {
             && interactive
             && (!self.modal() || self.create);
         let mut op = None;
-        if !self.create
-            && let Some(err) = &self.error
-        {
+        if !self.create && (self.error.is_some() || self.load_error.is_some()) {
             Frame::NONE
-                .inner_margin(Margin::symmetric(16, 8))
+                .inner_margin(Margin::symmetric(theme::GUTTER, 8))
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        if theme::refresh(ui, free, Button::new("再接続")).clicked() {
-                            op = Some(Operation::Refresh);
+                        if let Some(err) = &self.error {
+                            ui.colored_label(ui.visuals().error_fg_color, err);
+                            if theme::icon(ui, theme::Icon::Close, "エラーを閉じる").clicked()
+                            {
+                                self.error = None;
+                            }
+                        } else if let Some(err) = &self.load_error {
+                            ui.spinner();
+                            ui.colored_label(ui.visuals().error_fg_color, err);
                         }
-                        ui.colored_label(ui.visuals().error_fg_color, err);
                     });
                 });
         }
-        let width = ui.available_width();
-        let margin = (width * 0.032).clamp(16., 56.).round();
-        let narrow = ui.ctx().content_rect().width() < 800.;
-        egui::CentralPanel::default()
-            .frame(Frame::NONE.inner_margin(Margin::symmetric(0, 16)))
-            .show(ui, |ui| {
-                let mut bounds = ui.available_rect_before_wrap();
-                bounds = bounds.shrink2(vec2(margin, 0.));
-                ui.scope_builder(egui::UiBuilder::new().max_rect(bounds), |ui| {
-                    if let Some(view) = self.view.as_deref() {
-                        let id = view.conversation.id;
-                        ui.push_id(id, |ui| {
-                            let draft = self.drafts.entry(id).or_default();
-                            let attachments = draft.attachments.clone();
-                            let draft = draft.input(view.question().map(|q| q.entry_id));
-                            let mut expand = false;
-                            self.images.begin(
-                                ui.ctx(),
-                                id,
-                                view.transcript.first().map(|entry| entry.id),
-                            );
-                            if let Some(action) = conversation::show(
-                                ui,
-                                view,
-                                conversation::Input {
-                                    draft,
-                                    attachments: &attachments,
-                                    ready: free && !self.stale,
-                                    writing: (self.writing && !self.changing_model)
-                                        || self.queued.is_some(),
-                                    picker: &mut self.picker,
-                                },
-                                &mut self.images,
-                                (!sidebar_visible).then_some(&mut expand),
-                            ) {
-                                op = Some(action);
-                            }
-                            self.images.fetch(ui.ctx(), config);
-                            if expand {
-                                self.narrow_list = narrow;
-                                self.collapsed = false;
-                                ui.ctx().request_discard("Expand sidebar");
-                            }
-                        });
-                    } else if self.error.is_none() {
-                        ui.add_space((ui.available_height() * 0.38).max(0.));
-                        ui.vertical_centered(|ui| {
-                            if self.selected.is_some() || !self.loaded {
-                                ui.spinner();
-                                ui.label("読み込み中…");
-                            } else if self.rows.is_empty() {
-                                if theme::primary(ui, !self.stale, "セッションを作成").clicked()
+        if let Some(view) = self.view.as_ref() {
+            self.images.begin(
+                ui.ctx(),
+                view.conversation.id,
+                view.transcript.first().map(|entry| entry.id),
+            );
+        }
+        let only_files = self.files.is_some() && ui.available_width() < 795.;
+        if let (Some(files), Some(view)) = (&mut self.files, self.view.as_ref()) {
+            let id = view.conversation.id;
+            let width = ui.available_width();
+            let mut close = false;
+            let mut body = |ui: &mut Ui| {
+                (close, op) = files.show(
+                    ui,
+                    free && !self.stale,
+                    &mut self.drafts.entry(id).or_default().attachments,
+                    &mut self.images,
+                    view.conversation.archived,
+                );
+            };
+            let frame = Frame::NONE
+                .fill(theme::SIDEBAR)
+                .inner_margin(Margin::symmetric(16, 16));
+            if only_files {
+                egui::CentralPanel::default()
+                    .frame(frame)
+                    .show(ui, &mut body);
+            } else {
+                egui::Panel::right("session-files")
+                    .default_size((width * 0.4).clamp(344., 580.))
+                    .size_range(324.0..=width - 444.)
+                    .resizable(true)
+                    .frame(frame)
+                    .show(ui, &mut body);
+            }
+            if close {
+                self.files = None;
+                op = None;
+                ui.ctx().request_discard("Close file viewer");
+            }
+        }
+        if !only_files {
+            let margin = theme::GUTTER as f32;
+            let narrow = ui.ctx().content_rect().width() < 800.;
+            egui::CentralPanel::default()
+                .frame(Frame::NONE.inner_margin(Margin::symmetric(0, 16)))
+                .show(ui, |ui| {
+                    let mut bounds = ui.available_rect_before_wrap();
+                    bounds = bounds.shrink2(vec2(margin, 0.));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(bounds), |ui| {
+                        if let Some(view) = self.view.as_deref() {
+                            let id = view.conversation.id;
+                            ui.push_id(id, |ui| {
+                                let draft = self.drafts.entry(id).or_default();
+                                let attachments = draft.attachments.clone();
+                                let draft = draft.input(view.question().map(|q| q.entry_id));
+                                let mut expand = false;
+                                if let Some(action) = conversation::show(
+                                    ui,
+                                    view,
+                                    conversation::Input {
+                                        draft,
+                                        attachments: &attachments,
+                                        ready: free && !self.stale,
+                                        writing: (self.writing && !self.changing_model)
+                                            || self.queued.is_some(),
+                                        picker: &mut self.picker,
+                                    },
+                                    &mut self.images,
+                                    (!sidebar_visible).then_some(&mut expand),
+                                ) {
+                                    op = Some(action);
+                                }
+                                if expand {
+                                    if ui.ctx().content_rect().width() < 1100. {
+                                        self.files = None;
+                                    }
+                                    self.narrow_list = narrow;
+                                    self.collapsed = false;
+                                    ui.ctx().request_discard("Expand sidebar");
+                                }
+                            });
+                        } else if self.error.is_none() && self.load_error.is_none() {
+                            ui.add_space((ui.available_height() * 0.38).max(0.));
+                            ui.vertical_centered(|ui| {
+                                if self.selected.is_some() || !self.loaded {
+                                    ui.spinner();
+                                    ui.label("読み込み中…");
+                                } else if self.rows.is_empty() {
+                                    if theme::primary(ui, !self.stale, "セッションを作成").clicked()
+                                    {
+                                        self.create = true;
+                                    }
+                                    if ui.add(theme::quiet("モデル接続を設定")).clicked() {
+                                        op = Some(Operation::Configure(
+                                            setup::Section::Models,
+                                            None,
+                                        ));
+                                    }
+                                } else if self.rows.iter().all(|row| row.archived) && !self.archived
                                 {
-                                    self.create = true;
+                                    if ui.button("アーカイブを表示").clicked() {
+                                        self.archived = true;
+                                    }
+                                } else {
+                                    ui.weak("セッションを選択してください");
                                 }
-                                if ui.add(theme::quiet("モデル接続を設定")).clicked() {
-                                    op = Some(Operation::Configure(setup::Section::Models, None));
-                                }
-                            } else if self.rows.iter().all(|row| row.archived) && !self.archived {
-                                if ui.button("アーカイブを表示").clicked() {
-                                    self.archived = true;
-                                }
-                            } else {
-                                ui.weak("セッションを選択してください");
-                            }
-                        });
-                    }
+                            });
+                        }
+                    });
                 });
-            });
+        }
+        self.images.fetch(ui.ctx(), config);
+        if let Some(files) = &self.files
+            && files.path.is_none()
+            && let Some(at) = files.next_list
+        {
+            let wait = at.saturating_duration_since(Instant::now());
+            if wait.is_zero() {
+                if self.pending.is_none() && free && op.is_none() && !self.stale {
+                    op = Some(Operation::Files);
+                }
+            } else {
+                ui.ctx().request_repaint_after(wait);
+            }
+        }
         if self.create {
             let dialog = theme::modal(ui.ctx(), "new").show(ui.ctx(), |ui| {
                 ui.set_width(340.);
@@ -678,17 +824,6 @@ impl Sessions {
             });
             if dialog.should_close() && free {
                 self.create = false;
-            }
-        }
-        if let (Some(files), Some(id)) = (&mut self.files, self.selected) {
-            let (close, change) = files.show(
-                ui.ctx(),
-                self.pending.is_none(),
-                &mut self.drafts.entry(id).or_default().attachments,
-            );
-            op = change;
-            if close {
-                self.files = None;
             }
         }
         if let Some(term) = &mut self.terminal
@@ -814,7 +949,7 @@ mod tests {
             }),
             Ok(()),
         );
-        assert!(app.tab == Tab::Vm && app.sessions.selected.is_none());
+        assert!(app.tab == Tab::Settings && app.sessions.selected.is_none());
         assert_eq!(app.sessions.drafts[&id].instruction, "unsent");
     }
 
@@ -902,7 +1037,51 @@ mod tests {
     }
 
     #[test]
-    fn failed_creation_exposes_refresh_and_keeps_the_form() {
+    fn streaming_preserves_older_pages_and_never_switches_to_a_stale_session() {
+        use crate::events::Events;
+        let id = Uuid::new_v4();
+        let snapshot = |id: Uuid, status: &str, partial: &str| -> Box<View> {
+            serde_json::from_value(serde_json::json!({
+                "conversation":{"id":id,"title":"Reader","detail":"","status":status},
+                "transcript":[{"id":2,"messages":[]}],"modelConfigured":true,
+                "pendingInputs":0,"progress":{"partial":partial}
+            }))
+            .unwrap()
+        };
+        let mut original = snapshot(id, "running", "");
+        original.transcript.push(crate::api::Entry {
+            id: 1,
+            messages: vec![],
+        });
+        original.cursor = Some("older".into());
+        let mut sessions = Sessions {
+            selected: Some(id),
+            view: Some(original),
+            older_loaded: true,
+            ..Default::default()
+        };
+        for (source, partial) in [(id, "first"), (Uuid::new_v4(), "stale")] {
+            sessions.events = Some(Events::buffered(
+                Some(snapshot(source, "running", partial)),
+                false,
+            ));
+            sessions.poll_events();
+            let view = sessions.view.as_ref().unwrap();
+            assert_eq!(view.progress.partial, "first");
+            assert_eq!(view.transcript.len(), 2);
+            assert_eq!(view.cursor.as_deref(), Some("older"));
+        }
+        sessions.events = Some(Events::buffered(None, true));
+        sessions.poll_events();
+        assert!(sessions.events.is_none() && sessions.reconnect_at.is_some());
+        sessions.events = Some(Events::buffered(Some(snapshot(id, "idle", "")), true));
+        sessions.poll_events();
+        assert!(sessions.events.is_none() && sessions.refresh.is_none());
+        assert!(!sessions.view.unwrap().conversation.status.active());
+    }
+
+    #[test]
+    fn failed_creation_keeps_the_title_for_reconciliation() {
         let mut sessions = Sessions {
             create: true,
             title: "new session".into(),
@@ -912,6 +1091,7 @@ mod tests {
         };
         sessions.failed("timeout".into());
         assert!(sessions.stale && sessions.error.is_some() && !sessions.create);
+        assert!(sessions.refresh.is_some() && sessions.queued.is_none());
         assert!(!sessions.archived && sessions.filter.is_empty());
         assert_eq!(sessions.title, "new session");
     }

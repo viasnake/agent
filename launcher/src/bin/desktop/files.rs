@@ -3,11 +3,12 @@ use super::{
     theme,
 };
 use anyhow::{Context, Result, ensure};
-use eframe::egui::{self, Button, Context as Gui, ScrollArea};
+use eframe::egui::{self, Align, Layout, ScrollArea, Ui, vec2};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 #[cfg(any(windows, target_os = "macos", test))]
 use std::io::Write;
+use std::time::Instant;
 use std::{fs::File, io::Read, path::PathBuf};
 use ureq::http::Method;
 use uuid::Uuid;
@@ -57,28 +58,78 @@ impl Transfer {
             }
             #[cfg(any(windows, target_os = "macos", test))]
             Self::Download(path, dest) => {
-                ensure!(
-                    path.starts_with("outputs/") || path.starts_with("attachments/"),
-                    "ダウンロードできないファイルです。"
-                );
-                let path = utf8_percent_encode(path, NON_ALPHANUMERIC);
-                let bytes = client.exchange(
-                    Method::GET,
-                    &format!("{session}/download?path={path}"),
-                    None,
-                    true,
-                )?;
-                let mut temp = tempfile::NamedTempFile::new_in(
-                    dest.parent().context("保存先を選択してください。")?,
-                )?;
-                temp.write_all(&bytes)?;
-                temp.flush()?;
-                temp.persist_noclobber(dest)
-                    .context("保存できません。新しいファイル名を指定してください。")?;
+                let bytes = read(client, session, path)?;
+                save_copy(dest, &bytes)?;
                 Ok(true)
             }
         }
     }
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn save_copy(dest: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    let mut temp =
+        tempfile::NamedTempFile::new_in(dest.parent().context("保存先を選択してください。")?)?;
+    temp.write_all(bytes)?;
+    temp.flush()?;
+    temp.persist_noclobber(dest)
+        .context("保存できません。新しいファイル名を指定してください。")?;
+    Ok(())
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+fn editor_command(
+    program: &std::path::Path,
+    dest: &std::path::Path,
+) -> Result<std::process::Command> {
+    ensure!(
+        dest.is_absolute()
+            && !matches!(
+                dest.extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "code-workspace" | "vsix"
+            ),
+        "通常のファイル名を指定してください。"
+    );
+    let mut cmd = std::process::Command::new(program);
+    #[cfg(target_os = "macos")]
+    cmd.args(["-b", "com.microsoft.VSCode"]);
+    cmd.arg(dest);
+    Ok(cmd)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn open_in_code(dest: &std::path::Path, text: &str) -> Result<()> {
+    #[cfg(windows)]
+    let program = [
+        ("LOCALAPPDATA", "Programs/Microsoft VS Code/Code.exe"),
+        ("ProgramFiles", "Microsoft VS Code/Code.exe"),
+    ]
+    .into_iter()
+    .filter_map(|(key, suffix)| std::env::var_os(key).map(|dir| PathBuf::from(dir).join(suffix)))
+    .find(|exe| exe.is_absolute() && exe.is_file())
+    .context("VS Code が見つかりません。")?;
+    #[cfg(target_os = "macos")]
+    let program = PathBuf::from("/usr/bin/open");
+    let mut command = editor_command(&program, dest)?;
+    // Keep the exact preview, even if the VM has already written a newer version.
+    save_copy(dest, text.as_bytes())?;
+    let mut child = command
+        .spawn()
+        .context("保存しましたが、VS Code を開けません。")?;
+    #[cfg(target_os = "macos")]
+    ensure!(
+        child.wait()?.success(),
+        "保存しましたが、VS Code を開けません。"
+    );
+    #[cfg(windows)]
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 fn display_name(path: &str) -> &str {
@@ -94,9 +145,446 @@ fn display_name(path: &str) -> &str {
     }
 }
 
+pub(super) fn read(client: &mut Client, session: &str, path: &str) -> Result<Vec<u8>> {
+    ensure!(
+        super::images::valid_session_file(path),
+        "ファイルのパスが不正です。"
+    );
+    let path = utf8_percent_encode(path, NON_ALPHANUMERIC);
+    client.exchange(
+        Method::GET,
+        &format!("{session}/download?path={path}"),
+        None,
+        true,
+    )
+}
+
+pub enum Preview {
+    Text(String, bool),
+    Image(egui::ColorImage),
+    Texture(egui::TextureHandle),
+    Unsupported,
+}
+
+impl Preview {
+    pub fn new(path: &str, bytes: Vec<u8>) -> Self {
+        let ext = path
+            .rsplit('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp") {
+            return super::images::decode(bytes).map_or(Self::Unsupported, Self::Image);
+        }
+        if bytes.len() <= 256 * 1024
+            && !bytes.contains(&0)
+            && let Ok(text) = String::from_utf8(bytes)
+        {
+            return Self::Text(text, matches!(ext.as_str(), "md" | "markdown"));
+        }
+        Self::Unsupported
+    }
+
+    fn show(&mut self, ui: &mut Ui, images: &mut super::images::Images) -> Option<Operation> {
+        if matches!(self, Self::Image(_))
+            && let Self::Image(image) = std::mem::replace(self, Self::Unsupported)
+        {
+            *self = Self::Texture(
+                ui.ctx()
+                    .load_texture("session-file", image, Default::default()),
+            );
+        }
+        match self {
+            Self::Text(text, true) if !text.is_empty() => {
+                let mut renderer = super::markdown::Renderer::new(ui, images, true);
+                renderer.show(ui, text);
+                return renderer.open_file.map(Operation::Preview);
+            }
+            Self::Text(text, _) => {
+                if text.is_empty() {
+                    ui.weak("空のファイルです");
+                } else {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(text.as_str()).monospace().size(14.))
+                            .selectable(true)
+                            .wrap(),
+                    );
+                }
+            }
+            Self::Texture(texture) => {
+                ui.add(egui::Image::from_texture(&*texture).max_width(ui.available_width()));
+            }
+            Self::Unsupported => {
+                ui.weak("プレビューできません。保存して開いてください。");
+            }
+            Self::Image(_) => unreachable!(),
+        }
+        None
+    }
+}
+
+fn size_label(size: u64) -> String {
+    match size {
+        0..=1023 => format!("{size} B"),
+        1024..=1048575 => format!("{:.1} KiB", size as f64 / 1024.),
+        _ => format!("{:.1} MiB", size as f64 / 1048576.),
+    }
+}
+
+fn save(ui: &mut Ui, path: &str, free: bool) -> Option<Operation> {
+    let clicked = ui
+        .add_enabled_ui(free, |ui| theme::icon(ui, theme::Icon::Download, "保存"))
+        .inner
+        .clicked();
+    #[cfg(any(windows, target_os = "macos"))]
+    if clicked
+        && let Some(dest) = rfd::FileDialog::new()
+            .set_file_name(display_name(path))
+            .save_file()
+    {
+        return Some(Operation::Transfer(Transfer::Download(
+            path.to_owned(),
+            dest,
+        )));
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = (path, clicked);
+    None
+}
+
+fn file_row(
+    ui: &mut Ui,
+    file: &Entry,
+    free: bool,
+    selectable: bool,
+    attachments: &mut Vec<String>,
+) -> Option<Operation> {
+    let path = &file.path;
+    let mut op = None;
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), theme::CONTROL),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            if let Some(next) = save(ui, path, free) {
+                op = Some(next);
+            }
+            ui.allocate_ui_with_layout(
+                vec2(72., theme::CONTROL),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    ui.set_width(72.);
+                    ui.label(egui::RichText::new(size_label(file.size)).weak().small());
+                },
+            );
+            if selectable {
+                let mut selected = attachments.contains(path);
+                let allowed = free && (selected || attachments.len() < 20);
+                if ui
+                    .add_enabled(allowed, egui::Checkbox::without_text(&mut selected))
+                    .on_hover_text("次の指示に添付")
+                    .changed()
+                {
+                    if selected {
+                        attachments.push(path.clone());
+                    } else {
+                        attachments.retain(|p| p != path);
+                    }
+                }
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let name = egui::Button::new((display_name(path), egui::Atom::grow()))
+                    .frame_when_inactive(false)
+                    .truncate()
+                    .min_size(vec2(ui.available_width(), theme::CONTROL));
+                if ui.add_enabled(free, name).on_hover_text(path).clicked() {
+                    op = Some(Operation::Preview(path.clone()));
+                }
+            });
+        },
+    );
+    op
+}
+
+pub(super) fn pick() -> Option<Operation> {
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Some(file) = rfd::FileDialog::new().pick_file() {
+        return Some(Operation::Transfer(Transfer::Upload(file)));
+    }
+    None
+}
+
+#[derive(Default)]
+pub struct Files {
+    pub listing: Listing,
+    pub error: Option<String>,
+    pub saved: bool,
+    pub path: Option<String>,
+    pub preview: Option<Preview>,
+    pub next_list: Option<Instant>,
+}
+
+impl Files {
+    pub fn begin(&mut self, op: &Operation) {
+        if let Operation::Preview(path) = op {
+            self.path = Some(path.clone());
+            self.preview = None;
+        } else if matches!(
+            op,
+            Operation::Files | Operation::Transfer(Transfer::Upload(_))
+        ) {
+            self.path = None;
+            self.preview = None;
+        }
+        self.saved = false;
+        self.error = None;
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        free: bool,
+        attachments: &mut Vec<String>,
+        images: &mut super::images::Images,
+        archived: bool,
+    ) -> (bool, Option<Operation>) {
+        let mut op = None;
+        let mut close = false;
+        let mut back = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            if self.path.is_some() {
+                back = theme::icon(ui, theme::Icon::Back, "ファイル一覧").clicked();
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                close = theme::icon(ui, theme::Icon::Close, "ファイルを閉じる").clicked();
+                if let Some(path) = &self.path {
+                    op = save(ui, path, free);
+                    if let Some(Preview::Text(text, _)) = &self.preview {
+                        let open = ui
+                            .add_enabled(free, theme::quiet("VS Code"))
+                            .on_hover_text("PC にコピーを保存して VS Code で開く");
+                        #[cfg(any(windows, target_os = "macos"))]
+                        if open.clicked()
+                            && let Some(dest) = rfd::FileDialog::new()
+                                .set_title("PC に保存して VS Code で開く")
+                                .set_file_name(display_name(path))
+                                .save_file()
+                        {
+                            self.error = open_in_code(&dest, text).err().map(|e| e.to_string());
+                            self.saved = self.error.is_none();
+                        }
+                        #[cfg(not(any(windows, target_os = "macos")))]
+                        let _ = (open, text);
+                    }
+                } else if !archived {
+                    let add = ui
+                        .add_enabled_ui(free, |ui| {
+                            theme::icon(ui, theme::Icon::Add, "ファイルを追加")
+                        })
+                        .inner;
+                    if add.clicked() {
+                        op = pick();
+                    }
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    if let Some(path) = &self.path {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(display_name(path)).strong().size(16.),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(path);
+                    } else {
+                        theme::title(ui, "ファイル");
+                    }
+                });
+            });
+        });
+        ui.separator();
+        if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        if self.saved {
+            ui.weak("保存しました");
+        }
+        ScrollArea::vertical()
+            .id_salt(("files", &self.path))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if self.path.is_some() {
+                    if let Some(content) = &mut self.preview {
+                        if let Some(next) = content.show(ui, images)
+                            && free
+                        {
+                            op = Some(next);
+                        }
+                    } else if self.error.is_none() {
+                        ui.spinner();
+                    }
+                    return;
+                }
+                if self.listing.files.is_empty() && self.error.is_none() {
+                    if self.next_list.is_none() {
+                        ui.spinner();
+                    } else {
+                        ui.weak("ファイルはありません");
+                    }
+                }
+                for (prefix, group) in [("outputs/", "出力"), ("attachments/", "添付")] {
+                    let mut files = self
+                        .listing
+                        .files
+                        .iter()
+                        .filter(|f| f.path.starts_with(prefix))
+                        .peekable();
+                    if files.peek().is_none() {
+                        continue;
+                    }
+                    ui.add_space(6.);
+                    ui.weak(group);
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(4., 4.);
+                        for file in files {
+                            let path = &file.path;
+                            ui.push_id(path, |ui| {
+                                let selectable = !archived && prefix == "attachments/";
+                                if let Some(next) =
+                                    file_row(ui, file, free, selectable, attachments)
+                                {
+                                    op = Some(next);
+                                }
+                            });
+                        }
+                    });
+                }
+                if self.listing.truncated {
+                    ui.weak("一覧の一部を表示しています。");
+                }
+            });
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            if self.path.is_some() {
+                back = true;
+            } else {
+                close = true;
+            }
+        }
+        if back && free {
+            op = Some(Operation::Files);
+        }
+        if free && !archived && ui.ctx().input(|i| i.raw.dropped_files.len() > 1) {
+            self.error = Some("ファイルは1つずつ追加してください。".into());
+        } else if free
+            && !archived
+            && let Some(path) = ui
+                .ctx()
+                .input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()))
+        {
+            op = Some(Operation::Transfer(Transfer::Upload(path)));
+        }
+        (close, op)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_share_a_left_edge_and_sizes_share_a_right_edge() {
+        let ctx = egui::Context::default();
+        for width in [292., 550.] {
+            let mut frame = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(width);
+                let mut attachments = Vec::new();
+                for (path, size) in [
+                    ("outputs/a", 2),
+                    ("outputs/settings.json", 421),
+                    ("attachments/note.md", 1024),
+                ] {
+                    file_row(
+                        ui,
+                        &Entry {
+                            path: path.into(),
+                            size,
+                        },
+                        true,
+                        path.starts_with("attachments/"),
+                        &mut attachments,
+                    );
+                }
+            });
+            frame.textures_delta.clear();
+            let bounds = |label: &str| {
+                frame
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => {
+                            Some(t.galley.rect.translate(t.pos.to_vec2()))
+                        }
+                        _ => None,
+                    })
+                    .expect("visible file column")
+            };
+            let first = bounds("a");
+            assert!(first.left() < 30.);
+            for name in ["settings.json", "note.md"] {
+                let row = bounds(name);
+                assert_eq!(first.left(), row.left());
+                assert!(row.top() > first.bottom() && row.top() < 120.);
+            }
+            let right = bounds("2 B").right();
+            assert!((right - bounds("421 B").right()).abs() < 1.);
+            assert!((right - bounds("1.0 KiB").right()).abs() < 1.);
+        }
+    }
+
+    #[test]
+    fn editor_uses_one_absolute_file_argument_and_never_overwrites_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("editor");
+        let file = dir.path().join("あ & b.txt");
+        let cmd = editor_command(&program, &file).unwrap();
+        assert_eq!(cmd.get_program(), program);
+        assert_eq!(cmd.get_args().last().unwrap(), file);
+        for bad in [
+            PathBuf::from("--version"),
+            dir.path().join("x.CODE-WORKSPACE"),
+            dir.path().join("x.vsix"),
+        ] {
+            assert!(editor_command(&program, &bad).is_err());
+        }
+        save_copy(&file, b"draft").unwrap();
+        assert!(save_copy(&file, b"new").is_err());
+        assert_eq!(std::fs::read(file).unwrap(), b"draft");
+    }
+
+    #[test]
+    fn text_previews_are_bounded_and_only_markdown_is_formatted() {
+        assert!(matches!(
+            Preview::new("outputs/demo.MD", b"**x**".to_vec()),
+            Preview::Text(_, true)
+        ));
+        assert!(matches!(
+            Preview::new("outputs/demo.json", b"{}".to_vec()),
+            Preview::Text(_, false)
+        ));
+        for bytes in [vec![0], vec![255], vec![b'x'; 256 * 1024 + 1]] {
+            assert!(matches!(
+                Preview::new("outputs/demo", bytes),
+                Preview::Unsupported
+            ));
+        }
+        for path in [
+            "outputs/../secret",
+            "attachments//b",
+            "outputs/./demo",
+            "/outputs/test",
+        ] {
+            assert!(!super::super::images::valid_session_file(path));
+        }
+    }
 
     #[test]
     fn transfer_paths_and_labels_remain_scoped() {
@@ -117,125 +605,5 @@ mod tests {
                 .is_err()
         );
         assert!(!dest.path().join("save").exists());
-    }
-}
-
-#[derive(Default)]
-pub struct Files {
-    pub listing: Listing,
-    pub error: Option<String>,
-    pub saved: bool,
-}
-
-impl Files {
-    pub fn show(
-        &mut self,
-        ctx: &Gui,
-        free: bool,
-        attachments: &mut Vec<String>,
-    ) -> (bool, Option<Operation>) {
-        let mut op = None;
-        let mut close = false;
-        let dialog = theme::modal(ctx, "files").show(ctx, |ui| {
-            ui.set_width((ctx.content_rect().width() - 80.).min(620.));
-            ui.horizontal(|ui| {
-                ui.heading("セッションのファイル");
-                if !free {
-                    ui.spinner();
-                }
-                if self.saved {
-                    ui.weak("保存しました。");
-                }
-            });
-            ui.weak("ファイルを1つずつドロップできます。送信するファイルを選んでください。");
-            if let Some(error) = &self.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
-            ui.separator();
-            let height = (ctx.content_rect().height() - 246.).clamp(100., 380.);
-            ScrollArea::vertical()
-                .max_height(height)
-                .min_scrolled_height(100.)
-                .show(ui, |ui| {
-                    ui.set_min_height(100.);
-                    if free && self.listing.files.is_empty() {
-                        ui.weak("ファイルはありません。");
-                    }
-                    for file in &self.listing.files {
-                        ui.horizontal(|ui| {
-                            let name = display_name(&file.path);
-                            if file.path.starts_with("attachments/") {
-                                let mut selected = attachments.contains(&file.path);
-                                let can_select = free && (selected || attachments.len() < 20);
-                                let check = egui::Checkbox::without_text(&mut selected);
-                                if ui
-                                    .add_enabled(can_select, check)
-                                    .on_hover_text("次の指示に添付")
-                                    .changed()
-                                {
-                                    if selected {
-                                        attachments.push(file.path.clone());
-                                    } else {
-                                        attachments.retain(|p| p != &file.path);
-                                    }
-                                }
-                            } else {
-                                ui.weak("出力");
-                            }
-                            ui.add_sized(
-                                [ui.available_width() - 170., 28.],
-                                egui::Label::new(name).truncate(),
-                            )
-                            .on_hover_text(&file.path);
-                            ui.weak(format!("{} B", file.size));
-                            #[cfg(any(windows, target_os = "macos"))]
-                            if ui.add_enabled(free, Button::new("保存…")).clicked()
-                                && let Some(dest) =
-                                    rfd::FileDialog::new().set_file_name(name).save_file()
-                            {
-                                op = Some(Operation::Transfer(Transfer::Download(
-                                    file.path.clone(),
-                                    dest,
-                                )));
-                            }
-                        });
-                    }
-                    if self.listing.truncated {
-                        ui.weak("一覧の一部を表示しています。");
-                    }
-                });
-            ui.separator();
-            ui.horizontal(|ui| {
-                #[cfg(any(windows, target_os = "macos"))]
-                if ui
-                    .add_enabled(free, Button::new("ファイルを追加…"))
-                    .clicked()
-                    && let Some(path) = rfd::FileDialog::new().pick_file()
-                {
-                    op = Some(Operation::Transfer(Transfer::Upload(path)));
-                }
-                if ui.add_enabled(free, Button::new("更新")).clicked() {
-                    op = Some(Operation::Files);
-                }
-                close = theme::primary(ui, free, "閉じる").clicked();
-            });
-            if free && ctx.input(|i| i.raw.dropped_files.len() > 1) {
-                self.error = Some("ファイルは1つずつ追加してください。".into());
-            } else if free
-                && let Some(path) = ctx.input(|i| {
-                    i.raw
-                        .dropped_files
-                        .first()
-                        .map(|file| file.path().to_owned())
-                })
-            {
-                op = Some(Operation::Transfer(Transfer::Upload(path)));
-            }
-        });
-        if op.is_some() {
-            self.error = None;
-            self.saved = false;
-        }
-        (free && (close || dialog.should_close()), op)
     }
 }

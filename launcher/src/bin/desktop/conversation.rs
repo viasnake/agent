@@ -56,6 +56,13 @@ pub(super) fn show(
                     }
                 });
             }
+            if ui
+                .add_enabled_ui(ready, |ui| theme::icon(ui, theme::Icon::Folder, "ファイル"))
+                .inner
+                .clicked()
+            {
+                op = Some(Operation::Files);
+            }
             if c.status == Status::Running {
                 if theme::danger(ui, ready, "応答を停止").clicked() {
                     op = Some(Operation::Stop);
@@ -218,8 +225,8 @@ pub(super) fn show(
                     }
                 }
             }
-            if markdown.open_files && ready {
-                op = Some(Operation::Files);
+            if ready && let Some(path) = markdown.open_file {
+                op = Some(Operation::Preview(path));
             }
         });
     op
@@ -320,14 +327,15 @@ fn composer(
                 } else {
                     "Ctrl + Enter"
                 };
-                let file_label = "ファイル・添付";
-                ui.add_enabled_ui(ready, |ui| {
-                    let files = if attachments.is_empty() {
-                        theme::icon(ui, theme::Icon::Add, file_label)
-                    } else {
-                        ui.add(theme::quiet(format!("添付 {}", attachments.len())))
-                    };
-                    if files.clicked() {
+                ui.add_enabled_ui(ready && !answer, |ui| {
+                    if attachments.is_empty() {
+                        if theme::icon(ui, theme::Icon::Add, "ファイルを追加").clicked() {
+                            op = super::files::pick();
+                        }
+                    } else if ui
+                        .add(theme::quiet(format!("添付 {}", attachments.len())))
+                        .clicked()
+                    {
                         op = Some(Operation::Files);
                     }
                 });

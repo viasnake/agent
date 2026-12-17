@@ -20,8 +20,8 @@ impl Tray {
         let item = |id, text| MenuItem::with_id(id, text, true, None);
         let state = MenuItem::new("確認中", false, None);
         let open = item("open", "セッションを開く");
-        let restart = item("restart", "VM を再起動…");
-        let quit = item("quit", "管理アプリを終了");
+        let restart = item("restart", "VM を再起動");
+        let quit = item("quit", "終了");
         let menu = Menu::with_items(&[
             &state,
             &PredefinedMenuItem::separator(),
@@ -54,11 +54,6 @@ impl Tray {
         self.state.set_text(format!("Agent  ·  {text}"));
         self.open.set_enabled(exists && !busy);
         self.restart.set_enabled(running && !busy);
-        self.quit.set_text(if running {
-            "VM を停止して終了…"
-        } else {
-            "終了"
-        });
         self.quit.set_enabled(!busy);
     }
 }

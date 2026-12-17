@@ -224,7 +224,7 @@ impl egui::cache::ComputerMut<(&str, bool, bool), Arc<Vec<Block>>> for Markdown 
 
 pub(super) struct Renderer<'a> {
     pub images: &'a mut Images,
-    pub open_files: bool,
+    pub open_file: Option<String>,
     compact: bool,
     bold: bool,
 }
@@ -234,7 +234,7 @@ impl<'a> Renderer<'a> {
         let bold = ui.fonts(|fonts| fonts.families().contains(&theme::bold_family()));
         Self {
             images,
-            open_files: false,
+            open_file: None,
             compact,
             bold,
         }
@@ -261,7 +261,7 @@ impl<'a> Renderer<'a> {
                     if external(url) {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(url.as_ref()));
                     } else {
-                        self.open_files = true;
+                        self.open_file = images::session_file(url);
                     }
                 }
                 response

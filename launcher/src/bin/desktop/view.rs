@@ -1,8 +1,13 @@
 use super::{Action, AfterStop, App, Confirmation, Login, Tab, login, setup, theme};
 use eframe::egui::{self, Align, Button, Frame, Layout, Margin, RichText, Stroke, Ui, vec2};
 
-fn content_width(ui: &Ui) -> f32 {
-    (ui.available_width() - 64.).clamp(320., 680.)
+fn vm_columns(ui: &mut Ui, content: impl FnOnce(&mut [Ui])) {
+    ui.columns(3, |cols| {
+        for col in cols.iter_mut() {
+            col.spacing_mut().item_spacing.y = 8.;
+        }
+        content(cols);
+    });
 }
 
 fn section(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
@@ -15,7 +20,7 @@ fn section(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
 impl App {
     fn header(&mut self, ui: &mut Ui, running: bool, current: Tab) {
         let border = ui.visuals().window_stroke;
-        let inset = 12.;
+        let inset = 6.;
         let header = Frame::NONE
             .inner_margin(Margin::symmetric(0, 8))
             .show(ui, |ui| {
@@ -26,7 +31,6 @@ impl App {
                     for (tab, label) in [
                         (Tab::Sessions, "セッション"),
                         (Tab::Vm, "仮想マシン"),
-                        (Tab::Maintenance, "保守"),
                         (Tab::Settings, "設定"),
                     ] {
                         let selected = current == tab;
@@ -36,11 +40,10 @@ impl App {
                             ui.visuals().weak_text_color()
                         };
                         let link = ui.add_enabled(
-                            ((running && !self.busy) || tab != Tab::Sessions)
-                                && self.sessions.can_navigate(),
+                            self.sessions.can_navigate(),
                             Button::new(RichText::new(label).color(color))
                                 .frame_when_inactive(false)
-                                .min_size(vec2(0., theme::CONTROL)),
+                                .min_size(vec2(88., theme::CONTROL)),
                         );
                         if selected {
                             ui.painter().hline(
@@ -49,10 +52,13 @@ impl App {
                                 Stroke::new(2.5, color),
                             );
                         }
+                        if link.clicked() {
+                            self.initial = false;
+                        }
                         if link.clicked() && !selected {
                             if self.sessions.setup_section().is_some() {
                                 self.sessions.navigate(setup::Destination::Tab(tab));
-                            } else if tab == Tab::Settings && running {
+                            } else if tab == Tab::Settings && running && !self.busy {
                                 self.sessions.open_setup(setup::Section::Models);
                                 ui.ctx().request_discard("Open settings");
                             } else {
@@ -75,52 +81,39 @@ impl App {
         let Some(error) = &self.check_error else {
             return;
         };
-        let mut retry = false;
-        let button = ui.add(theme::quiet(
-            RichText::new("接続エラー ▾").color(ui.visuals().error_fg_color),
-        ));
-        egui::Popup::from_toggle_button_response(&button).show(|ui| {
-            ui.set_max_width(340.);
-            ui.label(error);
-            retry = ui
-                .add_enabled(!self.busy && !self.checking, Button::new("再接続"))
-                .clicked();
-            if retry {
-                ui.close();
-            }
-        });
-        if retry {
-            self.check(ui.ctx(), false);
-        }
+        ui.colored_label(ui.visuals().error_fg_color, "再接続中")
+            .on_hover_text(error);
     }
 
-    fn progress_indicator(&self, ui: &mut Ui) {
-        ui.label(RichText::new(self.busy_label).color(theme::BLUE));
-        ui.add(egui::Spinner::new().size(16.).color(theme::BLUE));
+    fn navigation_panel(ui: &Ui) -> egui::Panel {
+        egui::Panel::left("navigation")
+            .default_size(if ui.available_width() < 800. {
+                228.
+            } else {
+                252.
+            })
+            .size_range(228.0..=(ui.available_width() * 0.4).min(360.))
+            .show_separator_line(false)
+            .frame(
+                Frame::NONE
+                    .fill(theme::SIDEBAR)
+                    .inner_margin(Margin::symmetric(12, 16)),
+            )
     }
 
     fn session_panel(&mut self, ui: &mut Ui) {
         let visible = self.sessions.list_visible(ui);
         if visible {
-            egui::Panel::left("sessions")
-                .default_size(252.)
-                .size_range(228.0..=(ui.available_width() * 0.4).min(360.))
-                .show_separator_line(false)
-                .frame(
-                    Frame::NONE
-                        .fill(ui.visuals().faint_bg_color)
-                        .inner_margin(Margin::symmetric(12, 16)),
-                )
-                .show(ui, |ui| {
-                    if self.check_error.is_some() {
-                        egui::Panel::bottom("session-connection")
-                            .resizable(false)
-                            .show_separator_line(false)
-                            .frame(Frame::NONE)
-                            .show(ui, |ui| self.connection_issue(ui));
-                    }
-                    self.sessions.sidebar(ui);
-                });
+            Self::navigation_panel(ui).show(ui, |ui| {
+                if self.check_error.is_some() {
+                    egui::Panel::bottom("session-connection")
+                        .resizable(false)
+                        .show_separator_line(false)
+                        .frame(Frame::NONE)
+                        .show(ui, |ui| self.connection_issue(ui));
+                }
+                self.sessions.sidebar(ui);
+            });
         }
         if let Some(config) = self.overview.as_ref().and_then(|v| v.config.as_ref()) {
             self.sessions
@@ -146,8 +139,8 @@ impl App {
                     self.settings_page(ui, running);
                     return;
                 }
-                if current == Tab::Sessions {
-                    if !self.busy && !self.hidden {
+                if current == Tab::Sessions && running && !self.busy {
+                    if !self.hidden {
                         self.session_panel(ui);
                     }
                     return;
@@ -156,40 +149,40 @@ impl App {
                     .id_salt(self.tab as u8)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let width = content_width(ui);
-                        let inset = (ui.available_width() - width) * 0.5;
-                        let mut bounds = ui.available_rect_before_wrap();
-                        bounds.min.x += inset;
-                        bounds.max.x = bounds.min.x + width;
+                        let bounds = ui
+                            .available_rect_before_wrap()
+                            .shrink2(vec2(theme::GUTTER as f32, 0.));
                         ui.scope_builder(egui::UiBuilder::new().max_rect(bounds), |ui| {
                             theme::form(ui);
-                            ui.add_space(24.);
-                            if self.busy && current != Tab::Vm {
-                                section(ui, &self.progress, |ui| self.progress_indicator(ui));
+                            ui.add_space(theme::GUTTER as f32);
+                            if self.result_tab == current && self.failed {
+                                ui.colored_label(ui.visuals().error_fg_color, &self.output);
                             }
-                            if current == Tab::Vm {
-                                self.vm(ui);
-                            } else {
-                                ui.add_enabled_ui(!self.busy, |ui| self.maintenance(ui));
-                            }
-                            if self.result_tab == current && !self.output.is_empty() {
-                                ui.separator();
-                                if self.failed {
-                                    ui.colored_label(ui.visuals().error_fg_color, &self.output);
-                                } else {
-                                    ui.add(egui::Label::new(&self.output).wrap().selectable(true));
+                            match current {
+                                Tab::Sessions => self.offline_sessions(ui),
+                                Tab::Vm => {
+                                    self.vm(ui);
+                                    if self.overview.is_some() {
+                                        ui.separator();
+                                        ui.add_enabled_ui(!self.busy, |ui| self.maintenance(ui));
+                                    }
                                 }
+                                Tab::Settings => unreachable!(),
+                            }
+                            if self.result_tab == current && !self.failed && !self.output.is_empty()
+                            {
+                                ui.separator();
+                                ui.add(egui::Label::new(&self.output).wrap().selectable(true));
                             }
                             ui.add_space(24.);
                         });
                     });
             });
-        theme::restore_refresh_focus(ui.ctx());
         if let Some(pending) = self.pending.clone() {
-            let resize = matches!(pending, Confirmation::StopForResources);
+            let exit = matches!(pending, Confirmation::Exit);
             let action = match pending {
                 Confirmation::Run(action) => action,
-                Confirmation::StopForResources => Action::Stop,
+                Confirmation::Exit => Action::Stop,
             };
             let stopping = action == Action::Stop;
             let enabled =
@@ -205,15 +198,15 @@ impl App {
                         Action::Update { hot: true } => "アプリのみ更新しますか？",
                         Action::Restore(_) => "バックアップを復元しますか？",
                         Action::DeleteBackup(_) => "バックアップを削除しますか？",
-                        Action::Stop if resize => "リソースを変更するために VM を停止しますか？",
+                        Action::Stop if !exit => "VM を停止しますか？",
                         _ => "VM を停止して終了しますか？",
                     },
                 );
                 if let Action::DeleteBackup(info) = &action {
                     ui.strong(&info.name);
                     ui.label("このバックアップは元に戻せません。現在の VM は残ります。");
-                } else if resize {
-                    ui.label("実行中の作業とターミナルが停止します。停止後に CPU、メモリ、ポートを変更できます。");
+                } else if stopping && !exit {
+                    ui.label("実行中の作業とターミナルが停止します。");
                 } else if stopping {
                     ui.label("実行中の作業とターミナルが停止します。\n管理アプリを閉じると未送信の下書きは失われます。");
                 } else if let Action::Restore(name) = &action {
@@ -229,18 +222,17 @@ impl App {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let run = match action {
-                        Action::Stop if resize => theme::danger(ui, enabled, "VM を停止"),
-                        Action::Stop => theme::danger(ui, enabled, "停止して終了"),
+                        Action::Stop if !exit => theme::danger(ui, enabled, "停止"),
+                        Action::Stop => theme::danger(ui, enabled, "終了"),
                         Action::DeleteBackup(_) => theme::danger(ui, enabled, "削除"),
                         Action::Restart => theme::danger(ui, enabled, "再起動"),
                         Action::Restore(_) => theme::primary(ui, enabled, "復元"),
                         _ => theme::primary(ui, enabled, "更新"),
                     };
-                    let maintain = stopping && !resize && ui.add_enabled(enabled, Button::new("停止して保守を続ける")).clicked();
-                    if run.clicked() || maintain {
+                    if run.clicked() {
                         self.pending = None;
                         if stopping {
-                            self.after_stop = Some(if resize { AfterStop::Resources } else if maintain { AfterStop::Maintenance } else { AfterStop::Exit });
+                            self.after_stop = Some(if exit { AfterStop::Exit } else { AfterStop::Stay });
                         }
                         self.run(ui.ctx(), Some(action), false);
                     }
@@ -253,6 +245,48 @@ impl App {
                 self.pending = None;
             }
         }
+    }
+
+    fn vm_heading(&self, ui: &mut Ui, title: &str, status: Option<&str>) {
+        theme::title(ui, title);
+        if self.busy {
+            ui.add(egui::Spinner::new().size(16.).color(theme::BLUE));
+            ui.add(egui::Label::new(RichText::new(&self.progress).weak()).truncate())
+                .on_hover_text(&self.progress);
+        } else if let Some(label) = status {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.;
+                let running = self.overview.as_ref().is_some_and(|v| v.running);
+                theme::dot(ui, if running { theme::GREEN } else { theme::MUTED });
+                ui.weak(label);
+            });
+        }
+    }
+
+    fn offline_sessions(&mut self, ui: &mut Ui) {
+        let config = self.overview.as_ref().and_then(|v| v.config.as_ref());
+        let can_start = config.is_some_and(|c| c.resources == self.resources);
+        let status = match (&self.overview, config) {
+            (None, _) => None,
+            (_, None) => Some("VM 未作成"),
+            (_, Some(_)) => Some("VM 停止中"),
+        };
+        ui.horizontal(|ui| {
+            self.vm_heading(ui, "セッション", status);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.busy {
+                    return;
+                }
+                if !can_start {
+                    if theme::primary(ui, true, "仮想マシンを開く").clicked() {
+                        self.tab = Tab::Vm;
+                    }
+                } else if theme::primary(ui, !self.checking, "VM を起動").clicked() {
+                    self.run(ui.ctx(), Some(Action::Start), false);
+                }
+            });
+        });
+        self.connection_issue(ui);
     }
 
     fn vm(&mut self, ui: &mut Ui) {
@@ -271,87 +305,69 @@ impl App {
             "仮想マシン"
         };
         let reserved = (3000..4000).contains(&self.resources.port);
-        section(ui, title, |ui| {
-            if self.busy {
-                self.progress_indicator(ui);
-            } else if running {
-                if theme::danger(ui, true, "停止して終了…").clicked() {
-                    self.pending = Some(Confirmation::Run(Action::Stop));
+        ui.horizontal(|ui| {
+            let status = (configured && self.check_error.is_none()).then(|| self.status());
+            self.vm_heading(ui, title, status);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.busy {
+                    return;
                 }
-                if ui.add(theme::quiet("再起動…")).clicked() {
-                    self.pending = Some(Confirmation::Run(Action::Restart));
-                }
-            } else if configured {
-                if theme::primary(ui, !self.checking && !dirty, "起動")
-                    .on_disabled_hover_text("リソースの変更を保存するか、元に戻してください。")
-                    .clicked()
+                if running {
+                    if theme::danger(ui, true, "停止").clicked() {
+                        self.pending = Some(Confirmation::Run(Action::Stop));
+                    }
+                    if ui.add(theme::quiet("再起動")).clicked() {
+                        self.pending = Some(Confirmation::Run(Action::Restart));
+                    }
+                } else if configured {
+                    if theme::primary(ui, !self.checking && !dirty, "起動")
+                        .on_disabled_hover_text("リソースの変更を保存するか、元に戻してください。")
+                        .clicked()
+                    {
+                        self.run(ui.ctx(), Some(Action::Start), false);
+                    }
+                } else if creating
+                    && theme::primary(ui, !reserved && !self.checking, "作成して起動").clicked()
                 {
-                    self.run(ui.ctx(), Some(Action::Start), false);
-                }
-            } else if creating {
-                if theme::primary(ui, !reserved && !self.checking, "作成して起動").clicked() {
                     self.run(ui.ctx(), Some(Action::Init(self.resources)), false);
                 }
-                if ui
-                    .add_enabled(!self.checking, Button::new("動作確認"))
-                    .clicked()
-                {
-                    self.run(ui.ctx(), Some(Action::Doctor), false);
-                }
-            } else if theme::primary(ui, !self.checking, "再接続").clicked() {
-                self.check(ui.ctx(), false);
-            }
+            });
         });
-        if self.busy {
-            ui.horizontal(|ui| {
-                ui.label(&self.progress);
-            });
-        } else if let Some(error) = self.check_error.clone() {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-                if configured
-                    && ui
-                        .add_enabled(!self.checking, Button::new("再接続"))
-                        .clicked()
-                {
-                    self.check(ui.ctx(), false);
-                }
-            });
-        } else if configured {
-            ui.horizontal(|ui| {
-                theme::dot(
-                    ui,
-                    if running {
-                        theme::GREEN
-                    } else {
-                        ui.visuals().weak_text_color()
-                    },
+        if !self.busy
+            && let Some(error) = &self.check_error
+        {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+        let Some(vm) = &self.overview else { return };
+        if let Some(config) = &vm.config {
+            vm_columns(ui, |cols| {
+                cols[0].weak("システム");
+                cols[0].label(
+                    RichText::new(format!("Fedora Cloud 45 ({})", config.arch))
+                        .color(theme::STRONG),
                 );
-                ui.label(self.status());
-                if let Some(config) = self.overview.as_ref().and_then(|vm| vm.config.as_ref()) {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.weak(format!("Fedora Cloud 45  /  {}", config.arch));
+                cols[1].weak("ディスクファイル");
+                cols[1].label(
+                    RichText::new(format!("{:.2} GiB", vm.disk_bytes as f64 / 1073741824.))
+                        .color(theme::STRONG),
+                );
+                cols[2].weak("接続先");
+                let url = egui::Label::new(RichText::new(config.url()).color(theme::STRONG))
+                    .selectable(true);
+                if cols[2].available_width() >= 230. {
+                    cols[2].spacing_mut().interact_size.y = 18.;
+                    cols[2].horizontal(|ui| {
+                        ui.add(url);
+                        ui.weak("SSH 無効");
                     });
+                } else {
+                    cols[2].add(url);
+                    cols[2].weak("SSH 無効");
                 }
             });
         } else if creating {
             ui.weak("システム用 32 GiB、データ用 100 GiB の仮想ディスクを作成します。");
         }
-        let Some(vm) = &self.overview else { return };
-        let disk_bytes = vm.disk_bytes;
-        if let Some(config) = &vm.config {
-            ui.horizontal(|ui| {
-                ui.weak("接続先");
-                ui.add(egui::Label::new(config.url()).selectable(true));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.weak(format!(
-                        "ディスクファイル  {:.2} GiB",
-                        disk_bytes as f64 / 1073741824.
-                    ));
-                });
-            });
-        }
-        let has_backups = !vm.backups.is_empty();
         ui.separator();
         section(ui, "リソース", |ui| {
             ui.set_min_height(theme::CONTROL);
@@ -359,12 +375,8 @@ impl App {
                 return;
             }
             if running {
-                if ui
-                    .add_enabled(!self.checking, Button::new("停止して変更…"))
-                    .clicked()
-                {
-                    self.pending = Some(Confirmation::StopForResources);
-                }
+                ui.weak("停止中のみ変更可");
+                theme::lock(ui);
             } else if let Some(original) = saved.filter(|_| dirty) {
                 if theme::primary(ui, !self.checking && !reserved, "変更を保存").clicked() {
                     self.run(
@@ -382,42 +394,32 @@ impl App {
                 }
             }
         });
-        ui.columns(3, |cols| {
-            for col in cols.iter_mut() {
-                col.spacing_mut().item_spacing.y = 8.;
-            }
+        vm_columns(ui, |cols| {
             cols[0].weak("CPU");
             cols[1].weak("メモリ");
             cols[2].weak("ポート");
-            if let Some(current) = saved.filter(|_| running || self.busy) {
-                cols[0].label(format!("{} vCPU", current.cpus));
-                cols[1].label(format!("{} MiB", current.memory));
-                cols[2].label(current.port.to_string());
+            let mut current = saved.unwrap_or(self.resources);
+            let fields = if running {
+                &mut current
             } else {
-                let size = vec2(cols[0].available_width().min(168.), theme::CONTROL);
-                cols[0].add_enabled_ui(!self.busy, |ui| {
-                    ui.add_sized(
-                        size,
-                        egui::DragValue::new(&mut self.resources.cpus)
-                            .range(1..=64)
-                            .suffix(" vCPU"),
-                    );
-                });
-                cols[1].add_enabled_ui(!self.busy, |ui| {
-                    ui.add_sized(
-                        size,
-                        egui::DragValue::new(&mut self.resources.memory)
-                            .range(2048..=262144)
-                            .speed(128)
-                            .suffix(" MiB"),
-                    );
-                });
-                cols[2].add_enabled_ui(!self.busy, |ui| {
-                    ui.add_sized(
-                        size,
-                        egui::DragValue::new(&mut self.resources.port).range(1024..=65535),
-                    );
-                });
+                &mut self.resources
+            };
+            let controls = [
+                egui::DragValue::new(&mut fields.cpus)
+                    .range(1..=64)
+                    .suffix(" vCPU"),
+                egui::DragValue::new(&mut fields.memory)
+                    .range(2048..=262144)
+                    .speed(128)
+                    .suffix(" MiB"),
+                egui::DragValue::new(&mut fields.port).range(1024..=65535),
+            ];
+            for (col, control) in cols.iter_mut().zip(controls) {
+                let size = vec2(col.available_width(), theme::CONTROL);
+                if running {
+                    col.visuals_mut().disabled_alpha = 0.7;
+                }
+                col.add_enabled(!running && !self.busy, control.min_size(size));
             }
         });
         if !running && reserved {
@@ -425,9 +427,6 @@ impl App {
                 ui.visuals().error_fg_color,
                 "3000〜3999 はプレビュー用です。別のポートを指定してください。",
             );
-        }
-        if creating && has_backups {
-            ui.weak("作成済みのバックアップは「保守」から復元できます。");
         }
     }
 
@@ -452,40 +451,41 @@ impl App {
                 self.run(ui.ctx(), None, true);
             }
         });
-        self.connection_issue(ui);
         ui.separator();
-        section(ui, "更新", |ui| {
-            if ui
-                .add_enabled(running, Button::new("アプリのみ更新…"))
-                .clicked()
-            {
-                self.pending = Some(Confirmation::Run(Action::Update { hot: true }));
-            }
-            if ui.add_enabled(exists, Button::new("通常の更新…")).clicked() {
-                self.pending = Some(Confirmation::Run(Action::Update { hot: false }));
-            }
+        ui.horizontal(|ui| {
+            theme::title(ui, "更新");
+            ui.weak(format!(
+                "同梱バージョン  {}",
+                &agent_launcher::REVISION[..8]
+            ));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add_enabled(running, Button::new("アプリのみ更新"))
+                    .clicked()
+                {
+                    self.pending = Some(Confirmation::Run(Action::Update { hot: true }));
+                }
+                if ui.add_enabled(exists, Button::new("通常の更新")).clicked() {
+                    self.pending = Some(Confirmation::Run(Action::Update { hot: false }));
+                }
+            });
         });
-        ui.weak(format!(
-            "同梱バージョン  {}",
-            &agent_launcher::REVISION[..8]
-        ));
         ui.separator();
         section(ui, "バックアップ", |ui| {
-            if running && ui.add_enabled(free, Button::new("VM を停止…")).clicked() {
-                self.pending = Some(Confirmation::Run(Action::Stop));
-            }
             if exists
-                && !running
                 && ui
-                    .add_enabled(free, Button::new("バックアップを作成"))
+                    .add_enabled(free && !running, Button::new("バックアップを作成"))
                     .clicked()
             {
                 self.run(ui.ctx(), Some(Action::Backup), false);
             }
         });
-        if running {
-            ui.weak("作成・削除には「停止して保守を続ける」を選びます。");
-        } else {
+        if exists
+            || self
+                .overview
+                .as_ref()
+                .is_some_and(|vm| !vm.backups.is_empty())
+        {
             ui.weak("認証情報を含みます。暗号化されません。");
         }
         if let Some(vm) = &self.overview {
@@ -498,19 +498,16 @@ impl App {
                     ),
                 );
             }
-            if vm.backups.is_empty() {
-                ui.weak("利用できるバックアップはありません。");
-            }
             for backup in &vm.backups {
                 ui.horizontal(|ui| {
                     ui.label(&backup.name);
                     ui.weak(format!("{:.2} GiB", backup.bytes as f64 / 1073741824.));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if theme::danger(ui, free && !running, "削除…").clicked() {
+                        if theme::danger(ui, free && !running, "削除").clicked() {
                             self.pending =
                                 Some(Confirmation::Run(Action::DeleteBackup(backup.clone())));
                         }
-                        if !exists && ui.add_enabled(free, Button::new("復元…")).clicked() {
+                        if !exists && ui.add_enabled(free, Button::new("復元")).clicked() {
                             self.pending =
                                 Some(Confirmation::Run(Action::Restore(backup.name.clone())));
                         }
@@ -522,29 +519,19 @@ impl App {
 
     fn settings_page(&mut self, ui: &mut Ui, running: bool) {
         let current = self.sessions.setup_section();
-        let narrow = ui.available_width() < 800.;
-        egui::Panel::left("settings-navigation")
-            .exact_size(if narrow { 174. } else { 204. })
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(
-                Frame::NONE
-                    .fill(theme::SIDEBAR)
-                    .inner_margin(Margin::symmetric(14, 16)),
-            )
-            .show(ui, |ui| {
-                ui.add_enabled_ui(!self.busy && self.sessions.can_navigate(), |ui| {
-                    if let Some(dest) = setup::sidebar(ui, current, running) {
-                        if current.is_some() {
-                            self.sessions.navigate(dest);
-                        } else if let setup::Destination::Section(section) = dest {
-                            self.sessions.open_setup(section);
-                        }
-                        ui.ctx().request_repaint();
+        Self::navigation_panel(ui).show(ui, |ui| {
+            ui.add_enabled_ui(!self.busy && self.sessions.can_navigate(), |ui| {
+                if let Some(dest) = setup::sidebar(ui, current, running) {
+                    if current.is_some() {
+                        self.sessions.navigate(dest);
+                    } else if let setup::Destination::Section(section) = dest {
+                        self.sessions.open_setup(section);
                     }
-                });
+                    ui.ctx().request_repaint();
+                }
             });
-        let pad = ((ui.available_width() - 660.) / 2.).max(if narrow { 24. } else { 36. });
+        });
+        let pad = theme::GUTTER as f32;
         egui::CentralPanel::default()
             .frame(Frame::NONE)
             .show(ui, |ui| {
@@ -616,14 +603,7 @@ impl App {
         }
         ui.separator();
         section(ui, "終了", |ui| {
-            if ui
-                .button(if running {
-                    "VM を停止して終了…"
-                } else {
-                    "終了"
-                })
-                .clicked()
-            {
+            if ui.button("終了").clicked() {
                 self.quit(ui.ctx());
             }
         });
@@ -640,7 +620,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = App::state();
         let mut previous = None;
-        for page in [Tab::Sessions, Tab::Vm, Tab::Maintenance, Tab::Settings] {
+        for page in [Tab::Sessions, Tab::Vm, Tab::Settings] {
             app.tab = page;
             let mut frame = ctx.run_ui(
                 egui::RawInput {
@@ -653,7 +633,7 @@ mod tests {
                 |ui| app.render(ui),
             );
             frame.textures_delta.clear();
-            let tabs = ["セッション", "仮想マシン", "保守", "設定"].map(|name| {
+            let tabs = ["セッション", "仮想マシン", "設定"].map(|name| {
                 frame
                     .shapes
                     .iter()
@@ -720,7 +700,8 @@ mod tests {
             "メモリ",
             "ポート",
             "ディスクファイル",
-            "停止して変更",
+            "停止中のみ変更可",
+            "SSH 無効",
         ] {
             assert!(running.contains(field), "{running}");
         }

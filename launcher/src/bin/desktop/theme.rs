@@ -201,6 +201,8 @@ pub enum Icon {
     Search,
     Add,
     Close,
+    Folder,
+    Download,
     Terminal,
     Archive,
 }
@@ -235,6 +237,31 @@ pub fn icon(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
             line(vec2(-5., -5.), vec2(5., 5.));
             line(vec2(-5., 5.), vec2(5., -5.));
         }
+        Icon::Folder => {
+            paint.add(egui::Shape::closed_line(
+                [
+                    (-9., -7.),
+                    (-3., -7.),
+                    (0., -4.),
+                    (9., -4.),
+                    (9., 7.),
+                    (-9., 7.),
+                ]
+                .into_iter()
+                .map(|(x, y)| center + vec2(x, y))
+                .collect(),
+                stroke,
+            ));
+            line(vec2(-9., -1.), vec2(9., -1.));
+        }
+        Icon::Download => {
+            line(vec2(0., -8.), vec2(0., 3.));
+            line(vec2(-5., -2.), vec2(0., 3.));
+            line(vec2(5., -2.), vec2(0., 3.));
+            line(vec2(-8., 4.), vec2(-8., 8.));
+            line(vec2(-8., 8.), vec2(8., 8.));
+            line(vec2(8., 8.), vec2(8., 4.));
+        }
         Icon::Terminal => {
             let rect = egui::Rect::from_center_size(center, vec2(20., 16.));
             paint.rect_stroke(rect, 3, stroke, egui::StrokeKind::Inside);
@@ -254,35 +281,19 @@ pub fn icon(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
     response.on_hover_text(label)
 }
 
+pub fn lock(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(14., 16.), egui::Sense::hover());
+    let c = rect.center();
+    let stroke = Stroke::new(1.4, MUTED);
+    let shackle = egui::Rect::from_center_size(c - vec2(0., 3.), vec2(8., 9.));
+    let body = egui::Rect::from_center_size(c + vec2(0., 3.), vec2(13., 9.));
+    ui.painter()
+        .rect_stroke(shackle, 4, stroke, egui::StrokeKind::Inside);
+    ui.painter()
+        .rect(body, 2, BACKGROUND, stroke, egui::StrokeKind::Inside);
+}
+
 pub fn dot(ui: &mut Ui, color: Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(8., 8.), egui::Sense::hover());
     ui.painter().circle_filled(r.center(), 3.5, color);
-}
-
-// A pointer refresh should not interrupt typing. Keyboard users retain focus
-// on the button they reached with Tab.
-pub fn refresh(ui: &mut Ui, enabled: bool, button: Button<'_>) -> egui::Response {
-    let id = ui.make_persistent_id("focus-before-refresh");
-    if !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
-        let focused = ui.memory(|m| m.focused());
-        ui.data_mut(|d| d.insert_temp(id, focused));
-    }
-    let response = ui.add_enabled(enabled, button);
-    if response.clicked_by(egui::PointerButton::Primary)
-        && let Some(previous) = ui.data(|d| d.get_temp::<Option<egui::Id>>(id)).flatten()
-    {
-        ui.data_mut(|d| d.insert_temp(egui::Id::unique("restore-focus"), Some(previous)));
-    }
-    response
-}
-
-pub fn restore_refresh_focus(ctx: &egui::Context) {
-    // TextEdit surrenders focus on clicks elsewhere during its own layout.
-    if let Some(id) = ctx
-        .data_mut(|d| d.remove_temp::<Option<egui::Id>>(egui::Id::unique("restore-focus")))
-        .flatten()
-    {
-        ctx.memory_mut(|m| m.request_focus(id));
-        ctx.request_repaint();
-    }
 }

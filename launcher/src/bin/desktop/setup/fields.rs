@@ -347,7 +347,7 @@ fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Op
                     }
                 }
                 if ui
-                    .add_enabled(available(row), Button::new("接続テスト…"))
+                    .add_enabled(available(row), Button::new("接続テスト"))
                     .clicked()
                 {
                     *confirm = Some(Confirm::Request(
@@ -358,13 +358,13 @@ fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Op
             });
             ui.separator();
             ui.horizontal_wrapped(|ui| {
-                if oauth && authorized && ui.add(theme::quiet("認証を解除…")).clicked() {
+                if oauth && authorized && ui.add(theme::quiet("認証を解除")).clicked() {
                     *confirm = Some(Confirm::Request(
                         "この接続の認証を解除しますか？",
                         post("disconnect", json!({})),
                     ));
                 }
-                if theme::danger(ui, true, "接続を削除…").clicked() {
+                if theme::danger(ui, true, "接続を削除").clicked() {
                     *confirm = Some(Confirm::Remove("models", i));
                 }
             });
@@ -643,7 +643,7 @@ fn connections(
             if mcp && row["auth"] == "oauth" && theme::primary(ui, true, "認証").clicked() {
                 request = Some(post("oauth"));
             }
-            if mcp && ui.button("接続テスト…").clicked() {
+            if mcp && ui.button("接続テスト").clicked() {
                 *confirm = Some(Confirm::Request(
                     "登録したサーバーを起動または接続してツールを確認しますか？",
                     post("test"),
@@ -652,13 +652,13 @@ fn connections(
         });
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            if mcp && ui.add(theme::quiet("認証を解除…")).clicked() {
+            if mcp && ui.add(theme::quiet("認証を解除")).clicked() {
                 *confirm = Some(Confirm::Request(
                     "認証情報と環境変数を削除しますか？",
                     post("disconnect"),
                 ));
             }
-            if theme::danger(ui, true, "削除…").clicked() {
+            if theme::danger(ui, true, "削除").clicked() {
                 *confirm = Some(Confirm::Remove(key, i));
             }
         });
@@ -792,7 +792,7 @@ fn items(
                 if editable
                     && ui
                         .add(theme::quiet(
-                            egui::RichText::new("削除…").color(ui.visuals().error_fg_color),
+                            egui::RichText::new("削除").color(ui.visuals().error_fg_color),
                         ))
                         .clicked()
                 {

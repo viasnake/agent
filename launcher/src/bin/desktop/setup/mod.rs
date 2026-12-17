@@ -170,7 +170,7 @@ impl Editor {
 
 enum Confirm {
     Discard(Destination),
-    Reload,
+    DiscardEdits,
     Request(&'static str, Request),
     Remove(&'static str, usize),
 }
@@ -217,7 +217,9 @@ impl Setup {
             Ok(data) => data,
             Err(err) => {
                 self.editor.error = Some(err.to_string());
-                self.poll = None;
+                if !self.login.is_null() || (req.task == Task::Load && !self.dirty()) {
+                    self.poll = Some(Instant::now() + Duration::from_secs(3));
+                }
                 return;
             }
         };
@@ -241,12 +243,32 @@ impl Setup {
                     }
                 }
             }
-            Task::Handoff => self.login = json!({"desktop":data}),
+            Task::Handoff => {
+                self.login = json!({"desktop":data});
+                self.poll = Some(Instant::now() + Duration::from_secs(2));
+            }
             Task::Skill => {
                 self.editor.original_item = data.clone();
                 self.editor.item = data;
             }
             Task::Load | Task::Save | Task::Memory | Task::Inspect => {
+                if req.task == Task::Load {
+                    self.poll = None;
+                    if self.login["desktop"].is_string() {
+                        let connected = data["mcp"].as_array().is_some_and(|rows| {
+                            rows.iter().any(|r| {
+                                r["id"].as_str() == self.editor.selected.as_deref()
+                                    && r["authorized"] == true
+                            })
+                        });
+                        if !connected {
+                            self.poll = Some(Instant::now() + Duration::from_secs(2));
+                            return;
+                        }
+                        self.login = Value::Null;
+                        self.editor.notice = "認証が完了しました。".into();
+                    }
+                }
                 self.reviewed = req.task == Task::Save && self.reviewing();
                 self.editor.replace(data);
                 if self.editor.detail_title(self.section).is_none() {
@@ -262,14 +284,26 @@ impl Setup {
         }
     }
 
+    fn poll_due(&self, ui: &Ui) -> bool {
+        let Some(next) = self.poll else { return false };
+        let wait = next.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
+            return true;
+        }
+        ui.ctx().request_repaint_after(wait);
+        false
+    }
+
     fn login_ui(&mut self, ui: &mut Ui, free: bool) -> Option<Request> {
         let mut request = None;
         if let Some(url) = self.login["desktop"].as_str() {
-            ui.label("ブラウザーで MCP の認証を完了してから、設定を再読み込みしてください。");
             ui.hyperlink_to("認証ページを開く", url);
-            if ui.button("設定に戻って再読み込み").clicked() {
+            if ui.add_enabled(free, theme::quiet("設定に戻る")).clicked() {
                 self.login = Value::Null;
+                self.poll = None;
                 self.reload = true;
+            } else if free && self.poll_due(ui) {
+                return Some(Request::read(Task::Load, self.section.path()));
             }
             return None;
         }
@@ -328,25 +362,15 @@ impl Setup {
                     json!({}),
                 ));
             }
-            if self.poll.is_none() && free && ui.button("認証状態を再確認").clicked() {
-                request = Some(Request::read(Task::Login, &path));
-            }
-            if self.poll.is_none() && free && ui.button("設定に戻る").clicked() {
+            if self.editor.error.is_some() && free && ui.button("設定に戻る").clicked() {
                 self.login = Value::Null;
                 self.callback.clear();
+                self.poll = None;
                 self.reload = true;
             }
         });
-        if free
-            && request.is_none()
-            && let Some(next) = self.poll
-        {
-            if next <= Instant::now() {
-                request = Some(Request::read(Task::Login, path));
-            } else {
-                ui.ctx()
-                    .request_repaint_after(next.saturating_duration_since(Instant::now()));
-            }
+        if free && request.is_none() && self.poll_due(ui) {
+            request = Some(Request::read(Task::Login, path));
         }
         request
     }
@@ -479,15 +503,12 @@ impl Setup {
                 if let Some(err) = &self.editor.error {
                     ui.colored_label(ui.visuals().error_fg_color, err);
                     if !active
+                        && self.dirty()
                         && ui
-                            .add_enabled(allowed, theme::quiet("再読み込み"))
+                            .add_enabled(allowed, theme::quiet("変更を破棄"))
                             .clicked()
                     {
-                        if self.dirty() {
-                            self.confirm = Some(Confirm::Reload);
-                        } else {
-                            self.reload = true;
-                        }
+                        self.confirm = Some(Confirm::DiscardEdits);
                     }
                 }
                 if active {
@@ -518,8 +539,11 @@ impl Setup {
             self.navigate(Destination::Section(self.section));
             ui.ctx().request_repaint();
         }
-        if self.reload && free {
+        if free
+            && (self.reload || (!active && action.is_none() && !self.dirty() && self.poll_due(ui)))
+        {
             self.reload = false;
+            self.poll = None;
             return Some(Action::Send(Request::read(Task::Load, self.section.path())));
         }
         action
@@ -533,7 +557,7 @@ impl Setup {
             ui.set_width(404.);
             let (message, label) = match self.confirm.as_ref().unwrap() {
                 Confirm::Discard(_) => ("未保存の変更を破棄して移動しますか？", "破棄して移動"),
-                Confirm::Reload => ("この設定の未保存の変更を破棄しますか？", "再読み込み"),
+                Confirm::DiscardEdits => ("この設定の未保存の変更を破棄しますか？", "変更を破棄"),
                 Confirm::Request(message, _) => (*message, "実行"),
                 Confirm::Remove(..) => (
                     "一覧から削除しますか？ 保存すると全セッションに反映されます。",
@@ -552,7 +576,7 @@ impl Setup {
                     self.destination = Some(dest);
                     ctx.request_repaint();
                 }
-                Confirm::Reload => self.reload = true,
+                Confirm::DiscardEdits => self.switch(self.section),
                 Confirm::Request(_, req) => return Some(Action::Send(req)),
                 Confirm::Remove(key, i) => {
                     self.editor.draft[key].as_array_mut().unwrap().remove(i);
@@ -685,6 +709,24 @@ mod tests {
         assert!(s.dirty());
         s.editor.item["content"] = json!("Example");
         assert!(!s.dirty());
+    }
+
+    #[test]
+    fn handoff_waits_for_the_selected_server_and_recovers_from_read_failures() {
+        let mut s = Setup::new(Section::Mcp, None);
+        s.editor.selected = Some("one".into());
+        s.complete(
+            Request::read(Task::Handoff, "settings/mcp/one/oauth"),
+            Ok(json!("test")),
+        );
+        let load = || Request::read(Task::Load, "settings");
+        s.complete(load(), Err(anyhow::anyhow!("offline")));
+        assert!(s.poll.is_some() && !s.login.is_null());
+        s.complete(load(), Ok(json!({"mcp":[{"id":"two","authorized":true}]})));
+        assert!(s.poll.is_some() && !s.login.is_null());
+        s.complete(load(), Ok(json!({"mcp":[{"id":"one","authorized":true}]})));
+        assert!(s.poll.is_none() && s.login.is_null());
+        assert_eq!(s.editor.saved["mcp"][0]["authorized"], true);
     }
 
     #[test]

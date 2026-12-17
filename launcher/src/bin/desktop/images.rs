@@ -3,6 +3,7 @@ use agent_launcher::Config;
 use anyhow::{Result, ensure};
 use eframe::egui::{self, ColorImage, Context, TextureHandle, Ui, Vec2};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use std::time::{Duration, Instant};
 use std::{collections::HashMap, io::Cursor, sync::mpsc};
 use uuid::Uuid;
 
@@ -21,18 +22,18 @@ pub(super) fn session_file(url: &str) -> Option<String> {
     let path = percent_decode_str(url.strip_prefix("./").unwrap_or(url))
         .decode_utf8()
         .ok()?;
-    if path.encode_utf16().count() > 240
+    valid_session_file(&path).then(|| path.into_owned())
+}
+
+pub(super) fn valid_session_file(path: &str) -> bool {
+    !(path.encode_utf16().count() > 240
         || !path.starts_with("outputs/") && !path.starts_with("attachments/")
         || path.contains(['\\', '?', '#'])
         || path.chars().any(char::is_control)
-        || path.split('/').any(|part| matches!(part, "" | "." | ".."))
-    {
-        return None;
-    }
-    Some(path.into_owned())
+        || path.split('/').any(|part| matches!(part, "" | "." | "..")))
 }
 
-fn decode(bytes: Vec<u8>) -> Result<ColorImage> {
+pub(super) fn decode(bytes: Vec<u8>) -> Result<ColorImage> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     ensure!(
         matches!(
@@ -62,11 +63,13 @@ fn decode(bytes: Vec<u8>) -> Result<ColorImage> {
 struct Preview {
     texture: Option<TextureHandle>,
     expanded: bool,
+    retry: Option<Instant>,
     seen: u64,
 }
 
 struct Loading {
     path: String,
+    retrying: bool,
     rx: mpsc::Receiver<(Client, Option<ColorImage>)>,
 }
 
@@ -124,6 +127,8 @@ impl Images {
             self.previews.insert(
                 load.path,
                 Preview {
+                    retry: (texture.is_none() && !load.retrying)
+                        .then(|| Instant::now() + Duration::from_secs(4)),
                     texture,
                     expanded: false,
                     seen: self.frame,
@@ -159,6 +164,7 @@ impl Images {
         let ctx = ctx.clone();
         self.loading = Some(Loading {
             path: path.clone(),
+            retrying: self.previews.contains_key(&path),
             rx,
         });
         std::thread::spawn(move || {
@@ -259,12 +265,22 @@ impl Images {
                 }
                 response.on_hover_text(alt);
             } else {
-                let retry = ui.add(theme::quiet("画像を再読み込み")).on_hover_text(alt);
-                if ui.is_rect_visible(retry.rect) {
+                let message = if preview.retry.is_some() {
+                    "画像を読み込み中"
+                } else {
+                    "画像を表示できません"
+                };
+                let response = ui.weak(message).on_hover_text(alt);
+                if ui.is_rect_visible(response.rect) {
                     preview.seen = self.frame;
-                }
-                if retry.clicked() {
-                    self.previews.remove(&path);
+                    if let Some(at) = preview.retry {
+                        let wait = at.saturating_duration_since(Instant::now());
+                        if !wait.is_zero() {
+                            ui.ctx().request_repaint_after(wait);
+                        } else if self.loading.is_none() && self.next.is_none() {
+                            self.next = Some(path);
+                        }
+                    }
                 }
             }
         });

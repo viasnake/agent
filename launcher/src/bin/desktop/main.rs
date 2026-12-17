@@ -2,6 +2,7 @@
 
 mod api;
 mod conversation;
+mod events;
 mod files;
 mod images;
 mod login;
@@ -71,21 +72,19 @@ fn main() -> eframe::Result {
 enum Tab {
     Sessions,
     Vm,
-    Maintenance,
     Settings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum AfterStop {
-    Resources,
+    Stay,
     Exit,
-    Maintenance,
 }
 
 #[derive(Clone)]
 enum Confirmation {
     Run(Action),
-    StopForResources,
+    Exit,
 }
 
 enum Event {
@@ -111,11 +110,9 @@ struct App {
     checking: bool,
     check_error: Option<String>,
     initial: bool,
-    open_sessions: bool,
     result_tab: Tab,
     pending: Option<Confirmation>,
     busy: bool,
-    busy_label: &'static str,
     progress: String,
     output: String,
     failed: bool,
@@ -142,11 +139,9 @@ impl App {
             checking: false,
             check_error: None,
             initial: true,
-            open_sessions: false,
             result_tab: Tab::Vm,
             pending: None,
             busy: false,
-            busy_label: "",
             progress: String::new(),
             output: String::new(),
             failed: false,
@@ -252,6 +247,13 @@ impl App {
         });
     }
 
+    fn disconnect_sessions(&mut self) {
+        if self.sessions.setup_section().is_some() {
+            self.tab = Tab::Settings;
+        }
+        self.sessions.disconnect();
+    }
+
     fn accept_check(&mut self, overview: Result<Overview>, result: Result<()>) {
         let next = match overview {
             Ok(vm) => vm,
@@ -264,7 +266,7 @@ impl App {
         let previous = self.overview.as_ref();
         let replaced = previous.and_then(|vm| vm.config.as_ref()) != next.config.as_ref();
         if replaced || previous.is_some_and(|vm| vm.running != next.running) {
-            self.sessions.disconnect();
+            self.disconnect_sessions();
             self.pending = None;
             if replaced {
                 self.resources = next
@@ -272,9 +274,6 @@ impl App {
                     .as_ref()
                     .map(|c| c.resources)
                     .unwrap_or_default();
-            }
-            if !next.running && self.tab == Tab::Sessions {
-                self.tab = Tab::Vm;
             }
         }
         if self.overview.is_none() {
@@ -298,31 +297,12 @@ impl App {
         }
         if matches!(
             action,
-            Some(Action::Start | Action::Init(_) | Action::Stop | Action::Restart)
-        ) {
-            self.tab = Tab::Vm;
-        }
-        self.result_tab = self.tab;
-        self.open_sessions = matches!(action, Some(Action::Init(_) | Action::Start));
-        if matches!(
-            action,
             Some(Action::Restart | Action::Stop | Action::Update { .. })
         ) {
-            self.sessions.disconnect();
+            self.disconnect_sessions();
         }
+        self.result_tab = self.tab;
         self.busy = true;
-        self.busy_label = match action {
-            Some(Action::Start) => "起動中",
-            Some(Action::Init(_)) => "作成中",
-            Some(Action::Stop) => "停止処理中",
-            Some(Action::Restart) => "再起動中",
-            Some(Action::Update { .. }) => "更新中",
-            Some(Action::Backup) => "作成中",
-            Some(Action::DeleteBackup(_)) => "削除中",
-            Some(Action::Restore(_)) => "復元中",
-            Some(Action::Resize { .. }) => "保存中",
-            _ => "確認中",
-        };
         self.progress = match action {
             Some(Action::Start) => "仮想マシンを起動しています",
             Some(Action::Update { .. }) => "Agent を更新しています",
@@ -395,7 +375,7 @@ impl App {
             || !agent_launcher::vm_running().is_ok_and(|v| !v)
         {
             self.show(ctx);
-            self.pending = Some(Confirmation::Run(Action::Stop));
+            self.pending = Some(Confirmation::Exit);
         } else if !self.sessions.writing() {
             self.quitting = true;
             ctx.send_viewport_cmd(Window::Close);
@@ -408,22 +388,19 @@ impl App {
         };
         if self.failed {
             self.output = format!("VM の停止を確認できませんでした。\n{}", self.output);
+            self.result_tab = Tab::Vm;
+            self.tab = Tab::Vm;
             return;
         }
         if !self.overview.as_ref().is_some_and(|v| !v.running) {
             self.failed = true;
             self.output = "VM の停止を確認できませんでした。".into();
+            self.result_tab = Tab::Vm;
             self.tab = Tab::Vm;
             self.show(ctx);
         } else if next == AfterStop::Exit {
             self.quitting = true;
             ctx.send_viewport_cmd(Window::Close);
-        } else {
-            self.tab = if next == AfterStop::Maintenance {
-                Tab::Maintenance
-            } else {
-                Tab::Vm
-            };
         }
     }
 
@@ -433,10 +410,20 @@ impl App {
             "quit" => self.quit(ctx),
             "open" if !self.busy && !self.checking => {
                 self.show(ctx);
-                if self.overview.as_ref().is_some_and(|vm| vm.running) {
-                    self.tab = Tab::Sessions;
+                if self.sessions.setup_section().is_some() {
+                    self.sessions
+                        .navigate(setup::Destination::Tab(Tab::Sessions));
                 } else {
-                    self.run(ctx, Some(Action::Start), false);
+                    self.tab = Tab::Sessions;
+                    if self.overview.as_ref().is_some_and(|vm| {
+                        !vm.running
+                            && vm
+                                .config
+                                .as_ref()
+                                .is_some_and(|c| c.resources == self.resources)
+                    }) {
+                        self.run(ctx, Some(Action::Start), false);
+                    }
                 }
             }
             "restart" if !self.busy => {
@@ -506,28 +493,23 @@ impl eframe::App for App {
                     let next = overview.ok();
                     let config = next.as_ref().and_then(|vm| vm.config.as_ref());
                     let running = next.as_ref().is_some_and(|vm| vm.running);
-                    if previous != config || !running {
-                        self.sessions.disconnect();
+                    let changed = previous != config;
+                    if changed || !running {
+                        self.disconnect_sessions();
                     }
-                    if previous != config {
+                    if changed {
                         self.resources = config.map(|c| c.resources).unwrap_or_default();
                     }
                     self.overview = next;
                     self.failed = error.is_some();
                     self.output = error.unwrap_or_else(|| output.unwrap_or_default());
                     if self.failed {
-                        if self.result_tab == Tab::Sessions || self.overview.is_none() {
-                            self.result_tab = Tab::Vm;
+                        if self.result_tab == Tab::Sessions && running {
+                            self.check_error = Some(self.output.clone());
                         }
-                        self.tab = self.result_tab;
                         self.show(ctx);
-                    } else if !running && self.tab == Tab::Sessions {
-                        self.tab = Tab::Vm;
-                    } else if running && (self.initial || self.open_sessions) {
+                    } else if running && self.initial {
                         self.tab = Tab::Sessions;
-                    }
-                    if self.initial || self.open_sessions {
-                        self.sessions.refresh_now();
                     }
                     self.initial = false;
                     self.stopped(ctx);
@@ -547,17 +529,16 @@ mod shutdown_tests {
     use super::*;
 
     #[test]
-    fn exit_requires_a_confirmed_stop_and_maintenance_keeps_the_window_open() {
+    fn exit_requires_a_confirmed_stop_and_stop_allows_resource_edits() {
         let ctx = egui::Context::default();
         for (running, failed, next, exit) in [
             (true, false, AfterStop::Exit, false),
             (false, true, AfterStop::Exit, false),
-            (false, false, AfterStop::Maintenance, false),
-            (false, false, AfterStop::Resources, false),
+            (false, false, AfterStop::Stay, false),
             (false, false, AfterStop::Exit, true),
         ] {
             let mut app = App::state();
-            app.tab = Tab::Maintenance;
+            app.tab = Tab::Vm;
             app.overview = Some(Overview {
                 config: None,
                 running,
@@ -570,10 +551,8 @@ mod shutdown_tests {
             app.stopped(&ctx);
             assert_eq!(app.quitting, exit);
             assert!(app.after_stop.is_none());
-            if next == AfterStop::Resources {
+            if next == AfterStop::Stay {
                 assert!(app.tab == Tab::Vm);
-            } else if next == AfterStop::Maintenance {
-                assert!(app.tab == Tab::Maintenance);
             }
             assert_eq!(app.failed, failed || running);
         }
