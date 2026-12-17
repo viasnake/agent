@@ -75,8 +75,15 @@ enum Tab {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum AfterStop {
+    Resources,
     Exit,
     Maintenance,
+}
+
+#[derive(Clone)]
+enum Confirmation {
+    Run(Action),
+    StopForResources,
 }
 
 enum Event {
@@ -104,7 +111,7 @@ struct App {
     initial: bool,
     open_sessions: bool,
     result_tab: Tab,
-    pending: Option<Action>,
+    pending: Option<Confirmation>,
     busy: bool,
     busy_label: &'static str,
     progress: String,
@@ -386,7 +393,7 @@ impl App {
             || !agent_launcher::vm_running().is_ok_and(|v| !v)
         {
             self.show(ctx);
-            self.pending = Some(Action::Stop);
+            self.pending = Some(Confirmation::Run(Action::Stop));
         } else if !self.sessions.writing() {
             self.quitting = true;
             ctx.send_viewport_cmd(Window::Close);
@@ -410,7 +417,11 @@ impl App {
             self.quitting = true;
             ctx.send_viewport_cmd(Window::Close);
         } else {
-            self.tab = Tab::Maintenance;
+            self.tab = if next == AfterStop::Maintenance {
+                Tab::Maintenance
+            } else {
+                Tab::Vm
+            };
         }
     }
 
@@ -428,7 +439,7 @@ impl App {
             }
             "restart" if !self.busy => {
                 self.show(ctx);
-                self.pending = Some(Action::Restart);
+                self.pending = Some(Confirmation::Run(Action::Restart));
             }
             _ => {
                 self.show(ctx);
@@ -540,9 +551,11 @@ mod shutdown_tests {
             (true, false, AfterStop::Exit, false),
             (false, true, AfterStop::Exit, false),
             (false, false, AfterStop::Maintenance, false),
+            (false, false, AfterStop::Resources, false),
             (false, false, AfterStop::Exit, true),
         ] {
             let mut app = App::state();
+            app.tab = Tab::Maintenance;
             app.overview = Some(Overview {
                 config: None,
                 running,
@@ -555,7 +568,11 @@ mod shutdown_tests {
             app.stopped(&ctx);
             assert_eq!(app.quitting, exit);
             assert!(app.after_stop.is_none());
-            assert_eq!(app.tab == Tab::Maintenance, next == AfterStop::Maintenance);
+            if next == AfterStop::Resources {
+                assert!(app.tab == Tab::Vm);
+            } else if next == AfterStop::Maintenance {
+                assert!(app.tab == Tab::Maintenance);
+            }
             assert_eq!(app.failed, failed || running);
         }
     }

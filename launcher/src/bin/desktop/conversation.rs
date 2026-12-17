@@ -36,8 +36,9 @@ pub(super) fn show(
                 theme::menu(ui);
                 ui.set_min_width(176.);
                 ui.add_enabled_ui(ready, |ui| {
-                    if let Some(section) = setup::menu(ui) {
-                        op = Some(Operation::Configure(section, None));
+                    if ui.button("設定").clicked() {
+                        op = Some(Operation::Configure(setup::Section::Models, None));
+                        ui.close();
                     }
                     ui.separator();
                     if !archived && ui.button("ターミナル").clicked() {

@@ -71,6 +71,7 @@ impl Setup {
                 && server["enabled"].is_boolean()
             {
                 server["enabled"] = json!(enabled);
+                self.editor.selected = server["id"].as_str().map(str::to_owned);
             }
         } else if self.section == Section::Agent {
             for (key, limit) in fields::LIMITS.map(|(k, _, limit)| (k, limit)) {
@@ -164,7 +165,7 @@ mod tests {
         let mut s = Setup::new(true, Section::target(&proposal), None);
         s.editor.replace(json!({
             "revision":4, "instructions":"Existing", "models":[], "workCredentials":[],
-            "mcp":[{"enabled":false},{"enabled":false}], "limits":{"runSeconds":120}
+            "mcp":[{"id":"one","enabled":false},{"id":"two","enabled":false}], "limits":{"runSeconds":120}
         }));
         s.apply_proposal(proposal);
         s
@@ -185,6 +186,7 @@ mod tests {
         };
         let server = toggle(4, 2);
         assert!(server.reviewing());
+        assert_eq!(server.editor.selected.as_deref(), Some("two"));
         let mut expected = server.editor.saved.clone();
         expected["mcp"][1]["enabled"] = json!(true);
         assert_eq!(server.editor.draft, expected);
@@ -197,7 +199,7 @@ mod tests {
     fn adding_and_cancelling_a_connection_preserves_the_saved_editor() {
         let mut s = stage(json!({"target":"amazon-bedrock-api-key","revision":4}));
         assert_eq!(s.editor.draft["models"][0]["auth"], "api_key");
-        s.editor.cancel_new_model();
+        s.switch(Section::Models);
         assert!(!s.dirty());
     }
 }

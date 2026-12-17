@@ -1,5 +1,5 @@
 use super::api::{Client, Operation, Reply, Status, Summary, View};
-use super::{conversation, model_picker::ModelPicker, setup, theme};
+use super::{Tab, conversation, model_picker::ModelPicker, setup, theme};
 use agent_launcher::{Config, Launcher};
 use anyhow::Result;
 use eframe::egui::{
@@ -118,6 +118,7 @@ impl Sessions {
         }
         if let Operation::Configure(section, proposal) = op {
             self.setup = Some(setup::Setup::new(self.can_pick(), section, proposal));
+            ctx.request_repaint();
             return;
         }
         if self.pending.is_some() {
@@ -476,13 +477,29 @@ impl Sessions {
         ));
     }
 
-    pub fn show_setup(&mut self, ctx: &Context, config: &Config) {
-        let Some(setup) = &mut self.setup else {
-            return;
-        };
-        match setup.show(ctx, self.pending.is_none()) {
-            Some(setup::Action::Send(req)) => self.start(ctx, config, Operation::Setup(req)),
-            Some(action) => {
+    pub(super) fn setup_section(&self) -> Option<setup::Section> {
+        self.setup.as_ref().map(setup::Setup::section)
+    }
+
+    pub(super) fn can_navigate(&self) -> bool {
+        self.setup
+            .as_ref()
+            .is_none_or(|s| !self.writing && s.can_navigate())
+    }
+
+    pub(super) fn navigate(&mut self, dest: setup::Destination) {
+        if let Some(setup) = &mut self.setup {
+            setup.navigate(dest);
+        }
+    }
+
+    pub(super) fn show_setup(&mut self, ui: &mut Ui, config: &Config) -> Option<Tab> {
+        let setup = self.setup.as_mut()?;
+        let action = setup.show(ui, self.pending.is_none())?;
+        let ctx = ui.ctx();
+        match action {
+            setup::Action::Send(req) => self.start(ctx, config, Operation::Setup(req)),
+            action => {
                 self.setup = None;
                 if matches!(action, setup::Action::Applied)
                     && let Some(view) = &mut self.view
@@ -492,13 +509,16 @@ impl Sessions {
                 }
                 self.refresh_now();
                 self.stale = true;
+                ctx.request_discard("Leave settings");
+                if let setup::Action::Navigate(tab) = action {
+                    return Some(tab);
+                }
                 if matches!(action, setup::Action::Pick) && self.can_pick() {
                     self.start(ctx, config, Operation::Models);
                 }
-                ctx.request_repaint();
             }
-            None => {}
         }
+        None
     }
 
     pub fn show(&mut self, ui: &mut Ui, config: &Config, interactive: bool) {

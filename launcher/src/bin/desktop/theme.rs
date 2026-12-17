@@ -177,6 +177,7 @@ pub fn quiet(label: impl Into<egui::WidgetText>) -> Button<'static> {
 }
 
 pub enum Icon {
+    Back,
     Sidebar,
     Search,
     Add,
@@ -192,6 +193,11 @@ pub fn icon(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
     let stroke = Stroke::new(1.6, ui.style().interact(&response).fg_stroke.color);
     let line = |a, b| paint.line_segment([center + a, center + b], stroke);
     match icon {
+        Icon::Back => {
+            line(vec2(-7., 0.), vec2(8., 0.));
+            line(vec2(-7., 0.), vec2(-1., -6.));
+            line(vec2(-7., 0.), vec2(-1., 6.));
+        }
         Icon::Sidebar => {
             let rect = egui::Rect::from_center_size(center, vec2(18., 16.));
             paint.rect_stroke(rect, 3, stroke, egui::StrokeKind::Inside);
