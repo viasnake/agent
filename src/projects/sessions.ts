@@ -1,3 +1,5 @@
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { beginWork } from "./input.js";
 import { readDeliveries, readPosts, type PortfolioPost } from "./timeline.js";
 import {
   projectReviewSources,
@@ -8,6 +10,7 @@ import {
   dashboardRow,
   type DashboardRow,
   type TeamInput,
+  type Intent,
   type ResultFile,
   type adoptInput,
   type projectReportInput,
@@ -29,6 +32,7 @@ export class ProjectSessions {
       | "files"
       | "harness"
       | "redact"
+      | "notify"
       | "runs"
       | "sessions"
       | "team"
@@ -56,12 +60,26 @@ export class ProjectSessions {
   }
 
   async owner(piId: ConversationId) {
-    const c = await this.app.sessions.conversation(
+    return this.app.sessions.conversation(
       await this.app.toolConversation(piId),
     );
-    if (!c.managedProject)
-      throw new AppError(400, "プロジェクトを指定してください");
-    return c;
+  }
+
+  async status(piId: ConversationId) {
+    const owner = await this.owner(piId);
+    const pending = this.app.runs.get(owner.id)?.pendingDirective;
+    const p = await this.app.team.find(owner);
+    if (!pending) return p;
+    return {
+      revision: pending.revision,
+      instruction: pending.text,
+      previous: p && {
+        revision: p.revision,
+        brief: p.brief,
+        instruction: p.instruction,
+        delivered: p.delivered,
+      },
+    };
   }
 
   async dashboard(cursor?: string) {
@@ -81,9 +99,10 @@ export class ProjectSessions {
     const projects: DashboardRow[] = [];
     if (reset || changed.size) {
       for (const c of await this.app.sessions.records()) {
-        if (c.deletedAt || !c.managedProject || (!reset && !changed.has(c.id)))
-          continue;
-        projects.push(dashboardRow(c, await this.app.team.read(c)));
+        if (c.deletedAt || (!reset && !changed.has(c.id))) continue;
+        const p = await this.app.team.find(c);
+        if (!p) continue;
+        projects.push(dashboardRow(c, p));
         changed.delete(c.id);
       }
     }
@@ -109,8 +128,7 @@ export class ProjectSessions {
 
   async reference(id: string, entryId: number, offset: number) {
     const conversation = await this.app.sessions.conversation(id);
-    if (!conversation.managedProject)
-      throw new AppError(404, "プロジェクトがありません");
+    await this.app.team.read(conversation);
     return browseProjectSources(
       await this.app.sessions.pi(conversation),
       { entryId, offset },
@@ -131,12 +149,12 @@ export class ProjectSessions {
 
   async recentPosts() {
     const owners = (await this.app.sessions.records()).filter(
-      (c) => !c.deletedAt && c.managedProject && !c.archived,
+      (c) => !c.deletedAt && !c.archived,
     );
     const projects = await Promise.all(
       owners.map(async (c) => ({
         c,
-        last: (await this.app.team.read(c)).lastPost,
+        last: (await this.app.team.find(c))?.lastPost,
       })),
     );
     const limit = 12,
@@ -173,17 +191,32 @@ export class ProjectSessions {
   private async withProjectDispatch<T>(
     piId: ConversationId,
     signal: AbortSignal,
+    input: { revision: number; intent?: Intent },
     run: (
       owner: Conversation,
       active: Active,
       signal: AbortSignal,
     ) => Promise<T>,
   ) {
-    const owner = await this.owner(piId),
-      active = this.app.runs.get(owner.id)!;
-    if (active.projectDispatch) throw new AppError(409, "担当が実行中です");
-    const controller = new AbortController();
-    active.projectDispatch = controller;
+    const { owner, active, controller } = await this.app.exclusive(async () => {
+      signal.throwIfAborted();
+      const owner = await this.owner(piId);
+      const active = this.app.runs.get(owner.id)!;
+      if (active.projectDispatch) throw new AppError(409, "担当が実行中です");
+      const pending = active.pendingDirective;
+      if (pending) {
+        if (input.revision !== pending.revision || !pending.text.trim())
+          throw new AppError(409, "現在の依頼を確認してください");
+        await this.app.harness.commit(async (tx) => {
+          await beginWork(tx, piId, pending, input.intent);
+        }, ctx);
+        delete active.pendingDirective;
+        this.app.notify(owner.id);
+      }
+      const controller = new AbortController();
+      active.projectDispatch = controller;
+      return { owner, active, controller };
+    });
     try {
       return await run(
         owner,
@@ -196,14 +229,18 @@ export class ProjectSessions {
   }
 
   async delegate(piId: ConversationId, input: TeamInput, signal: AbortSignal) {
-    return this.withProjectDispatch(piId, signal, (owner, active, bounded) =>
-      this.app.team.run(
-        owner,
-        input,
-        bounded,
-        active.limits.commandSeconds,
-        active.model.specialist,
-      ),
+    return this.withProjectDispatch(
+      piId,
+      signal,
+      input,
+      (owner, active, bounded) =>
+        this.app.team.run(
+          owner,
+          input,
+          bounded,
+          active.limits.commandSeconds,
+          active.model.specialist,
+        ),
     );
   }
 
@@ -222,6 +259,7 @@ export class ProjectSessions {
     return this.withProjectDispatch(
       piId,
       signal,
+      input,
       async (owner, active, bounded) => {
         if (input.stage === "working")
           return this.app.team.progress(owner, input);

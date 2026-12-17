@@ -13,22 +13,9 @@ test("written delivery history uses stable exclusive cursors across sparse timel
     await service.close();
     await rm(root, { recursive: true, force: true });
   });
-  const { id } = await service.sessions.create(
-    randomUUID(),
-    "履歴",
-    undefined,
-    undefined,
-    true,
-  );
-  const normal = await service.sessions.create(randomUUID(), "通常");
+  const { id } = await service.sessions.create(randomUUID(), "履歴");
   const owner = await service.sessions.conversation(id);
-  assert.deepEqual(await service.projects.deliveries(id), {
-    deliveries: [],
-    before: null,
-  });
-  await assert.rejects(service.projects.deliveries(normal.id), {
-    statusCode: 404,
-  });
+  await assert.rejects(service.projects.deliveries(id), { statusCode: 404 });
   await service.harness.commit(async (tx) => {
     const project = await tx.doc(ProjectDoc, owner.piId);
     for (let i = 1; i <= 11; i++) {
@@ -57,16 +44,9 @@ test("written delivery history uses stable exclusive cursors across sparse timel
   const sparse = await service.projects.deliveries(id);
   assert.deepEqual(sparse.deliveries, []);
   assert.ok(sparse.before);
-  const other = await service.sessions.create(
-    randomUUID(),
-    "別の履歴",
-    undefined,
-    undefined,
-    true,
-  );
-  assert.deepEqual(await service.projects.deliveries(other.id), {
-    deliveries: [],
-    before: null,
+  const other = await service.sessions.create(randomUUID(), "別の履歴");
+  await assert.rejects(service.projects.deliveries(other.id), {
+    statusCode: 404,
   });
   await service.harness.commit(async (tx) => {
     const project = await tx.doc(ProjectDoc, owner.piId);

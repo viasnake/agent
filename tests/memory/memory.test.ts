@@ -418,17 +418,11 @@ test("cross-session search paginates, handles short Japanese queries and daily t
   }
 });
 
-test("sidebar history scopes select chats or projects before paging and keep cursors separate", async (t) => {
+test("sidebar history includes all sessions across pages", async (t) => {
   const f = await fixture([answer("記録しました")]);
   t.after(() => f.service.close());
   const chat = await f.service.sessions.create(randomUUID(), "個人の会話");
-  const project = await f.service.sessions.create(
-    randomUUID(),
-    "文書作成",
-    undefined,
-    undefined,
-    true,
-  );
+  const project = await f.service.sessions.create(randomUUID(), "文書作成");
   const query = "照合対象";
   await f.service.admission.send(chat.id, randomUUID(), query);
   await until(
@@ -446,41 +440,12 @@ test("sidebar history scopes select chats or projects before paging and keep cur
     async () =>
       (await f.service.sessions.conversation(project.id)).status === "idle",
   );
-  // More than one scan budget of unrelated projects cannot delay the sole chat result.
   for (let i = 0; i < 9; i++)
-    await f.service.sessions.create(
-      randomUUID(),
-      "別の作業 " + i,
-      undefined,
-      undefined,
-      true,
-    );
-  const chatPage = await f.service.memory.search({ query }, true, "chat");
-  assert.deepEqual(
-    chatPage.matches.map((m) => m.sessionId),
-    [chat.id],
-  );
-  assert.equal(chatPage.cursor, null);
-  const first = await f.service.memory.search({ query }, true, "project");
-  assert.ok(first.cursor);
-  await assert.rejects(
-    f.service.memory.search({ query, cursor: first.cursor }, true, "chat"),
-    /検索位置/,
-  );
-  const second = await f.service.memory.search(
-    { query, cursor: first.cursor },
-    true,
-    "project",
-  );
-  assert.equal(second.cursor, null);
-  assert.deepEqual(
-    [...first.matches, ...second.matches].map((m) => m.sessionId),
-    [project.id],
-  );
+    await f.service.sessions.create(randomUUID(), "別の作業 " + i);
   const ids = new Set<string>();
   let cursor: string | undefined;
   do {
-    const page = await f.service.memory.search({ query, cursor });
+    const page = await f.service.memory.search({ query, cursor }, true);
     page.matches.forEach((match) => ids.add(match.sessionId));
     cursor = page.cursor ?? undefined;
   } while (cursor);

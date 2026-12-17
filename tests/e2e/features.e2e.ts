@@ -379,7 +379,7 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
     await returnToSession(page);
     assert.equal(await page.locator("#message").inputValue(), "A の下書き");
 
-    const filter = page.getByRole("searchbox", { name: "チャットを検索" });
+    const filter = page.getByRole("searchbox", { name: "セッションを検索" });
     await filter.fill("セッション B");
     assert.equal(await row(a.id).count(), 0);
     assert.equal(await page.locator("#message").inputValue(), "A の下書き");
@@ -389,7 +389,7 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
       name: "名前を変更",
       exact: true,
     });
-    await rename.getByLabel("チャット名").fill("作業メモ");
+    await rename.getByLabel("セッション名").fill("作業メモ");
     await rename.getByRole("button", { name: "保存", exact: true }).click();
     await rename.waitFor({ state: "hidden" });
     await filter.fill("");
@@ -417,10 +417,10 @@ test("session actions, drafts, history search and explicit edit/regenerate/fork 
       .click();
     await more(b.id);
     await page
-      .getByRole("button", { name: "チャットを削除", exact: true })
+      .getByRole("button", { name: "セッションを削除", exact: true })
       .click();
     await page
-      .getByRole("dialog", { name: "チャットを削除", exact: true })
+      .getByRole("dialog", { name: "セッションを削除", exact: true })
       .getByRole("button", { name: "削除", exact: true })
       .click();
     await row(b.id).waitFor({ state: "detached" });

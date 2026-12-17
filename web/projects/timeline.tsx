@@ -46,7 +46,7 @@ const currentHeading = {
   delivered: "作業結果",
   interrupted: "作業を中断しました",
   working: "作業中です",
-  draft: "何を依頼しますか？",
+  superseded: "新しい入力により作業を中断しました",
   waiting: "次の指示を待っています",
   decision: "回答待ち",
 };
@@ -416,7 +416,7 @@ export function ProjectTimeline({
     >
       <section
         className="project-current overflow-auto flex-fill min-h-0"
-        aria-label="プロジェクトの概要"
+        aria-label="作業の概要"
         hidden={historyOpen}
       >
         <div className="project-content mx-auto text-break">
@@ -493,7 +493,7 @@ export function ProjectTimeline({
                   requestPost={project.requestPost}
                 />
               )}
-              {!rows.length && !active && project.status !== "draft" && (
+              {!rows.length && !active && (
                 <button
                   className="btn-text theme-secondary"
                   onClick={onOpenChat}

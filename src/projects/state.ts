@@ -6,14 +6,8 @@ import { edit, planInput, objectId } from "../parallel/state.js";
 import type { PendingQuestion } from "../sessions/choices.js";
 import type { Conversation } from "../sessions/state.js";
 
-export const projectInput = z
-  .object({
-    intent: z.enum(["supplement", "change", "new"]),
-    revision: z.number().int().nonnegative(),
-    questionId: z.number().int().positive().optional(),
-  })
-  .strict();
-export type ProjectInput = z.infer<typeof projectInput>;
+const intent = z.enum(["supplement", "change", "new"]);
+export type Intent = z.infer<typeof intent>;
 export type ResultFile = {
   path: string;
   sha256?: string;
@@ -23,6 +17,7 @@ const revision = z.number().int().positive();
 export const teamInput = z
   .object({
     revision,
+    intent: intent.optional(),
     context: z.string().max(18000).optional(),
     repository: z
       .object({
@@ -49,6 +44,7 @@ export type TeamInput = z.infer<typeof teamInput>;
 export const projectReportInput = z
   .object({
     revision,
+    intent: intent.optional(),
     stage: z.enum(["working", "delivered"]),
     summary: z.string().trim().min(1).max(1200),
     nextStep: z.string().trim().min(1).max(500).optional(),
@@ -110,6 +106,7 @@ export type Member = {
   checkPost?: number;
 };
 export type Project = {
+  detached?: boolean;
   revision: number;
   requestPost?: number;
   previousWork?: Pick<Member, "id" | "task" | "report" | "status">[];
@@ -178,8 +175,11 @@ export const ProjectEvidenceDoc = defineDoc<{
   checkpointWhen: (_v, _ops, info) => info.deltasSinceBase >= 32,
 });
 export function dashboardRow(c: Conversation, p: Readonly<Project>) {
-  const status =
-    c.status === "interrupted"
+  const status = p.detached
+    ? p.delivered
+      ? "delivered"
+      : "superseded"
+    : c.status === "interrupted"
       ? "interrupted"
       : p.question && c.status === "idle"
         ? "decision"
@@ -187,14 +187,12 @@ export function dashboardRow(c: Conversation, p: Readonly<Project>) {
           ? "working"
           : p.delivered
             ? "delivered"
-            : p.revision
-              ? "waiting"
-              : "draft";
+            : "waiting";
   return {
     id: c.id,
     title: c.title,
-    interruption: c.interruption,
-    stopping: c.status === "stopping",
+    interruption: p.detached ? undefined : c.interruption,
+    stopping: !p.detached && c.status === "stopping",
     requestPost: p.requestPost,
     resultPost: p.delivered ? p.resultPost : undefined,
     completedAt: p.delivered ? p.completedAt : undefined,
@@ -209,7 +207,7 @@ export function dashboardRow(c: Conversation, p: Readonly<Project>) {
     summary: p.summary,
     nextStep: p.nextStep,
     deliveryPost: p.delivered ? p.deliveryPost : undefined,
-    updatedAt: Math.max(c.updatedAt, p.updatedAt),
+    updatedAt: p.updatedAt,
     question: p.question,
   } as const;
 }
@@ -217,10 +215,12 @@ export type DashboardRow = ReturnType<typeof dashboardRow>;
 export function projectRow(c: Conversation, p: Readonly<Project>) {
   return {
     ...dashboardRow(c, p),
-    detail: c.detail,
+    current: !p.detached,
+    detail: p.detached ? "" : c.detail,
     evidence: p.evidence,
     assessment:
-      c.status === "interrupted" && p.assessment?.verdict === "checking"
+      (p.detached || c.status === "interrupted") &&
+      p.assessment?.verdict === "checking"
         ? { verdict: "revise" as const, reason: "照合中に応答が中断しました" }
         : p.assessment,
     members: p.members.map((m) => ({ ...m })),

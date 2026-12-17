@@ -21,7 +21,7 @@ import { presentQuestion, questionInput } from "../../src/sessions/choices.js";
 import { ProjectDoc, type Member } from "../../src/projects/state.js";
 
 test("the lead delegates competing solutions, specialists investigate and repair against one pinned file and only the selected passing bytes ship", async (t) => {
-  const f = await workFixture(true, "high");
+  const f = await workFixture("high");
   t.after(() => f.service.close());
   let release!: () => void;
   const overlap = new Promise<void>((r) => (release = r)),
@@ -181,9 +181,9 @@ test("the lead delegates competing solutions, specialists investigate and repair
   );
   const old = p.members[0]!;
   f.faux.setResponses([
-    answer("指示を受領"),
     call("project_report", {
       revision: 2,
+      intent: "change",
       stage: "delivered",
       summary: "新仕様を確認",
       evidence: "新しい指示の内容を照合",
@@ -213,13 +213,7 @@ test("project decisions resume with existing specialist reports and dashboard st
   const f = await fixture();
   let service = f.service;
   try {
-    const { id } = await service.sessions.create(
-      randomUUID(),
-      "移行",
-      undefined,
-      undefined,
-      true,
-    );
+    const { id } = await service.sessions.create(randomUUID(), "移行");
     await service.sessions.create(randomUUID(), "ordinary");
     f.faux.setResponses([
       call("project_team", {
@@ -311,7 +305,6 @@ test("steering a running team dismisses obsolete work and finishes the new direc
     }),
     late,
     late,
-    answer("受領しました"),
     call("project_report", {
       revision: 2,
       stage: "delivered",
@@ -321,13 +314,7 @@ test("steering a running team dismisses obsolete work and finishes the new direc
     answer('{"verdict":"accept","reason":"記録と一致"}'),
     answer("更新済み"),
   ]);
-  const { id } = await f.service.sessions.create(
-    randomUUID(),
-    "変更依頼",
-    undefined,
-    undefined,
-    true,
-  );
+  const { id } = await f.service.sessions.create(randomUUID(), "変更依頼");
   await f.service.admission.send(id, randomUUID(), "旧仕様の作業を開始");
   await until(async () => started === 2);
   await f.service.admission.send(
@@ -352,7 +339,7 @@ test("steering a running team dismisses obsolete work and finishes the new direc
   const notes = (await pi.entries({}, 80, undefined, ctx)).items.filter(
     (e) => e.kind === "agent.project-followup",
   );
-  assert.equal(notes.length, 1);
+  assert.equal(notes.length, 0);
   assert.doesNotMatch(
     JSON.stringify((await f.service.history.view(id)).transcript),
     /Agent 自動進行/,
@@ -369,9 +356,6 @@ test("an unsupported release claim returns to the lead and is corrected before d
   const { id } = await f.service.sessions.create(
     randomUUID(),
     "release handoff",
-    undefined,
-    undefined,
-    true,
   );
   const report = (summary: string) =>
     call("project_report", {
@@ -449,13 +433,7 @@ test("project posts survive paging, retry, steering and reopening; the portfolio
   const key = randomUUID(),
     directive = "公開前の文案を確認";
   try {
-    const { id } = await service.sessions.create(
-      randomUUID(),
-      "案内の準備",
-      undefined,
-      undefined,
-      true,
-    );
+    const { id } = await service.sessions.create(randomUUID(), "案内の準備");
     const normal = await service.sessions.create(randomUUID(), "ordinary");
     f.faux.setResponses([
       call("project_team", {
@@ -495,25 +473,21 @@ test("project posts survive paging, retry, steering and reopening; the portfolio
     await assert.rejects(service.projects.timeline(normal.id), {
       statusCode: 404,
     });
-    const other = await service.sessions.create(
-      randomUUID(),
-      "別案件",
-      undefined,
-      undefined,
-      true,
-    );
+    const other = await service.sessions.create(randomUUID(), "別案件");
     f.faux.setResponses([
+      call("project_report", {
+        revision: 1,
+        intent: "new",
+        stage: "working",
+        summary: "準備中",
+      }),
       call("request_user_input", {
         question: "対象日は？",
         options: ["今日", "明日"],
       }),
     ]);
     await service.admission.send(other.id, randomUUID(), "対象日を相談");
-    await until(
-      async () =>
-        (await service.projects.timeline(other.id)).posts.at(-1)?.kind ===
-        "question",
-    );
+    await until(async () => !!(await service.history.view(other.id)).question);
     assert.ok(
       (await service.projects.recentPosts()).some((p) => p.session === id),
     );
@@ -523,6 +497,12 @@ test("project posts survive paging, retry, steering and reopening; the portfolio
       ),
     );
     f.faux.setResponses([
+      call("project_report", {
+        revision: 2,
+        intent: "new",
+        stage: "working",
+        summary: "準備中",
+      }),
       call("request_user_input", {
         question: "地域は？",
         options: ["東", "西"],
@@ -564,15 +544,8 @@ test("project posts survive paging, retry, steering and reopening; the portfolio
 test("new specialist evidence continues an unfinished project; repeated status alone stops it", async (t) => {
   const f = await fixture();
   t.after(() => f.service.close());
-  const { id } = await f.service.sessions.create(
-    randomUUID(),
-    "review memo",
-    undefined,
-    undefined,
-    true,
-  );
+  const { id } = await f.service.sessions.create(randomUUID(), "review memo");
   f.faux.setResponses([
-    answer("I will begin."),
     call("project_team", {
       revision: 1,
       assignments: [{ role: "analyst", task: "Read the supplied totals" }],
@@ -609,9 +582,6 @@ test("new specialist evidence continues an unfinished project; repeated status a
   const { id: stalled } = await f.service.sessions.create(
     randomUUID(),
     "no results",
-    undefined,
-    undefined,
-    true,
   );
   const milestone = () =>
     call("project_report", {
@@ -646,7 +616,7 @@ test("new specialist evidence continues an unfinished project; repeated status a
 });
 
 test("a specialist must receive every page before replacing an existing file", async (t) => {
-  const f = await workFixture(true);
+  const f = await workFixture();
   t.after(() => f.service.close());
   const owner = await f.service.sessions.conversation(f.id);
   // Quote-heavy pages also exercise the serialized model context limit.
@@ -713,13 +683,7 @@ test("a specialist must receive every page before replacing an existing file", a
 test("a delivery can cite the tail of an older project record outside the recent history window", async (t) => {
   const f = await fixture();
   t.after(() => f.service.close());
-  const { id } = await f.service.sessions.create(
-    randomUUID(),
-    "release",
-    undefined,
-    undefined,
-    true,
-  );
+  const { id } = await f.service.sessions.create(randomUUID(), "release");
   const { piId } = await f.service.sessions.conversation(id);
   const quote = "Rollback check failed for Beta.";
   const entryId = await f.service.harness.commit(async (tx) => {
@@ -855,13 +819,7 @@ test("supplements preserve prior findings but require fresh proposals and versio
   const f = await fixture();
   const s = f.service;
   t.after(() => s.close());
-  const { id } = await s.sessions.create(
-    randomUUID(),
-    "検討",
-    undefined,
-    undefined,
-    true,
-  );
+  const { id } = await s.sessions.create(randomUUID(), "検討");
   const owner = await s.sessions.conversation(id);
   const wait = () =>
     until(async () => (await s.sessions.conversation(id)).status !== "running");
@@ -888,9 +846,7 @@ test("supplements preserve prior findings but require fresh proposals and versio
     answer("Working"),
     answer("Working"),
   ]);
-  await s.admission.send(id, randomUUID(), "集計してください。", false, [], {
-    project: { intent: "new", revision: 0 },
-  });
+  await s.admission.send(id, randomUUID(), "集計してください。");
   await wait();
   const initial = await s.projects.dashboard();
   assert.equal(initial.reset, true);
@@ -899,11 +855,16 @@ test("supplements preserve prior findings but require fresh proposals and versio
   assert.ok(!("members" in initial.projects[0]!));
   assert.deepEqual((await s.projects.dashboard(initial.cursor)).projects, []);
   const key = randomUUID();
-  const supplement = () =>
-    s.admission.send(id, key, "税込みです。", false, [], {
-      project: { intent: "supplement", revision: 1 },
-    });
-  f.faux.setResponses([ask()]);
+  const supplement = () => s.admission.send(id, key, "税込みです。");
+  f.faux.setResponses([
+    call("project_report", {
+      revision: 2,
+      intent: "supplement",
+      stage: "working",
+      summary: "集計が完了しました。",
+    }),
+    ask(),
+  ]);
   await supplement();
   await wait();
   await supplement();
@@ -915,27 +876,41 @@ test("supplements preserve prior findings but require fresh proposals and versio
   assert.equal(p.summary, initial.projects[0]?.summary);
   assert.match(p.instruction, /集計してください。\n税込みです。/);
   assert.ok(p.question);
-  const change = (revision: number, questionId?: number) =>
-    s.admission.send(id, randomUUID(), "国内だけを集計", false, [], {
-      project: { intent: "change", revision, questionId },
-    });
-  await assert.rejects(change(1), { statusCode: 409 });
-  await assert.rejects(change(2), { statusCode: 409 });
-  f.faux.setResponses([ask()]);
-  await change(2, p.question.entryId);
+  f.faux.setResponses([
+    call("project_report", {
+      revision: 3,
+      intent: "change",
+      stage: "working",
+      summary: "国内を集計中",
+    }),
+    ask(),
+  ]);
+  await s.admission.send(id, randomUUID(), "国内だけを集計");
   await wait();
+  await assert.rejects(
+    s.admission.send(id, randomUUID(), "", false, [], {
+      choice: { entryId: p.question.entryId, option: 0 },
+    }),
+    { statusCode: 409 },
+  );
   const changed = await s.projects.dashboard(initial.cursor);
   assert.equal(changed.reset, false);
   assert.equal(changed.projects.length, 1);
   assert.equal(changed.projects[0]?.requestPost, 1);
-  assert.equal(changed.projects[0]?.summary, "");
+  assert.equal(changed.projects[0]?.summary, "国内を集計中");
   assert.equal(changed.projects[0]?.revision, 3);
   const questionId = changed.projects[0]!.question!.entryId;
   assert.notEqual(questionId, p.question.entryId);
-  f.faux.setResponses([ask()]);
-  await s.admission.send(id, randomUUID(), "別の調査", false, [], {
-    project: { intent: "new", revision: 3, questionId },
-  });
+  f.faux.setResponses([
+    call("project_report", {
+      revision: 4,
+      intent: "new",
+      stage: "working",
+      summary: "準備中",
+    }),
+    ask(),
+  ]);
+  await s.admission.send(id, randomUUID(), "別の調査");
   await wait();
   const state = await s.team.read(owner);
   assert.equal(state.brief, "別の調査");
@@ -952,6 +927,22 @@ test("supplements preserve prior findings but require fresh proposals and versio
     history.posts.map((row) => row.intent),
     ["new", "supplement", "change"],
   );
+  f.faux.setResponses([answer("説明のみです。")]);
+  await s.admission.send(
+    id,
+    randomUUID(),
+    "これまでの経緯を説明して",
+    false,
+    [],
+    {
+      replacesQuestion: state.question!.entryId,
+    },
+  );
+  await wait();
+  const past = (await s.projects.dashboard()).projects[0]!;
+  assert.equal(past.status, "superseded");
+  assert.equal(past.question, undefined);
+  assert.equal(past.revision, 4);
   assert.equal((await s.projects.dashboard("expired/0")).reset, true);
   await s.sessions.update(id, { archived: true });
   assert.equal(
@@ -964,13 +955,7 @@ test("filtered history crosses an empty scan window without mixing requests", as
   const f = await fixture();
   t.after(() => f.service.close());
   const s = f.service;
-  const { id } = await s.sessions.create(
-    randomUUID(),
-    "記録",
-    undefined,
-    undefined,
-    true,
-  );
+  const { id } = await s.sessions.create(randomUUID(), "記録");
   const { piId } = await s.sessions.conversation(id);
   await s.harness.commit(async (tx) => {
     const p = await tx.doc(ProjectDoc, piId);
@@ -1003,4 +988,100 @@ test("filtered history crosses an empty scan window without mixing requests", as
     [1],
   );
   assert.equal(earlier.before, null);
+});
+
+test("a session can answer, delegate a clarified request and answer again without reopening the delivery", async () => {
+  await using f = await fixture([answer("Two environments.")]);
+  const { sessions, admission, history, projects } = f.service;
+  const { id } = await sessions.create(randomUUID(), "Migration");
+  const wait = async () => {
+    await until(
+      async () => (await sessions.conversation(id)).status !== "running",
+    );
+    const view = await history.view(id);
+    assert.equal(view.conversation.status, "idle");
+    return view;
+  };
+  await admission.send(id, randomUUID(), "How many environments?");
+  assert.equal((await wait()).project, undefined);
+  assert.equal(f.faux.state.callCount, 1);
+  const owner = await sessions.conversation(id);
+  const marker = join(f.root, "work/conversations", id, "marker");
+  await writeFile(marker, "original");
+  f.faux.setResponses([
+    call("project_status", {}),
+    call("request_user_input", {
+      question: "Which environment?",
+      options: ["Staging", "Production"],
+    }),
+  ]);
+  await admission.send(id, randomUUID(), "Prepare a migration checklist.");
+  const initial = await wait();
+  assert.equal(initial.project, undefined);
+  assert.deepEqual((await projects.dashboard()).projects, []);
+  f.faux.setResponses([
+    call("project_team", {
+      revision: 1,
+      assignments: [{ role: "reviewer", task: "Check the chosen environment" }],
+    }),
+    answer('{"action":"report","summary":"Staging"}'),
+    call("project_report", {
+      revision: 1,
+      stage: "delivered",
+      summary: "Checklist ready",
+      deliverable: "Staging",
+      evidence: "Selected environment",
+    }),
+    answer('{"verdict":"accept","reason":"Staging","quotes":["Staging"]}'),
+    answer("Ready."),
+  ]);
+  const key = randomUUID();
+  const choice = { entryId: initial.question!.entryId, option: 0 };
+  await admission.send(id, key, "", false, [], { choice });
+  const reviewed = await wait();
+  assert.equal(reviewed.project?.current, true);
+  assert.equal(reviewed.project?.status, "delivered");
+  assert.match(
+    reviewed.project.brief,
+    /Prepare a migration checklist\.\n選択：Staging/,
+  );
+  assert.equal(reviewed.project.members.length, 1);
+  await admission.send(id, key, "", false, [], { choice });
+  const before = f.faux.state.callCount;
+  f.faux.setResponses([answer("You selected Staging.")]);
+  await admission.send(id, randomUUID(), "Why that environment?");
+  const after = await wait();
+  assert.equal(f.faux.state.callCount, before + 1);
+  assert.equal(after.project?.current, false);
+  assert.deepEqual(after.timeline, reviewed.timeline);
+  assert.equal((await projects.dashboard()).projects[0]?.status, "delivered");
+  assert.equal((await sessions.conversation(id)).piId, owner.piId);
+  assert.equal(await readFile(marker, "utf8"), "original");
+  assert.equal((await sessions.list()).length, 1);
+  assert.ok(
+    after.transcript.some((entry) =>
+      entry.messages.some((m) => m.content === "Two environments."),
+    ),
+  );
+});
+
+test("a stale tool revision cannot start work for a later question", async () => {
+  await using f = await fixture([
+    call("project_report", {
+      revision: 2,
+      stage: "working",
+      summary: "wrong task",
+    }),
+    answer("No action."),
+  ]);
+  const { id } = await f.service.sessions.create(randomUUID(), "Scope");
+  await f.service.admission.send(id, randomUUID(), "Explain this change.");
+  await until(
+    async () =>
+      (await f.service.sessions.conversation(id)).status !== "running",
+  );
+  const view = await f.service.history.view(id);
+  assert.equal(view.conversation.status, "idle");
+  assert.equal(view.project, undefined);
+  assert.equal(f.faux.state.callCount, 2);
 });

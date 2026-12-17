@@ -482,7 +482,7 @@ test("Web management saves models, ChatGPT OAuth, stdio MCP and limits with mobi
         .fill("Unsaved settings");
       page.once("dialog", (dialog) => void dialog.dismiss());
       await page
-        .getByRole("button", { name: "新しいチャット", exact: true })
+        .getByRole("button", { name: "新しいセッション", exact: true })
         .click();
       assert.equal(
         await page.getByLabel("共通指示", { exact: true }).inputValue(),

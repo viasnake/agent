@@ -31,7 +31,7 @@ const projectStates = {
   delivered: ["完了", "success"],
   waiting: ["指示待ち", "warning"],
   interrupted: ["中断", "warning"],
-  draft: ["依頼前", "secondary"],
+  superseded: ["未完了の履歴", "secondary"],
   stopping: ["停止中", "secondary"],
 } as const;
 export function ProjectStatus({
@@ -84,7 +84,7 @@ function projectExcerpt(p: ProjectRow) {
   if (p.status === "decision") return p.question?.question;
   if (p.status === "working" || p.status === "waiting")
     return p.summary || p.nextStep;
-  if (p.status === "delivered") return p.summary;
+  return p.summary;
 }
 
 function normalizeSearch(text: string) {
@@ -114,11 +114,11 @@ function ProjectList({
     <table
       ref={table}
       className="project-list table table-hover align-middle mb-0"
-      aria-label="プロジェクト一覧"
+      aria-label="作業一覧"
     >
       <thead className="text-xs fg-2 text-nowrap">
         <tr>
-          <th scope="col">プロジェクト名</th>
+          <th scope="col">セッション名</th>
           <th scope="col">状態</th>
           <th scope="col">最終更新</th>
         </tr>
@@ -339,9 +339,9 @@ function DecisionRequest({
 }
 
 export const dashboardTitles = {
-  home: "プロジェクトの概要",
-  list: "プロジェクト一覧",
-  activity: "プロジェクトの活動履歴",
+  home: "作業の概要",
+  list: "作業一覧",
+  activity: "作業の活動履歴",
 } as const;
 type DashboardMode = keyof typeof dashboardTitles;
 const projectFilters = [
@@ -350,7 +350,7 @@ const projectFilters = [
   ["working", "進行中"],
   ["interrupted", "中断"],
   ["waiting", "指示待ち"],
-  ["draft", "依頼前"],
+  ["superseded", "未完了の履歴"],
   ["delivered", "完了"],
   ["archived", "アーカイブ"],
 ] as const;
@@ -456,7 +456,7 @@ export function ProjectDashboard({
         setError(
           showActivity
             ? "活動履歴を読み込めませんでした。"
-            : "プロジェクトを読み込めませんでした。",
+            : "作業を読み込めませんでした。",
         );
     }
   }, [showActivity]);
@@ -497,7 +497,7 @@ export function ProjectDashboard({
       working: [],
       interrupted: [],
       waiting: [],
-      draft: [],
+      superseded: [],
       delivered: [],
       archived: [],
     };
@@ -586,10 +586,10 @@ export function ProjectDashboard({
                 : "btn-solid theme-primary text-nowrap"
             }
             onClick={onNew}
-            aria-label="新しいプロジェクトを作成"
+            aria-label="新しいセッションを作成"
           >
             <Icon name="plus" />
-            <span className="project-create-label">新しいプロジェクト</span>
+            <span className="project-create-label">新しいセッション</span>
             <span className="project-create-short">作成</span>
           </button>
         </header>
@@ -615,7 +615,7 @@ export function ProjectDashboard({
           </p>
         )}
         {!rows && !showActivity && !error && (
-          <p role="status">プロジェクトを読み込み中…</p>
+          <p role="status">作業を読み込み中…</p>
         )}
         {mode === "home" && rows && (
           <>
@@ -650,8 +650,8 @@ export function ProjectDashboard({
                 <Icon name="folder" />
                 <h2 className="text-lg fw-semibold mb-0">
                   {rows.length
-                    ? "すべてのプロジェクトがアーカイブされています"
-                    : "プロジェクトはまだありません"}
+                    ? "すべての作業がアーカイブされています"
+                    : "作業はまだありません"}
                 </h2>
                 {rows.length > 0 && (
                   <button
@@ -669,10 +669,7 @@ export function ProjectDashboard({
               </ProjectSection>
             )}
             {!!current.length && (
-              <nav
-                aria-label="ほかのプロジェクト"
-                className="d-flex gap-3 flex-wrap"
-              >
+              <nav aria-label="ほかの作業" className="d-flex gap-3 flex-wrap">
                 {groups.delivered.length > 4 && (
                   <button
                     className="btn-text theme-secondary btn-sm"
@@ -680,7 +677,7 @@ export function ProjectDashboard({
                       onNavigate("?projects=list&filter=delivered")
                     }
                   >
-                    完了したプロジェクトをすべて見る
+                    完了した作業をすべて見る
                   </button>
                 )}
                 {groups.working.length > 0 && (
@@ -711,13 +708,13 @@ export function ProjectDashboard({
           </section>
         )}
         {mode === "list" && rows && (
-          <section aria-label="プロジェクトの検索と一覧">
+          <section aria-label="作業の検索と一覧">
             <div className="d-flex flex-column gap-4 mb-4">
               <div className="project-search d-grid gap-3 align-items-center">
                 <div
                   className="input-group min-w-0"
                   role="search"
-                  aria-label="プロジェクトの検索"
+                  aria-label="作業の検索"
                 >
                   <span className="input-group-text">
                     <Icon name="search" />
@@ -725,9 +722,9 @@ export function ProjectDashboard({
                   <input
                     type="search"
                     className="form-control"
-                    aria-label="プロジェクトを検索"
+                    aria-label="作業を検索"
                     ref={searchInput}
-                    title="プロジェクト名・依頼の冒頭・進捗から検索"
+                    title="セッション名・依頼の冒頭・進捗から検索"
                     placeholder="名前・依頼・進捗で検索"
                     value={query}
                     onChange={(event) => filterList(filter, event.target.value)}
@@ -791,7 +788,7 @@ export function ProjectDashboard({
               <div className="py-6 mb-0 text-center fg-2" role="status">
                 {query.trim() ? (
                   <>
-                    検索条件に一致するプロジェクトはありません。{" "}
+                    検索条件に一致する作業はありません。{" "}
                     <button
                       className="btn-text theme-primary btn-sm"
                       onClick={() => {
@@ -803,7 +800,7 @@ export function ProjectDashboard({
                     </button>
                   </>
                 ) : (
-                  "該当するプロジェクトはありません。"
+                  "該当する作業はありません。"
                 )}
               </div>
             )}
@@ -815,7 +812,7 @@ export function ProjectDashboard({
               query.trim() && (
                 <div className="accordion accordion-sm mt-5">
                   <Disclosure
-                    label="すべてのプロジェクトの会話本文を検索"
+                    label="すべてのセッションの会話本文を検索"
                     open={searchHistory}
                     onToggle={(event) =>
                       setSearchHistory(event.currentTarget.open)
@@ -824,7 +821,6 @@ export function ProjectDashboard({
                     {searchHistory && (
                       <SessionSearchResults
                         query={query}
-                        scope="project"
                         onSelect={onOpenSource}
                       />
                     )}

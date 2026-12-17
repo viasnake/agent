@@ -165,11 +165,9 @@ export function ConversationSearch({
 
 export function SessionSearchResults({
   query,
-  scope,
   onSelect,
 }: {
   query: string;
-  scope: "chat" | "project";
   onSelect: (source: MemorySource) => Promise<void>;
 }) {
   const [results, setResults] = useState<HistoryResults>({
@@ -180,7 +178,7 @@ export function SessionSearchResults({
   const [error, setError] = useState("");
   const [version, setVersion] = useState(0);
   const request = useRef(0);
-  const path = `/api/history?query=${encodeURIComponent(query.trim())}&scope=${scope}`;
+  const path = `/api/history?query=${encodeURIComponent(query.trim())}`;
   useEffect(() => {
     const current = ++request.current;
     setResults({ matches: [], cursor: null });

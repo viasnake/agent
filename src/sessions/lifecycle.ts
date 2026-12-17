@@ -76,7 +76,7 @@ export class RunLifecycle {
           ctx,
         );
         const recent =
-          current.managedProject && !live?.runFailure
+          !active.pendingDirective && !live?.runFailure
             ? (await pi.entries({ order: "descending" }, 40, undefined, ctx))
                 .items
             : [];
@@ -91,7 +91,7 @@ export class RunLifecycle {
             await tx.doc(ConversationsDoc)
           ).conversations.find((item) => item.id === active.id)!;
           if (conversation.status !== "running") return;
-          if (conversation.managedProject) {
+          if (!active.pendingDirective) {
             const p = await tx.doc(ProjectDoc, conversation.piId);
             if (!question && !live?.runFailure && !p.delivered) {
               // Only distinct results can extend an admitted run beyond its first reminder.
@@ -192,7 +192,7 @@ export class RunLifecycle {
                   ? "モデル呼び出しの上限に達しました"
                   : "応答が中断されました"
             : "応答が終了しました";
-          if (conversation.managedProject && live?.runFailure)
+          if (!active.pendingDirective && live?.runFailure)
             await appendPost(
               tx,
               conversation.piId,
@@ -295,7 +295,7 @@ export class RunLifecycle {
         const value = (await tx.doc(ConversationsDoc)).conversations.find(
           (item) => item.id === id,
         )!;
-        if (value.managedProject) {
+        if (active && !active.pendingDirective) {
           const project = await tx.doc(ProjectDoc, value.piId);
           if (conversation.status !== "interrupted")
             await appendPost(tx, value.piId, project, {

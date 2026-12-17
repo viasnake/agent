@@ -40,7 +40,7 @@ test("effort is bound to the response, inherited by forks and cleared independen
       "effort",
       connection,
       "faux-1",
-      false,
+
       effort,
     );
   const { id } = await create("high");

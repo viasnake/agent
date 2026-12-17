@@ -42,11 +42,7 @@ export type {
   RecordedUsage,
   UsageTotals,
 } from "../sessions/usage.js";
-export type {
-  ProjectInput,
-  DashboardRow,
-  ResultFile,
-} from "../projects/state.js";
+export type { DashboardRow, ResultFile } from "../projects/state.js";
 export type {
   ProjectPost,
   DeliveryPage,

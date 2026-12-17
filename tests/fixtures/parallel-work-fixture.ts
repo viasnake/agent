@@ -5,17 +5,14 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-export async function workFixture(
-  managedProject = false,
-  effort?: ModelThinkingLevel,
-) {
+export async function workFixture(effort?: ModelThinkingLevel) {
   const f = await fixture();
   const { id } = await f.service.sessions.create(
     randomUUID(),
     "parallel",
     undefined,
     undefined,
-    managedProject,
+
     effort,
   );
   const repo = join(f.root, "work/conversations", id, "repo");

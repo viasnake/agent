@@ -131,7 +131,7 @@ test("model search focuses immediately and recent choices follow the user across
     await choose("最近選択したモデル", "gpt-4.1-mini Secondary");
     await page.reload();
     await page
-      .getByRole("button", { name: "新しいチャット", exact: true })
+      .getByRole("button", { name: "新しいセッション", exact: true })
       .click();
     await picker.filter({ hasText: "gpt-4.1-mini" }).click();
     await assertRecent([
@@ -161,7 +161,7 @@ test("model search focuses immediately and recent choices follow the user across
     });
     await page.reload();
     await page
-      .getByRole("button", { name: "新しいチャット", exact: true })
+      .getByRole("button", { name: "新しいセッション", exact: true })
       .click();
     await picker.filter({ hasText: "gpt-4.1" }).click();
     await assertRecent(["gpt-4.1 Primary"]);

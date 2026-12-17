@@ -110,7 +110,7 @@ test("memory settings and inline session search preserve conflicts, sources and 
     await panel.getByText("訂正した記憶", { exact: true }).waitFor();
     await close();
     const search = page.getByRole("searchbox", {
-      name: "チャットを検索",
+      name: "セッションを検索",
       exact: true,
     });
     const results = page.getByRole("region", {

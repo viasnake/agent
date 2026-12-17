@@ -9,7 +9,6 @@ pub(super) fn show(
     ui: &mut Ui,
     view: &View,
     draft: &mut String,
-    intent: &mut Option<&'static str>,
     ready: bool,
     writing: bool,
 ) -> Option<Operation> {
@@ -18,47 +17,10 @@ pub(super) fn show(
     let width = ui.available_width();
     let compact = width < 500. || ui.available_height() < 445.;
     let archived = c.archived;
-    ui.horizontal(|ui| {
-        let reserve = match c.status {
-            Status::Stopping => 0.,
-            Status::Interrupted if !archived => 188.,
-            _ => 116.,
-        };
-        ui.allocate_ui_with_layout(
-            vec2((width - reserve).max(96.), 0.),
-            Layout::top_down(Align::Min),
-            |ui| {
-                ui.spacing_mut().item_spacing.y = 3.;
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(c.title.replace(['\r', '\n'], " "))
-                            .strong()
-                            .size(if compact { 17. } else { 20. }),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(&c.title);
-                ui.horizontal(|ui| {
-                    let color = status_color(ui, c.status);
-                    theme::dot(ui, color);
-                    ui.colored_label(color, RichText::new(c.status.label()).size(13.));
-                    if view.pending_inputs == 0 || width - reserve >= 250. {
-                        let kind = if c.managed_project {
-                            "プロジェクト"
-                        } else {
-                            "チャット"
-                        };
-                        ui.weak(RichText::new(kind).size(13.));
-                    }
-                    if view.pending_inputs > 0 {
-                        ui.weak(
-                            RichText::new(format!("未処理 {} 件", view.pending_inputs)).size(13.),
-                        );
-                    }
-                });
-            },
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+    ui.allocate_ui_with_layout(
+        vec2(width, 30.),
+        Layout::right_to_left(Align::Center),
+        |ui| {
             if c.status == Status::Running {
                 if theme::danger(ui, ready, "応答を停止").clicked() {
                     op = Some(Operation::Stop);
@@ -85,9 +47,30 @@ pub(super) fn show(
                     op = Some(Operation::Resume);
                 }
             }
-        });
-    });
-    if !c.detail.is_empty() {
+            let (label, color) = status(ui, c.status, Some(view));
+            ui.colored_label(color, RichText::new(label).size(13.));
+            if view.pending_inputs > 0 {
+                ui.weak(RichText::new(format!("未処理 {} 件", view.pending_inputs)).size(13.));
+            } else if let Some(p) = view.current_work()
+                && p.revision > 1
+                && !compact
+            {
+                ui.weak(RichText::new(format!("依頼 第{}版", p.revision)).size(13.));
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(c.title.replace(['\r', '\n'], " "))
+                            .strong()
+                            .size(if compact { 16. } else { 18. }),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&c.title);
+            });
+        },
+    );
+    if !c.detail.is_empty() && c.status != Status::Idle {
         ui.add(egui::Label::new(RichText::new(&c.detail).weak().size(13.)).truncate())
             .on_hover_text(&c.detail);
     }
@@ -101,7 +84,7 @@ pub(super) fn show(
                 ..Default::default()
             }))
             .show(ui, |ui| {
-                if let Some(input) = composer(ui, view, draft, intent, ready, writing) {
+                if let Some(input) = composer(ui, view, draft, ready, writing) {
                     op = Some(input);
                 }
             });
@@ -134,11 +117,31 @@ pub(super) fn show(
             } else if empty && view.question().is_none() && c.status == Status::Idle && !archived {
                 ui.weak("下の入力欄から最初の指示を送信できます。");
             }
-            if let Some(p) = &view.project
-                && !p.summary.is_empty()
-            {
-                ui.strong("プロジェクトの概要");
-                ui.label(&p.summary);
+            if let Some(p) = view.current_work() {
+                if let Some(result) = view.delivery() {
+                    ui.separator();
+                    ui.strong("成果物");
+                    if !p.summary.is_empty() && result.deliverable.as_deref() != Some(&p.summary) {
+                        ui.label(&p.summary);
+                    }
+                    result_body(ui, result, compact);
+                } else {
+                    if !p.summary.is_empty() {
+                        ui.strong(if p.status == "delivered" {
+                            "完了報告"
+                        } else {
+                            "進捗"
+                        });
+                        ui.label(&p.summary);
+                    }
+                    if p.status == "delivered" {
+                        ui.weak("過去の成果物は Web GUI で確認できます。");
+                    }
+                }
+            } else if let Some(result) = view.delivery() {
+                egui::CollapsingHeader::new("前の依頼の成果物")
+                    .id_salt((c.id, result.revision, "previous"))
+                    .show(ui, |ui| result_body(ui, result, compact));
             }
             if let Some(q) = view.question() {
                 ui.add_space(4.);
@@ -172,42 +175,52 @@ pub(super) fn show(
     op
 }
 
+fn result_body(ui: &mut Ui, result: &super::api::Post, compact: bool) {
+    if let Some(text) = &result.deliverable {
+        ui.add(body(text, compact));
+    }
+    if let Some(review) = &result.review {
+        egui::CollapsingHeader::new("レビュー内容")
+            .id_salt(("review", result.revision))
+            .show(ui, |ui| {
+                ui.label(&review.evidence);
+                ui.label(&review.reason);
+            });
+    }
+}
+
+fn body(content: &str, compact: bool) -> egui::Label {
+    let text = RichText::new(content)
+        .size(if compact { 14. } else { 15. })
+        .line_height(Some(if compact { 20. } else { 22. }));
+    egui::Label::new(text).wrap().selectable(true)
+}
+
 fn message(ui: &mut Ui, user: bool, partial: bool, content: &str, compact: bool) {
-    let fill = if user {
-        ui.visuals().faint_bg_color
-    } else {
-        egui::Color32::TRANSPARENT
-    };
-    Frame::NONE
-        .fill(fill)
-        .inner_margin(Margin::symmetric(12, if compact { 6 } else { 10 }))
-        .corner_radius(7)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 5.;
-            if user {
-                ui.weak(RichText::new("自分").size(13.));
-            } else {
-                ui.horizontal(|ui| {
-                    theme::mark(ui, 18.);
-                    ui.strong("Agent");
-                    if partial {
-                        ui.weak("応答中");
-                    }
-                });
-            }
-            let body = RichText::new(content)
-                .size(if compact { 14. } else { 15. })
-                .line_height(Some(if compact { 20. } else { 22. }));
-            ui.add(egui::Label::new(body).wrap().selectable(true));
+    ui.horizontal_top(|ui| {
+        let author = if user {
+            RichText::new("自分").weak()
+        } else if partial {
+            RichText::new("応答中").color(ui.visuals().hyperlink_color)
+        } else {
+            RichText::new("Agent").color(ui.visuals().hyperlink_color)
+        };
+        ui.allocate_ui_with_layout(vec2(46., 0.), Layout::top_down(Align::Min), |ui| {
+            ui.set_min_width(46.);
+            ui.label(
+                author
+                    .size(13.)
+                    .line_height(Some(if compact { 20. } else { 22. })),
+            );
         });
+        ui.add(body(content, compact));
+    });
 }
 
 fn composer(
     ui: &mut Ui,
     view: &View,
     draft: &mut String,
-    intent: &mut Option<&'static str>,
     ready: bool,
     writing: bool,
 ) -> Option<Operation> {
@@ -217,47 +230,25 @@ fn composer(
         ui.label("「モデル」で接続を選んでください。接続は「保守」→「Web GUI（デバッグ用）」で登録できます。");
     }
     let question = view.question();
-    let mut project = None;
-    if let Some(p) = &view.project
-        && question.is_none()
-    {
-        if p.revision == 0 {
-            *intent = Some("new");
-        } else {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("依頼");
-                if p.status != "delivered" {
-                    ui.radio_value(intent, Some("supplement"), "補足");
-                } else if *intent == Some("supplement") {
-                    *intent = None;
-                }
-                ui.radio_value(intent, Some("change"), "変更");
-                ui.radio_value(intent, Some("new"), "新規");
-            });
-        }
-        if let Some(kind) = *intent {
-            project = Some(json!({"revision":p.revision,"intent":kind}));
-        }
-    }
     let model = if c.model_config_id.as_deref() == Some("auto") {
         "Auto"
     } else {
         c.model.as_deref().unwrap_or("既定")
     };
-    let effort = c.effort.as_deref().unwrap_or("既定");
     let answer = question.is_some();
     let can_send = ready
         && view.model_configured
         && !c.status.active()
         && (!answer || c.status == Status::Idle);
     let compact = ui.available_width() < 500.;
-    let id = ui.make_persistent_id("instruction");
+    let id = ui.make_persistent_id(("instruction", c.id, question.map(|q| q.entry_id)));
     let border = if ui.memory(|m| m.has_focus(id)) {
         egui::Stroke::new(1.5, ui.visuals().hyperlink_color)
     } else {
         ui.visuals().window_stroke
     };
     Frame::NONE
+        .fill(ui.visuals().text_edit_bg_color())
         .inner_margin(10)
         .stroke(border)
         .corner_radius(8)
@@ -291,7 +282,10 @@ fn composer(
                     "Ctrl + Enter"
                 };
                 let width = ui.available_width();
-                let model_button = format!("モデル   {model}  /  {effort}  ▾");
+                let model_button = match &c.effort {
+                    Some(effort) => format!("モデル   {model}  /  {effort}  ▾"),
+                    None => format!("モデル   {model}  ▾"),
+                };
                 ui.allocate_ui_with_layout(
                     vec2(width - if compact { 90. } else { 200. }, 30.),
                     Layout::left_to_right(Align::Center),
@@ -310,9 +304,7 @@ fn composer(
                     },
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let valid = can_send
-                        && !draft.trim().is_empty()
-                        && (answer || !c.managed_project || project.is_some());
+                    let valid = can_send && !draft.trim().is_empty();
                     let send = theme::primary(ui, valid, if answer { "回答" } else { "送信" })
                         .on_hover_text(shortcut);
                     if !compact {
@@ -328,11 +320,7 @@ fn composer(
                         op = Some(if let Some(q) = question {
                             Operation::Answer(json!({"entryId":q.entry_id, "answer": draft.trim()}))
                         } else {
-                            let mut b = json!({"text":draft});
-                            if let Some(p) = project {
-                                b["project"] = p;
-                            }
-                            Operation::Message(b)
+                            Operation::Message(json!({"text":draft}))
                         });
                     }
                 });
@@ -341,10 +329,30 @@ fn composer(
     op
 }
 
-pub(super) fn status_color(ui: &Ui, status: Status) -> egui::Color32 {
-    match status {
-        Status::Running => ui.visuals().hyperlink_color,
+pub(super) fn status(
+    ui: &Ui,
+    status: Status,
+    view: Option<&View>,
+) -> (&'static str, egui::Color32) {
+    let v = ui.visuals();
+    if status == Status::Idle
+        && let Some(view) = view
+    {
+        if view.question().is_some() {
+            return ("回答待ち", v.warn_fg_color);
+        }
+        if let Some(project) = view.current_work() {
+            match project.status.as_str() {
+                "delivered" => return ("完了", theme::running(ui)),
+                "waiting" => return ("指示待ち", v.weak_text_color()),
+                _ => {}
+            }
+        }
+    }
+    let color = match status {
+        Status::Running => theme::running(ui),
         Status::Interrupted | Status::Stopping => ui.visuals().warn_fg_color,
         Status::Idle => ui.visuals().weak_text_color(),
-    }
+    };
+    (status.label(), color)
 }

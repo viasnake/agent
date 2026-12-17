@@ -50,12 +50,15 @@ export class ProjectTeam {
       fatal: () => void;
     },
   ) {}
-  async read(owner: Conversation) {
+  async find(owner: Conversation) {
     const p = await this.options
       .harness()
       .snapshot(ProjectDoc, owner.piId, ctx);
-    if (!owner.managedProject || !p)
-      throw new AppError(404, "プロジェクトがありません");
+    return p?.revision ? p : undefined;
+  }
+  async read(owner: Conversation) {
+    const p = await this.find(owner);
+    if (!p) throw new AppError(404, "作業履歴がありません");
     return p;
   }
   private async update<T>(
@@ -66,7 +69,7 @@ export class ProjectTeam {
   ) {
     const result = await this.options.harness().commit(async (tx) => {
       const p = await tx.doc(ProjectDoc, owner.piId);
-      if (!owner.managedProject || p.revision !== revision)
+      if (p.detached || p.revision !== revision)
         throw new AppError(
           409,
           "指示が更新されました。現在の指示を確認してください",
@@ -351,6 +354,7 @@ export class ProjectTeam {
       await this.options.harness().snapshot(ProjectEvidenceDoc, owner.piId, ctx)
     )?.patches[input.member];
     if (
+      p.detached ||
       p.revision !== input.revision ||
       !member?.check ||
       member.check.tree !== input.tree ||
@@ -633,7 +637,7 @@ export class ProjectTeam {
               };
               await this.options.harness().commit(async (tx) => {
                 const p = await tx.doc(ProjectDoc, owner.piId);
-                if (p.revision !== plan.revision)
+                if (p.detached || p.revision !== plan.revision)
                   throw new AppError(409, "指示が更新されました");
                 const m = p.members.find((m) => m.id === member.id)!;
                 m.check = check;
@@ -727,7 +731,7 @@ export class ProjectTeam {
     await Promise.all([consume(), consume()]);
     signal.throwIfAborted();
     const latest = await this.read(owner);
-    if (latest.revision !== plan.revision)
+    if (latest.detached || latest.revision !== plan.revision)
       throw new AppError(409, "指示が更新されました");
     return latest.members.filter((m) => members.some((x) => x.id === m.id));
   }

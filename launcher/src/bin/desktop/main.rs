@@ -24,12 +24,12 @@ fn icon() -> egui::IconData {
                 [0; 4]
             } else if (7..25).contains(&x) && ((8..14).contains(&y) || (18..24).contains(&y)) {
                 if (19..22).contains(&x) && (10..12).contains(&(y % 10 + 10)) {
-                    [21, 109, 88, 255]
+                    theme::BLUE.to_array()
                 } else {
-                    [236, 255, 249, 255]
+                    theme::SIDEBAR.to_array()
                 }
             } else {
-                [21, 109, 88, 255]
+                theme::BLUE.to_array()
             };
             rgba.extend(color);
         }

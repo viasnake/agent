@@ -40,6 +40,8 @@ export type Active = {
   credentials: ReturnType<typeof sharedCredentials>;
   controller: AbortController;
   command?: LongCommand;
+  // Only a delegation or report commits the current input to the work timeline.
+  pendingDirective?: { revision: number; text: string };
   projectDispatch?: AbortController;
   projectFollowup?: { version: number; evidence: Set<string> };
   skillMaintenance?: SkillMaintenance;

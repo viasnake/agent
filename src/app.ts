@@ -94,8 +94,6 @@ export class AgentService {
   readonly runner: Runner;
   readonly work: WorkAnchor;
   readonly team: ProjectTeam;
-  readonly projectExtension = projectTools(this);
-  readonly fileWorkExtension = workTools(this);
   readonly notifications = new Set<(id?: string) => void>();
   readonly registry: Registry = createRegistry();
   readonly runs = new Map<string, Active>();
@@ -164,8 +162,8 @@ export class AgentService {
     this.remote = new RemoteMcp(this.settings, this.options.remote);
     this.applySettings();
     this.registry.install(agentTools(this));
-    this.registry.install(this.fileWorkExtension);
-    this.registry.install(this.projectExtension);
+    this.registry.install(workTools(this));
+    this.registry.install(projectTools(this));
     this.registry.install(memoryTools(this));
     if (!this.options.storage)
       await finishDeletion(join(this.config.dataRoot, "control"), this.runner);
@@ -213,8 +211,8 @@ export class AgentService {
           conversation.status !== "idle" &&
           conversation.status !== "interrupted"
         ) {
-          if (conversation.managedProject) {
-            const p = await tx.doc(ProjectDoc, conversation.piId);
+          const p = await tx.doc(ProjectDoc, conversation.piId);
+          if (p.revision && !p.detached && !p.delivered) {
             await appendPost(tx, conversation.piId, p, {
               kind: "interrupted",
               actor: "system",

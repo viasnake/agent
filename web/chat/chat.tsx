@@ -5,15 +5,9 @@ import { ParallelWork } from "../workspace/parallel-work.js";
 import { useReadingPosition } from "./reading-position.js";
 import { useNotify } from "../components/notifications.js";
 import { SelectionToolbar, SessionBranches } from "./message-controls.js";
-import type { ProjectInput } from "../../src/api/contracts.js";
-import {
-  readDraft,
-  saveDraft,
-  readDraftAction,
-  saveDraftAction,
-} from "./drafts.js";
+import { readDraft, saveDraft } from "./drafts.js";
 import type { ReactNode } from "react";
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AssistantRuntimeProvider,
   ComposerPrimitive,
@@ -31,15 +25,9 @@ import {
 } from "./messages.js";
 import { Icon } from "../components/icons.js";
 
-const projectActions = {
-  supplement: "補足を送る",
-  change: "依頼を変更",
-  new: "新しい依頼",
-} as const;
 type ThreadProps = {
   sessions: Conversation[];
   onSelect: (id: string) => void;
-  projectDraft: boolean;
   timelineVisible: boolean;
   onOpenChat: () => void;
   onOpenTimeline: () => void;
@@ -55,16 +43,14 @@ type ThreadProps = {
   waitingForModel: boolean;
   attachments: File[];
   setAttachments: (files: File[]) => void;
-  onSend: (message: AppendMessage, project?: ProjectInput) => Promise<void>;
+  onSend: (message: AppendMessage, replacesQuestion?: number) => Promise<void>;
   onChoice: (entryId: number, option: number | string) => Promise<void>;
   onEarlier: () => Promise<void>;
 };
 function SendButton({
   sending,
   waitingForModel,
-  label = "送る",
 }: {
-  label?: string;
   sending: boolean;
   waitingForModel: boolean;
 }) {
@@ -74,8 +60,8 @@ function SendButton({
       id="send"
       type="submit"
       className="btn-solid theme-primary btn-icon rounded-circle ms-auto flex-shrink-0 send-button"
-      aria-label={sending ? "送信中…" : label}
-      title={label + "（Ctrl / ⌘ + Enter）"}
+      aria-label={sending ? "送信中…" : "送る"}
+      title="送る（Ctrl / ⌘ + Enter）"
       aria-busy={sending}
       disabled={!canSend || sending || waitingForModel}
     >
@@ -86,7 +72,6 @@ function SendButton({
 export function Chat({
   sessions,
   onSelect,
-  projectDraft,
   timelineVisible,
   onOpenChat,
   onOpenTimeline,
@@ -114,34 +99,8 @@ export function Chat({
     () => conversationThread(entries, view),
     [entries, view],
   );
-  const project = view?.project;
+  const project = view?.project?.current ? view.project : undefined;
   const pendingDirective = project?.question?.entryId;
-  const [chosen, setChosen] = useState<ProjectInput | undefined>(() =>
-    draftId && readDraft(draftId) ? readDraftAction(draftId) : undefined,
-  );
-  const defaultIntent = pendingDirective
-    ? "change"
-    : project?.status === "delivered"
-      ? "new"
-      : "supplement";
-  function actionFor(intent: ProjectInput["intent"]): ProjectInput {
-    return {
-      intent,
-      revision: project?.revision ?? 0,
-      ...(pendingDirective && { questionId: pendingDirective }),
-    };
-  }
-  const directive =
-    chosen ??
-    (project?.revision
-      ? actionFor(defaultIntent)
-      : project || projectDraft
-        ? actionFor("new")
-        : undefined);
-  function rememberAction(value?: ProjectInput) {
-    if (draftId) saveDraftAction(draftId, value);
-    setChosen(value);
-  }
   const running = view?.conversation.status === "running";
   const runtime = useExternalStoreRuntime({
     messages,
@@ -151,8 +110,10 @@ export function Chat({
       sending || waitingForModel || view?.conversation.status === "stopping",
     onNew: async (message) => {
       try {
-        await onSend(message, directive);
-        rememberAction();
+        await onSend(
+          message,
+          directiveEditor?.open ? directiveEditor.question : undefined,
+        );
         if (pendingDirective)
           setDirectiveEditor({ question: pendingDirective, open: false });
       } catch {
@@ -190,13 +151,9 @@ export function Chat({
           document.activeElement?.id === "message",
         ));
 
-  const onDraftChange = useEffectEvent((text: string) => {
-    if (text && !chosen && directive) rememberAction(directive);
-  });
   useEffect(() => {
     runtime.thread.composer.setText(readDraft(draftId));
     return runtime.thread.composer.subscribe(() => {
-      onDraftChange(runtime.thread.composer.getState().text);
       if (
         !saveDraft(draftId, runtime.thread.composer.getState().text) &&
         !draftFailure.current
@@ -240,8 +197,8 @@ export function Chat({
               key={view.project.id}
               project={view.project}
               latest={view.timeline}
-              question={view.question}
-              active={view.conversation.status === "running"}
+              question={project?.question}
+              active={!!project && view.conversation.status === "running"}
               visible={timelineVisible}
               historyOpen={historyOpen}
               onHistoryChange={setHistoryOpen}
@@ -287,9 +244,7 @@ export function Chat({
                   <span className="empty-icon">
                     <Icon name="agent" />
                   </span>
-                  <h2>
-                    {projectDraft ? "何を依頼しますか？" : "何を始めますか？"}
-                  </h2>
+                  <h2>何を始めますか？</h2>
                 </div>
               )}
               <SessionBranches
@@ -325,7 +280,7 @@ export function Chat({
                     進捗で質問に回答
                   </button>
                 )}
-              {view?.question && !view.project && (
+              {view?.question && !project && (
                 <section className="conversation-question">
                   <h2>{view.question.question}</h2>
                   <ProjectAnswer
@@ -357,7 +312,7 @@ export function Chat({
                   )}
                 </details>
               )}
-              {view?.project && <ProjectTeamStatus project={view.project} />}
+              {project && <ProjectTeamStatus project={project} />}
               {view?.work?.map((work) => (
                 <ParallelWork
                   key={work.id}
@@ -373,7 +328,7 @@ export function Chat({
               {view?.conversation.status === "interrupted" && (
                 <div id="detail" className="conversation-notice">
                   <p className="mb-0" role="status">
-                    {view.project || view.conversation.interruption === "model"
+                    {project || view.conversation.interruption === "model"
                       ? interruptionText(view.conversation.interruption)
                       : "作業を続けるには「再開」を選んでください。"}
                   </p>
@@ -429,7 +384,8 @@ export function Chat({
               onFocusCapture={() => {
                 if (
                   pendingDirective !== undefined &&
-                  directiveEditor?.question !== pendingDirective
+                  !directiveEditor?.open &&
+                  !runtime.thread.composer.getState().text
                 )
                   setDirectiveEditor({
                     question: pendingDirective,
@@ -448,78 +404,28 @@ export function Chat({
                   : undefined
               }
             >
-              {directive && !!project?.revision && composerOpen && (
-                <div className="d-flex align-items-center gap-3 flex-wrap px-4 pt-4 text-sm">
-                  <select
-                    className="form-control form-control-sm w-auto"
-                    aria-label="送信内容の種類"
-                    disabled={sending}
-                    value={directive.intent}
-                    onChange={(event) =>
-                      rememberAction(
-                        actionFor(
-                          event.currentTarget.value as ProjectInput["intent"],
-                        ),
+              {directiveEditor?.open &&
+                directiveEditor.question !== pendingDirective && (
+                  <button
+                    type="button"
+                    className="btn-text theme-primary btn-sm"
+                    onClick={() =>
+                      setDirectiveEditor(
+                        pendingDirective
+                          ? { question: pendingDirective, open: true }
+                          : undefined,
                       )
                     }
                   >
-                    {Object.entries(projectActions).map(([value, label]) => (
-                      <option
-                        key={value}
-                        value={value}
-                        disabled={
-                          value === "supplement" &&
-                          (pendingDirective !== undefined ||
-                            project?.status === "delivered")
-                        }
-                      >
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                  {directive.revision !== project?.revision ||
-                  directive.questionId !== pendingDirective ||
-                  (directive.intent === "supplement" &&
-                    project?.status === "delivered") ? (
-                    <button
-                      type="button"
-                      className="btn-text theme-primary btn-sm"
-                      onClick={() => rememberAction(actionFor(defaultIntent))}
-                    >
-                      現在の依頼に合わせる
-                    </button>
-                  ) : pendingDirective ? (
-                    <small className="fg-2">
-                      送信すると回答待ちの質問を閉じます。
-                    </small>
-                  ) : directive.intent === "change" ? (
-                    <small className="fg-2">
-                      変更後の条件で作業結果を再確認します。
-                    </small>
-                  ) : directive.intent === "new" &&
-                    project?.status !== "delivered" ? (
-                    <small className="fg-2">
-                      現在の作業を終えて、別の依頼を始めます。
-                    </small>
-                  ) : null}
-                </div>
-              )}
+                    現在の依頼に合わせる
+                  </button>
+                )}
               <label htmlFor="message" className="visually-hidden">
                 メッセージ
               </label>
               <ComposerPrimitive.Input
                 id="message"
-                placeholder={
-                  directive
-                    ? !project?.revision
-                      ? "依頼内容を入力…"
-                      : directive.intent === "new"
-                        ? "次の依頼を入力…"
-                        : directive.intent === "change"
-                          ? "変更後の依頼内容を入力…"
-                          : "補足したい情報を入力…"
-                    : "メッセージを入力…"
-                }
+                placeholder="メッセージを入力…"
                 className="composer-input d-block w-100 px-5 pt-4 pb-3 border-0 bg-transparent fg-body"
                 rows={2}
                 maxRows={8}
@@ -550,7 +456,7 @@ export function Chat({
                     );
                   }
                 }}
-                autoFocus={draftId === null || projectDraft}
+                autoFocus={draftId === null}
               />
               {attachments.length > 0 && (
                 <div className="attachment-chips">
@@ -609,15 +515,6 @@ export function Chat({
                       : ""}
                 </span>
                 <SendButton
-                  label={
-                    directive
-                      ? !project?.revision
-                        ? "依頼を送る"
-                        : directive.intent === "new"
-                          ? "新しい依頼を送る"
-                          : projectActions[directive.intent]
-                      : undefined
-                  }
                   sending={sending}
                   waitingForModel={waitingForModel}
                 />

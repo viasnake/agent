@@ -24,7 +24,6 @@ export type Conversation = {
   parentId?: string;
   forkEntry?: number;
   branchSource?: { entryId: number; mode: "fork" | "edit" | "regenerate" };
-  managedProject?: boolean;
   pinned?: boolean;
   archived?: boolean;
   workspaceCreated: boolean;
@@ -54,7 +53,6 @@ export function conversationView(c: Conversation) {
     parentId: c.parentId,
     forkEntry: c.forkEntry,
     branchSource: c.branchSource,
-    managedProject: c.managedProject,
     pinned: c.pinned,
     archived: c.archived,
   };

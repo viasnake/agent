@@ -13,7 +13,7 @@ import { WorkDoc, planInput } from "../../src/parallel/state.js";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { workFixture } from "../fixtures/parallel-work-fixture.js";
 test("normal Pi request overlaps both producers, checks a frozen patch, repairs one assignment and delivers the same bytes after reopen", async () => {
-  const f = await workFixture(false, "high");
+  const f = await workFixture("high");
   let release!: () => void;
   const together = new Promise<void>((r) => (release = r));
   const seen = new Set<string>();

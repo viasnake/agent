@@ -39,15 +39,15 @@ test("a restarted server gets a new browser session and restores the live subscr
         })
         .click();
       await page
-        .getByRole("button", { name: "チャットを削除", exact: true })
+        .getByRole("button", { name: "セッションを削除", exact: true })
         .click();
       const dialog = page.getByRole("dialog", {
-        name: "チャットを削除",
+        name: "セッションを削除",
         exact: true,
       });
       assert.deepEqual(await dialog.locator("p").allTextContents(), [
         "削除するセッション",
-        "会話と作業ファイルを削除します。",
+        "会話、進捗履歴、作業ファイルを削除します。",
       ]);
       const started = performance.now();
       const deadline = setTimeout(

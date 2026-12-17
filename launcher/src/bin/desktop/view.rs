@@ -3,15 +3,11 @@ use eframe::egui::{self, Align, Button, Frame, Layout, Margin, RichText, Stroke,
 
 impl App {
     fn header(&mut self, ui: &mut Ui, enabled: bool, running: bool) {
-        let compact = ui.available_width() < 760.;
         let border = ui.visuals().window_stroke;
         let header = Frame::NONE
-            .inner_margin(Margin::symmetric(if compact { 12 } else { 18 }, 9))
+            .inner_margin(Margin::symmetric(12, 6))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    theme::mark(ui, 25.);
-                    ui.label(RichText::new("Agent").size(19.).strong());
-                    ui.add_space(if compact { 2. } else { 18. });
                     ui.spacing_mut().item_spacing.x = 3.;
                     for (tab, label) in [
                         (Tab::Sessions, "セッション"),
@@ -34,7 +30,7 @@ impl App {
                         if selected {
                             ui.painter().hline(
                                 link.rect.x_range().shrink(6.),
-                                link.rect.bottom() + 8.,
+                                link.rect.bottom() + 5.,
                                 Stroke::new(2.5, color),
                             );
                         }
@@ -53,7 +49,7 @@ impl App {
                             if self.busy {
                                 ui.visuals().warn_fg_color
                             } else if running {
-                                ui.visuals().hyperlink_color
+                                theme::running(ui)
                             } else {
                                 ui.visuals().weak_text_color()
                             },

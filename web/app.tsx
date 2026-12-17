@@ -15,8 +15,7 @@ import { SessionUsage, UsageStatistics } from "./chat/usage.js";
 import { GitReview } from "./workspace/git-review.js";
 import { MessageActions, MessageActionDialog } from "./chat/message-actions.js";
 import type { MessageAction } from "./chat/message-actions.js";
-import type { ProjectInput } from "../src/api/contracts.js";
-import { readDraft, saveDraft, saveDraftAction } from "./chat/drafts.js";
+import { saveDraft } from "./chat/drafts.js";
 import { ConversationSearch } from "./chat/search.js";
 import type { MemoryDraft, MemorySource } from "./settings/memory.js";
 import { followLink } from "./projects/link.js";
@@ -125,7 +124,7 @@ function App() {
   );
   const dashboardLabel = {
     home: "概要",
-    list: "プロジェクト一覧",
+    list: "作業一覧",
     activity: "活動履歴",
   }[returnMode];
   function writeLocation(
@@ -163,9 +162,6 @@ function App() {
     setSearchOpen(false);
     setSidebar(false);
   }
-  const [newProject, setNewProject] = useState(
-    new URLSearchParams(workspaceSearch()).has("new-project"),
-  );
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -209,7 +205,7 @@ function App() {
   >("default");
   const tab =
     chosenTab === "default"
-      ? view?.project
+      ? new URLSearchParams(workspaceSearch()).has("project") && view?.project
         ? "timeline"
         : "chat"
       : chosenTab === "timeline" && !view?.project
@@ -252,13 +248,7 @@ function App() {
         !selectionVersion.current &&
         !location.search
       ) {
-        if (
-          !readDraft(null) &&
-          result.conversations.some((c) => c.managedProject && !c.archived)
-        ) {
-          writeLocation("?projects", true);
-          setDashboardSearch("?projects");
-        } else writeLocation("?chats", true);
+        writeLocation("?chats", true);
       }
       openHomeOnArrival.current = false;
     }
@@ -288,66 +278,36 @@ function App() {
   );
   const merge = useCallback((next: View) => {
     if (selectedRef.current !== next.conversation.id) return;
-    const id = next.conversation.id;
-    const params = new URLSearchParams(workspaceSearch());
-    const projectId = conversationFromUrl(params, "project");
-    const chatId = conversationFromUrl(params, "chat");
-    if (projectId === id || chatId === id) {
-      if (!next.project) lastChat.current = id;
-      else if (lastChat.current === id) lastChat.current = null;
-      if (next.project ? chatId === id : projectId === id) {
-        const search = (next.project ? "?project=" : "?chat=") + id;
-        if (new URLSearchParams(location.search).has("settings")) {
-          writeLocation("?settings", true, {
-            ...history.state,
-            workspaceSearch: search,
-          });
-        } else
-          writeLocation(search, true, {
-            ...history.state,
-            fromDashboard: null,
-          });
-      }
-    }
     viewRevision.current++;
     setView(next);
     setEntries((previous) => mergeEntries(next.transcript, previous));
   }, []);
   function select(
     id: string | null,
-    project = false,
+    timeline = false,
     navigation: "visit" | "restore" | "replace" = "visit",
   ) {
     cancelSourceNavigation();
     setDashboardSearch(null);
-    setNewProject(!id && project);
     setSearchOpen(false);
     setSettingsOpen(false);
     setMemoryDraft(null);
-    const managed =
-      project || conversations.some((c) => c.id === id && c.managedProject);
-    if (!managed) lastChat.current = id;
+    lastChat.current = id;
     if (navigation !== "restore") {
       const search = id
-        ? (managed ? "?project=" : "?chat=") + encodeURIComponent(id)
-        : project
-          ? "?new-project"
-          : "?chats";
+        ? (timeline ? "?project=" : "?chat=") + encodeURIComponent(id)
+        : "?chats";
       if (location.search !== search) {
         writeLocation(search, navigation === "replace", {
-          fromDashboard: managed && !settingsOpen ? dashboardSearch : null,
+          fromDashboard: timeline && !settingsOpen ? dashboardSearch : null,
           sessionId: id,
         });
       }
     }
     setSidebar(false);
     // Reselecting the visible conversation must preserve its subscription and draft.
-    if (selectedRef.current === id && (id !== null || newProject === project))
-      return;
-    attachmentDrafts.current.set(
-      selectedRef.current ?? (newProject ? "new-project" : "new"),
-      attachments,
-    );
+    if (selectedRef.current === id) return;
+    attachmentDrafts.current.set(selectedRef.current ?? "new", attachments);
     selectionVersion.current++;
     setReload((value) => value + 1);
     selectedRef.current = id;
@@ -358,11 +318,8 @@ function App() {
     setFiles({ files: [], truncated: false });
     setFilesLoading(false);
     setFilesError("");
-    setTab("default");
-    setAttachments(
-      attachmentDrafts.current.get(id ?? (project ? "new-project" : "new")) ??
-        [],
-    );
+    setTab(timeline ? "timeline" : "chat");
+    setAttachments(attachmentDrafts.current.get(id ?? "new") ?? []);
     setActiveEntry(null);
     setError("");
     setLoadError("");
@@ -404,7 +361,7 @@ function App() {
           conversationFromUrl(params, "chat") ??
           event.state?.sessionId ??
           null,
-        !!project || params.has("new-project"),
+        !!project,
         "restore",
       );
     }
@@ -673,7 +630,7 @@ function App() {
     }
   }
 
-  async function send(message: AppendMessage, project?: ProjectInput) {
+  async function send(message: AppendMessage, replacesQuestion?: number) {
     const text = message.content
       .filter((part) => part.type === "text")
       .map((part) => part.text)
@@ -688,7 +645,6 @@ function App() {
         if (draftAuto && !draftChoice)
           throw new Error("Auto を利用できません。モデルを選び直してください");
         const selection = {
-          ...(newProject ? { managedProject: true } : {}),
           ...(draftChoice
             ? {
                 modelId: draftChoice.connectionId,
@@ -711,30 +667,26 @@ function App() {
         );
         id = created.id;
         setDraftAuto(false);
-        saveDraft(newProject ? "new-project" : null, "");
-        if (newProject) saveDraftAction("new-project");
-        if (newProject) setNewProject(false);
-        else lastChat.current = id;
-        writeLocation((newProject ? "?project=" : "?chat=") + id, true, {
+        saveDraft(null, "");
+        lastChat.current = id;
+        writeLocation("?chat=" + id, true, {
           fromDashboard: history.state?.fromDashboard,
           sessionId: id,
         });
-        attachmentDrafts.current.delete(newProject ? "new-project" : "new");
+        attachmentDrafts.current.delete("new");
         // Keep the composer mounted so a rejected/lost response can restore its draft.
         selectedRef.current = id;
         setSelected(id);
       }
-      if (project) saveDraftAction(id, project);
-      await sendMessage(id, text, attached, project);
+      await sendMessage(id, text, attached, replacesQuestion);
+      if (timelineVisible) setTab("chat");
       forget("create");
       saveDraft(id, "");
-      saveDraftAction(id);
       setAttachments([]);
       await refreshView(id).catch(notice);
       await list().catch(notice);
     } catch (error) {
       if (
-        project &&
         selectedRef.current &&
         error instanceof ApiError &&
         error.status === 409
@@ -770,7 +722,7 @@ function App() {
       view.conversation.status === "interrupted" &&
       view.conversation.interruption === "model"
     ) {
-      setTab(view.project ? "timeline" : "chat");
+      setTab(view.project?.current ? "timeline" : "chat");
       requestAnimationFrame(() =>
         document
           .querySelector<HTMLButtonElement>("#message-form .model-trigger")
@@ -810,21 +762,15 @@ function App() {
       if (selectedRef.current === id) forget("create");
       saveDraft(id, "");
       clearAnswerDraft(id);
-      saveDraftAction(id);
       if (lastChat.current === id) lastChat.current = null;
       if (selectedRef.current === id) {
-        select(null, !!session.managedProject, "restore");
-        if (session.managedProject) navigateDashboard("?projects=list", true);
-        else writeLocation("?chats", true);
+        select(null, false, "restore");
+        writeLocation("?chats", true);
       }
       attachmentDrafts.current.delete(id);
       setConversations((items) => items.filter((item) => item.id !== id));
       await list().catch(notice);
-      notify(
-        session.managedProject
-          ? "プロジェクトを削除しました"
-          : "チャットを削除しました",
-      );
+      notify("セッションを削除しました");
     } finally {
       setDeleting(false);
     }
@@ -969,14 +915,14 @@ function App() {
   async function openSource(source: MemorySource) {
     if (navigationBusy) return;
     if (selectedRef.current === source.sessionId && !settingsOpen) {
-      select(source.sessionId, !!view?.project);
+      select(source.sessionId);
       setTab("chat");
       if (source.entryId) await jumpTo(source.entryId);
     } else {
       const request = ++sourceVersion.current;
-      const target = await api<View>(`/api/conversations/${source.sessionId}`);
+      await api<View>(`/api/conversations/${source.sessionId}`);
       if (request !== sourceVersion.current) return;
-      select(source.sessionId, !!target.project);
+      select(source.sessionId);
       memoryTarget.current = source;
       setTab("chat");
     }
@@ -1008,22 +954,8 @@ function App() {
     session.status === "running" || session.status === "stopping";
   const sessionsBusy =
     sessions.some(running) || !!(view && running(view.conversation));
-  const projectFamily =
-    dashboard ||
-    newProject ||
-    !!(
-      selected &&
-      (view
-        ? view.project
-        : new URLSearchParams(workspaceSearch()).has("project"))
-    );
   const detailTitle =
-    view?.conversation.title ??
-    (newProject
-      ? "新しいプロジェクト"
-      : selected
-        ? "読み込み中…"
-        : "新しいチャット");
+    view?.conversation.title ?? (selected ? "読み込み中…" : "新しいセッション");
   const currentMode = dashboardMode(dashboardSearch ?? lastDashboard.current);
   const pageTitle = settingsOpen
     ? "設定"
@@ -1042,7 +974,7 @@ function App() {
     if (!canNavigate()) return;
     if (projects) navigateDashboard(lastDashboard.current);
     else select(lastChat.current);
-    if (sidebar && projects !== projectFamily) setSidebar(true);
+    if (sidebar && projects !== dashboard) setSidebar(true);
   }
   function openSidebar() {
     sidebarOrigin.current =
@@ -1171,21 +1103,21 @@ function App() {
         >
           {(
             [
-              { label: "プロジェクト", icon: "folder", projects: true },
-              { label: "チャット", icon: "chat", projects: false },
+              { label: "セッション", icon: "chat", projects: false },
+              { label: "作業履歴", icon: "folder", projects: true },
             ] as const
           ).map(({ label, icon, projects }) => (
             <button
               key={label}
               className={
                 "btn-text theme-secondary text-sm px-1 min-w-0 " +
-                (projectFamily === projects
+                (dashboard === projects
                   ? "bg-body shadow-xs fw-semibold fg-body"
                   : "")
               }
               aria-label={label}
               title={label}
-              aria-pressed={projectFamily === projects}
+              aria-pressed={dashboard === projects}
               disabled={navigationBusy}
               onClick={() => switchFamily(projects)}
             >
@@ -1195,10 +1127,10 @@ function App() {
           ))}
         </nav>
         <div className="d-flex flex-column flex-fill min-h-0">
-          {projectFamily ? (
+          {dashboard ? (
             <nav
               className="sidebar-project-nav d-grid gap-2"
-              aria-label="プロジェクト内"
+              aria-label="作業履歴内"
             >
               {portfolioLinks.map(({ mode, label, icon, search }) => {
                 const href = search + portfolioSuffix;
@@ -1242,15 +1174,15 @@ function App() {
               <button
                 id="new-conversation"
                 className="new-conversation btn-text theme-secondary text-sm justify-content-start flex-shrink-0 border-0 px-4 gap-3"
-                aria-label="新しいチャット"
-                title="新しいチャット"
+                aria-label="新しいセッション"
+                title="新しいセッション"
                 disabled={navigationBusy}
                 onClick={() => {
                   if (canNavigate()) select(null);
                 }}
               >
                 <Icon name="plus" />
-                <span className="sidebar-label-text">新しいチャット</span>
+                <span className="sidebar-label-text">新しいセッション</span>
               </button>
               <SessionList
                 sessions={sessions}
@@ -1341,7 +1273,7 @@ function App() {
               select(id, true);
               setTab("timeline");
             }}
-            onNew={() => select(null, true)}
+            onNew={() => select(null)}
             onMenu={openSidebar}
             sidebarOpen={sidebar}
             onOpenSource={openSource}
@@ -1381,7 +1313,7 @@ function App() {
                 <Icon name="menu" />
               </button>
               <div className="workspace-heading min-w-0">
-                {projectFamily && !dashboard && (
+                {history.state?.fromDashboard && !dashboard && (
                   <a
                     className="workspace-breadcrumb d-inline-flex align-items-center gap-2 text-xs fg-2 text-nowrap text-decoration-none"
                     href={dashboardOrigin}
@@ -1415,7 +1347,7 @@ function App() {
                   <Icon name="fork" />
                 </button>
               )}
-              {view?.project ? (
+              {view?.project?.current ? (
                 <ProjectStatus id="state" project={view.project} />
               ) : (
                 view && (
@@ -1436,7 +1368,7 @@ function App() {
                 id="actions"
                 className="ms-auto d-flex align-items-center gap-3"
               >
-                {!dashboard && !settingsOpen && view?.project && (
+                {!dashboard && !settingsOpen && view && (
                   <SessionActions
                     key={view.conversation.id}
                     session={view.conversation}
@@ -1485,12 +1417,7 @@ function App() {
                 )}
               </div>
             </header>
-            <TabsList
-              className="session-tabs"
-              aria-label={
-                projectFamily ? "プロジェクトの内容" : "チャットの内容"
-              }
-            >
+            <TabsList className="session-tabs" aria-label={"セッションの内容"}>
               {view?.project && (
                 <TabsTrigger
                   value="timeline"
@@ -1707,8 +1634,7 @@ function App() {
                   <Chat
                     sessions={conversations}
                     onSelect={select}
-                    draftId={selected ?? (newProject ? "new-project" : null)}
-                    projectDraft={newProject}
+                    draftId={selected}
                     timelineVisible={timelineVisible}
                     onOpenChat={() => setTab("chat")}
                     onOpenTimeline={() => setTab("timeline")}

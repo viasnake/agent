@@ -55,7 +55,6 @@ export function SessionList({
       sessions
         .filter(
           (session) =>
-            !session.managedProject &&
             (query.trim() || !!session.archived === archived) &&
             session.title
               .toLocaleLowerCase()
@@ -91,8 +90,8 @@ export function SessionList({
           <input
             type="search"
             className="form-control"
-            aria-label="チャットを検索"
-            placeholder="チャットを検索"
+            aria-label="セッションを検索"
+            placeholder="セッションを検索"
             maxLength={200}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
@@ -101,7 +100,7 @@ export function SessionList({
         <button
           className="btn-text theme-secondary btn-sm icon-button"
           aria-label={archived ? "アーカイブ以外を表示" : "アーカイブを表示"}
-          title={archived ? "チャット一覧に戻る" : "アーカイブ"}
+          title={archived ? "セッション一覧に戻る" : "アーカイブ"}
           aria-pressed={archived}
           disabled={!!query.trim()}
           onClick={() => setArchived(!archived)}
@@ -112,9 +111,9 @@ export function SessionList({
       <nav
         id="conversations"
         className="flex-fill min-h-0 overflow-y-auto overflow-x-hidden"
-        aria-label="チャット一覧"
+        aria-label="セッション一覧"
       >
-        {!!query.trim() && <h2 className="sidebar-label">チャット名</h2>}
+        {!!query.trim() && <h2 className="sidebar-label">セッション名</h2>}
         {visible.map((session, index) => (
           <div key={session.id}>
             {!query.trim() &&
@@ -149,12 +148,13 @@ export function SessionList({
         ))}
         {!visible.length && (
           <p className="session-list-empty">
-            {query ? "一致するチャット名はありません" : "チャットはありません"}
+            {query
+              ? "一致するセッション名はありません"
+              : "セッションはありません"}
           </p>
         )}
         {!!query.trim() && (
           <SessionSearchResults
-            scope="chat"
             query={query}
             onSelect={async (source) => {
               await onOpenSource(source);
@@ -236,8 +236,10 @@ function useSessionActions({
     return (
       <button
         className={`${inList ? "session-more " : ""}btn-text theme-secondary btn-sm icon-button`}
-        aria-label={`「${session.title}」の操作`}
-        title={session.managedProject ? "プロジェクトの操作" : "チャットの操作"}
+        aria-label={
+          inList ? `「${session.title}」の操作` : "このセッションの操作"
+        }
+        title="セッションの操作"
         aria-haspopup="dialog"
         aria-controls={target?.id === session.id ? menuId : undefined}
         aria-expanded={target?.id === session.id}
@@ -252,7 +254,6 @@ function useSessionActions({
       </button>
     );
   }
-  const kindLabel = target?.managedProject ? "プロジェクト" : "チャット";
   const overlay = (
     <>
       {target &&
@@ -262,7 +263,7 @@ function useSessionActions({
             id={menuId}
             popover="auto"
             role="dialog"
-            aria-label={kindLabel + "の操作"}
+            aria-label="セッションの操作"
             className="session-popover"
             onToggle={(event) => {
               if (event.newState === "closed") {
@@ -314,7 +315,7 @@ function useSessionActions({
               onClick={() => choose("delete")}
             >
               <Icon name="trash" />
-              {kindLabel}を削除
+              セッションを削除
             </button>
             <a
               className="btn-text theme-secondary"
@@ -373,7 +374,6 @@ function SessionDialog({
     dialog.current?.showModal();
   }, []);
   const deleting = action.kind === "delete";
-  const kindLabel = action.session.managedProject ? "プロジェクト" : "チャット";
   return createPortal(
     <dialog
       className="session-dialog"
@@ -404,19 +404,15 @@ function SessionDialog({
           }
         }}
       >
-        <h2 id={heading}>{deleting ? kindLabel + "を削除" : "名前を変更"}</h2>
+        <h2 id={heading}>{deleting ? "セッションを削除" : "名前を変更"}</h2>
         {deleting ? (
           <>
             <p className="session-dialog-title">{action.session.title}</p>
-            <p>
-              {action.session.managedProject
-                ? "会話、進捗履歴、作業ファイルを削除します。"
-                : "会話と作業ファイルを削除します。"}
-            </p>
+            <p>会話、進捗履歴、作業ファイルを削除します。</p>
           </>
         ) : (
           <label className="form-label">
-            {kindLabel}名
+            セッション名
             <input
               className="form-control"
               value={title}

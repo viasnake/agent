@@ -72,7 +72,15 @@ test("decision context and option effects survive in project history after an an
     }).success,
     false,
   );
-  const f = await fixture([call("request_user_input", prompt)]);
+  const f = await fixture([
+    call("project_report", {
+      revision: 1,
+      intent: "new",
+      stage: "working",
+      summary: "準備中",
+    }),
+    call("request_user_input", prompt),
+  ]);
   t.after(async () => {
     await f.service.close();
     await rm(f.root, { recursive: true, force: true });
@@ -80,9 +88,6 @@ test("decision context and option effects survive in project history after an an
   const { id } = await f.service.sessions.create(
     randomUUID(),
     "移行のお知らせ",
-    undefined,
-    undefined,
-    true,
   );
   await f.service.admission.send(
     id,

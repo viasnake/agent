@@ -1,5 +1,4 @@
 import { autoModelId } from "../../models/routing.js";
-import { projectInput } from "../../projects/state.js";
 import { choiceInput } from "../../sessions/choices.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -37,7 +36,6 @@ export function registerConversations(
       .extend({
         requestId,
         title: z.string().min(1).max(200),
-        managedProject: z.boolean().optional(),
       })
       .parse(request.body);
     return reply
@@ -48,7 +46,6 @@ export function registerConversations(
           body.title,
           body.modelId,
           body.model,
-          body.managedProject,
           body.effort,
         ),
       );
@@ -137,7 +134,7 @@ export function registerConversations(
         .object({
           requestId,
           text: z.string().min(1).max(64000),
-          project: projectInput.optional(),
+          replacesQuestion: z.number().int().positive().optional(),
           attachments: z.array(z.string().max(240)).max(20).default([]),
           source: z
             .object({
@@ -158,7 +155,7 @@ export function registerConversations(
           body.text,
           false,
           body.attachments,
-          { source: body.source, project: body.project },
+          { source: body.source, replacesQuestion: body.replacesQuestion },
         ),
       );
   });
