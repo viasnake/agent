@@ -1,8 +1,8 @@
 name: Tests
 on:
-  push:
-    branches: [master]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore: ["**/*.md", ".gitignore", ".prettierignore"]
   workflow_dispatch:
     inputs:
       egress_kernel:
@@ -16,14 +16,39 @@ concurrency:
   cancel-in-progress: true
 jobs:
   tests:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-26.04
     timeout-minutes: 15
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Test launcher and check Windows and macOS targets
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Select PR checks
+        if: github.event_name == 'pull_request'
+        id: scope
+        run: |
+          # The first parent of GitHub's PR merge commit is the base branch.
+          base=$(git rev-parse --verify HEAD^1)
+          changed() {
+            local area=$1
+            shift
+            if ! git diff --quiet --no-renames "$base" HEAD -- .github/workflows/ci.yml .gitattributes "$@"; then
+              echo "$area=true" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          changed launcher launcher
+          changed app src tests ':!tests/installer' package.json package-lock.json 'tsconfig*.json' build.mjs .node-version
+          changed installer install tests/installer
+      - name: Check launcher
+        if: steps.scope.outputs.launcher == 'true'
         working-directory: launcher
-        env:
-          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: cargo check --locked --all-targets
+      - name: Test launcher and check Windows and macOS targets
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: launcher
         run: |
           if ! command -v qemu-system-x86_64 > /dev/null; then
             sudo apt-get update -qq
@@ -36,10 +61,17 @@ jobs:
             cargo check --locked --target "$target"
           done
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: github.event_name == 'workflow_dispatch' || steps.scope.outputs.app == 'true'
         with:
           node-version-file: .node-version
           cache: npm
+      - name: Check application
+        if: steps.scope.outputs.app == 'true'
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run check
       - name: Build the application from the launcher archive
+        if: github.event_name == 'workflow_dispatch'
         run: |
           app=$(mktemp -d)
           archive=$(find launcher/target/debug/build -type f -name agent.tar.gz -print -quit)
@@ -51,15 +83,18 @@ jobs:
             node dist/src/main.js --help
           )
           mv "$app/node_modules" "$app/dist" .
-      - run: npx playwright install chromium
+          npx playwright install chromium
       - name: Test isolated egress policy
         if: inputs.egress_kernel == true
         run: |
           sudo apt-get update
           sudo apt-get install -y nftables
           sudo env AGENT_GUEST_TEST=1 unshare --net -- python3 -B tests/egress-kernel.py
-      - name: Test
+      - name: Test service and browser
+        if: github.event_name == 'workflow_dispatch'
         run: |
           npm test
           npm run test:e2e
-          python3 -B -m unittest discover -s tests -p 'test_*.py'
+      - name: Test installer
+        if: github.event_name == 'workflow_dispatch' || steps.scope.outputs.installer == 'true'
+        run: python3 -B -m unittest discover -s tests -p 'test_*.py'

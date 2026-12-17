@@ -162,6 +162,8 @@ cd target/release
 
 ## テスト
 
+通常の PR では、変更した部分に応じて Rust と TypeScript の型チェック、インストーラーのテストを実行します。ドラフトとドキュメントだけの変更は対象外です。全件テストは GitHub の「Actions」→「Tests」→「Run workflow」から実行できます。
+
 - ランチャーは `launcher/` で `cargo test --locked`（QEMU の診断テストには `qemu-system-x86_64` が必要） を実行します。
 - アプリは Linux、Node.js 26.15.0、Python 3 と Chromium の実行環境を用意し、リポジトリ直下で `npm ci --ignore-scripts --no-audit --no-fund`、`npx playwright install chromium`、`npm run verify` の順に実行します。
 - 権限と通信制限のテストは、インストール済みの使い捨ての Fedora ゲストでのみ実行します。`agent.service` を停止し、ソースのルートで `sudo env AGENT_GUEST_TEST=1 /opt/agent-node/bin/node tests/guest.mjs` を実行します。終了コード 77 は未実施です。

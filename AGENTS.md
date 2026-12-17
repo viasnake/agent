@@ -224,9 +224,10 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
 ## Verification
 
 Follow README.md for local commands. Use focused regression tests and faux
-providers. Keep one Linux CI job for Rust tests and target checks, Node,
-browser and installer tests. Build only as needed for tests. No separate format
-or syntax jobs or evidence uploads. Keep local evidence in ignored test-results/.
+providers. Keep one Linux CI job. Limit automatic PR checks to affected Rust and
+TypeScript targets and installer tests. Run the full launcher, target, Node,
+browser and installer suite via workflow dispatch. No separate format or syntax
+jobs or evidence uploads. Keep local evidence in ignored test-results/.
 
 Privileged tests require explicit AGENT_GUEST_TEST=1, administrator access and a
 dedicated Fedora Cloud 45 guest with agent.service stopped. Live inference needs
