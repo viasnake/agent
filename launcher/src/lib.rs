@@ -65,7 +65,7 @@ impl Launcher {
     pub fn check_guest(&self, config: &Config, verify_peer: bool) -> Result<()> {
         ensure!(
             self.config()?.as_ref() == Some(config) && machine::running(&self.dir())?,
-            "VM の状態が変わりました。「状態を確認」を押してください。"
+            "VM の状態が変わりました。再接続してください。"
         );
         if verify_peer {
             control::request(&self.dir(), config, control::Command::Status)

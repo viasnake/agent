@@ -140,7 +140,7 @@ impl ModelPicker {
             }
             ui.horizontal(|ui| {
                 if ui.add(theme::quiet("接続を設定")).clicked() {
-                    op = Some(Operation::Configure(None));
+                    op = Some(Operation::Configure(super::setup::Section::Models, None));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if theme::primary(ui, visible_selection, "変更").clicked() {

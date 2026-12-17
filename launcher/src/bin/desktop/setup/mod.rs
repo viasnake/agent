@@ -1,4 +1,5 @@
 mod fields;
+mod proposal;
 mod request;
 
 use crate::theme;
@@ -6,14 +7,11 @@ use eframe::egui::{self, Align, Button, Context, Layout, RichText, ScrollArea, U
 pub use request::Request;
 use request::Task;
 use serde_json::{Value, json};
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 use ureq::http::Method;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Section {
+pub enum Section {
     Models,
     Auto,
     Mcp,
@@ -21,23 +19,52 @@ enum Section {
     Git,
     Network,
     Skills,
+    Instructions,
     Agent,
     Memory,
 }
 
-const SECTIONS: [(Section, &str, &str); 9] = [
-    (Section::Models, "models", "モデル接続"),
-    (Section::Auto, "auto", "Auto"),
-    (Section::Mcp, "mcp", "MCP"),
-    (Section::Credentials, "credentials", "認証情報"),
-    (Section::Git, "git", "Git"),
-    (Section::Network, "network", "ネットワーク"),
-    (Section::Skills, "skills", "Skills"),
-    (Section::Agent, "agent", "指示・制限"),
-    (Section::Memory, "memory", "記憶"),
-];
+pub fn menu(ui: &mut Ui) -> Option<Section> {
+    use Section::*;
+    let mut selected = None;
+    let mut item = |ui: &mut Ui, section: Section| {
+        if ui.button(section.title()).clicked() {
+            selected = Some(section);
+            ui.close();
+        }
+    };
+    item(ui, Models);
+    for (group, sections) in [
+        ("Agent の動作", &[Instructions, Agent, Auto, Memory][..]),
+        ("作業環境", &[Git, Mcp, Credentials, Network, Skills][..]),
+    ] {
+        ui.menu_button(group, |ui| {
+            theme::menu(ui);
+            ui.set_min_width(172.);
+            for &section in sections {
+                item(ui, section);
+            }
+        });
+    }
+    selected
+}
 
 impl Section {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Models => "モデル接続",
+            Self::Auto => "モデルの自動選択",
+            Self::Mcp => "MCP",
+            Self::Credentials => "認証情報",
+            Self::Git => "Git",
+            Self::Network => "ネットワーク",
+            Self::Skills => "Skills",
+            Self::Instructions => "追加の指示",
+            Self::Agent => "実行上限",
+            Self::Memory => "記憶",
+        }
+    }
+
     fn path(self) -> &'static str {
         match self {
             Self::Git => "settings/git",
@@ -56,6 +83,7 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 pub enum Action {
     Send(Request),
     Close,
+    Applied,
     Pick,
 }
 
@@ -65,6 +93,7 @@ struct Editor {
     draft: Value,
     item: Value,
     selected: Option<String>,
+    choosing_provider: bool,
     error: Option<String>,
     notice: String,
     proposed: Option<Section>,
@@ -79,6 +108,7 @@ impl Editor {
         self.saved = data.clone();
         self.draft = data;
         self.item = Value::Null;
+        self.choosing_provider = false;
         self.error = None;
         self.proposed = None;
     }
@@ -94,7 +124,6 @@ enum Confirm {
 pub struct Setup {
     section: Section,
     editor: Editor,
-    others: HashMap<&'static str, Editor>,
     proposal: Option<Value>,
     pick: bool,
     confirm: Option<Confirm>,
@@ -106,19 +135,10 @@ pub struct Setup {
 }
 
 impl Setup {
-    pub fn new(pick: bool, proposal: Option<Value>) -> Self {
-        let target = proposal
-            .as_ref()
-            .map(|p| text(p, "target"))
-            .unwrap_or_default();
-        let section = SECTIONS
-            .iter()
-            .find(|(_, name, _)| *name == target)
-            .map_or(Section::Models, |s| s.0);
+    pub fn new(pick: bool, section: Section, proposal: Option<Value>) -> Self {
         Self {
             section,
             editor: Editor::default(),
-            others: HashMap::new(),
             proposal,
             pick,
             confirm: None,
@@ -130,18 +150,8 @@ impl Setup {
         }
     }
 
-    fn switch(&mut self, section: Section) {
-        if self.section.path() != section.path() {
-            self.others
-                .insert(self.section.path(), std::mem::take(&mut self.editor));
-            self.editor = self.others.remove(section.path()).unwrap_or_default();
-            self.reload = self.editor.draft.is_null();
-        }
-        self.section = section;
-    }
-
     fn dirty(&self) -> bool {
-        self.editor.dirty() || self.others.values().any(Editor::dirty)
+        self.editor.dirty()
     }
 
     pub fn complete(&mut self, req: Request, result: anyhow::Result<Value>) {
@@ -180,9 +190,7 @@ impl Setup {
             Task::Handoff => self.login = json!({"desktop":data}),
             Task::Skill => self.editor.item = data,
             Task::Load | Task::Save | Task::Memory | Task::Inspect => {
-                self.reviewed = req.task == Task::Save
-                    && self.section == Section::Agent
-                    && self.editor.proposed == Some(Section::Agent);
+                self.reviewed = req.task == Task::Save && self.reviewing();
                 self.editor.replace(data);
                 if req.task == Task::Save || req.task == Task::Memory {
                     self.editor.notice = "保存しました。".into();
@@ -191,39 +199,6 @@ impl Setup {
                     self.apply_proposal(proposal);
                 }
             }
-        }
-    }
-
-    fn apply_proposal(&mut self, proposal: Value) {
-        if self.section.path() == "settings"
-            && self.editor.draft["revision"] != proposal["revision"]
-        {
-            self.editor.error =
-                Some("設定が更新されたため、提案を反映せずに現在の設定を表示しています。".into());
-            return;
-        }
-        if self.section == Section::Models {
-            let target = text(&proposal, "target");
-            if let Some(&(_, provider, auth)) =
-                fields::PROVIDERS.iter().find(|(_, provider, auth)| {
-                    if target == "chatgpt" {
-                        *provider == "openai" && *auth == "oauth"
-                    } else {
-                        *provider == target
-                    }
-                })
-            {
-                fields::add_model(&mut self.editor, provider, auth);
-            }
-        } else if self.section == Section::Agent {
-            for (key, limit) in fields::LIMITS.map(|(k, _, limit)| (k, limit)) {
-                if let Some(n) = proposal[key].as_u64().filter(|n| (1..=limit).contains(n)) {
-                    self.editor.draft["limits"][key] = json!(n);
-                }
-            }
-        }
-        if self.editor.dirty() {
-            self.editor.proposed = Some(self.section);
         }
     }
 
@@ -318,164 +293,161 @@ impl Setup {
 
     pub fn show(&mut self, ctx: &Context, free: bool) -> Option<Action> {
         if self.reviewed && !self.dirty() {
-            return Some(Action::Close);
+            return Some(Action::Applied);
         }
         let mut action = None;
         let mut close = false;
         let active = !self.login.is_null();
         let allowed = free && !active && self.confirm.is_none() && !self.reload;
         let bounds = ctx.content_rect().size();
-        let review = self.section == Section::Agent
-            && (self.editor.proposed == Some(Section::Agent)
-                || self
-                    .proposal
-                    .as_ref()
-                    .is_some_and(|p| fields::LIMITS.iter().any(|(key, _, _)| p[*key].is_u64())));
+        let review = self.reviewing();
         let choose = self.section == Section::Models
             && self.proposal.is_none()
             && !self.dirty()
-            && self.editor.draft["models"]
-                .as_array()
-                .is_none_or(Vec::is_empty);
-        let width = (bounds.x - 96.).min(if review { 404. } else { 520. });
-        let height = (bounds.y - 88.).min(if review {
-            242.
-        } else if choose {
-            254.
-        } else {
-            412.
+            && (self.editor.choosing_provider
+                || self.editor.draft["models"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty));
+        let width = (bounds.x - 96.).min(if review { 428. } else { 512. });
+        let height = (bounds.y - 80.).min(match self.section {
+            Section::Agent if review => 324.,
+            Section::Instructions if review => 352.,
+            Section::Mcp if review => 396.,
+            Section::Models if choose => 268.,
+            Section::Models if !active => 372.,
+            Section::Git | Section::Instructions | Section::Agent => 360.,
+            _ => 428.,
         });
-        let dialog = theme::modal(ctx, "agent-settings").show(ctx, |ui| {
-            ui.set_width(width);
-            ui.set_height(height);
-            ui.horizontal(|ui| {
-                if review {
-                    ui.heading("設定案を確認");
-                } else {
-                    let title = SECTIONS.iter().find(|s| s.0 == self.section).unwrap().2;
-                    ui.add_enabled_ui(allowed, |ui| {
-                        egui::containers::menu::MenuButton::from_button(theme::quiet(
-                            RichText::new(format!("{title}  ▾")).size(18.).strong(),
-                        ))
-                        .ui(ui, |ui| {
-                            ui.set_min_width(172.);
-                            ScrollArea::vertical()
-                                .id_salt("sections")
-                                .max_height((bounds.y - 160.).min(420.))
-                                .show(ui, |ui| {
-                                    for (section, _, name) in SECTIONS {
-                                        if ui
-                                            .selectable_label(section == self.section, name)
-                                            .clicked()
-                                        {
-                                            self.switch(section);
-                                            ui.close();
-                                        }
-                                    }
-                                    ui.separator();
-                                    if ui.button("再読み込み").clicked() {
-                                        if self.editor.dirty() {
-                                            self.confirm = Some(Confirm::Reload);
-                                        } else {
-                                            self.reload = true;
-                                        }
-                                        ui.close();
-                                    }
-                                });
-                        })
-                        .0
-                        .on_hover_text("設定項目を切り替え");
-                    });
+        let dialog = theme::modal(ctx, "agent-settings")
+            .frame(egui::Frame::window(&ctx.global_style()).inner_margin(theme::GUTTER))
+            .show(ctx, |ui| {
+                theme::form(ui);
+                ui.set_width(width);
+                if !review {
+                    ui.set_height(height);
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_enabled_ui(allowed, |ui| {
-                        close = theme::icon(ui, theme::Icon::Close, "閉じる").clicked();
-                    });
-                    if !free || self.reload {
-                        ui.spinner();
-                    } else if self.dirty() && !review {
-                        ui.weak("未保存");
-                    } else if !self.editor.notice.is_empty() {
-                        ui.weak(&self.editor.notice);
+                ui.horizontal(|ui| {
+                    if self.editor.choosing_provider
+                        && ui.add_enabled(allowed, theme::quiet("戻る")).clicked()
+                    {
+                        self.editor.choosing_provider = false;
                     }
-                });
-            });
-            ui.add_space(8.);
-            let body = height - if choose { 56. } else { 104. };
-            ScrollArea::vertical()
-                .id_salt(("setup", self.section, review))
-                .auto_shrink([false, false])
-                .max_height(body)
-                .show(ui, |ui| {
-                    ui.set_min_height(body);
-                    ui.spacing_mut().item_spacing.y = 12.;
-                    if let Some(err) = &self.editor.error {
-                        ui.colored_label(ui.visuals().error_fg_color, err);
+                    if review {
+                        theme::title(ui, &format!("{}の変更案", self.section.title()));
+                    } else {
+                        theme::title(ui, self.section.title());
                     }
-                    if active {
-                        action = self.login_ui(ui, free).map(Action::Send);
-                    } else if !self.editor.draft.is_null() && !self.reload {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_enabled_ui(allowed, |ui| {
-                            if self.editor.proposed == Some(self.section) {
-                                ui.weak("全セッションに適用されます。");
-                                if self.section == Section::Agent {
-                                    for (key, label, _) in fields::LIMITS {
-                                        let old = &self.editor.saved["limits"][key];
-                                        let new = &self.editor.draft["limits"][key];
-                                        if old != new {
-                                            ui.horizontal(|ui| {
-                                                ui.label(label);
-                                                ui.weak(format!("{old}  →"));
-                                                ui.strong(RichText::new(new.to_string()).size(18.));
-                                            });
-                                        }
-                                    }
+                            close = theme::icon(ui, theme::Icon::Close, "閉じる").clicked();
+                        });
+                        if !free || self.reload {
+                            ui.spinner();
+                        } else if self.dirty() && !review && self.section != Section::Models {
+                            ui.weak("未保存");
+                        } else if !self.editor.notice.is_empty() {
+                            ui.weak(&self.editor.notice);
+                        }
+                    });
+                });
+                ui.separator();
+                let footer = !active
+                    && !choose
+                    && !matches!(self.section, Section::Skills | Section::Memory);
+                let body = height - if footer { 148. } else { 76. };
+                ScrollArea::vertical()
+                    .id_salt(("setup", self.section, review, choose, active))
+                    .auto_shrink([false, review])
+                    .max_height(body)
+                    .show(ui, |ui| {
+                        ui.set_min_height(if review { body.min(88.) } else { body });
+                        ui.spacing_mut().item_spacing.y = 16.;
+                        if let Some(err) = &self.editor.error {
+                            ui.colored_label(ui.visuals().error_fg_color, err);
+                            if !active
+                                && ui
+                                    .add_enabled(allowed, theme::quiet("再読み込み"))
+                                    .clicked()
+                            {
+                                if self.dirty() {
+                                    self.confirm = Some(Confirm::Reload);
+                                } else {
+                                    self.reload = true;
+                                }
+                            }
+                        }
+                        if active {
+                            action = self.login_ui(ui, free).map(Action::Send);
+                        } else if !self.editor.draft.is_null() && !self.reload {
+                            ui.add_enabled_ui(allowed, |ui| {
+                                if review {
+                                    self.review(ui);
                                     return;
                                 }
-                            }
-                            action =
-                                fields::show(ui, self.section, &mut self.editor, &mut self.confirm)
-                                    .map(Action::Send);
-                        });
-                    }
-                });
-            if !active && !self.reload && !choose {
-                ui.add_space(4.);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if !matches!(self.section, Section::Memory | Section::Skills)
-                        && self.editor.dirty()
-                    {
-                        if theme::primary(ui, allowed, "変更を保存").clicked() {
-                            match request::payload(&self.editor.draft, self.section) {
-                                Ok(body) => {
-                                    action = Some(Action::Send(Request::write(
-                                        Task::Save,
-                                        Method::PUT,
-                                        self.section.path(),
-                                        body,
-                                    )))
+                                action = fields::show(
+                                    ui,
+                                    self.section,
+                                    &mut self.editor,
+                                    &mut self.confirm,
+                                )
+                                .map(Action::Send);
+                            });
+                        }
+                    });
+                if footer && !self.reload {
+                    ui.separator();
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.editor.dirty() {
+                            let label = if self.section == Section::Models
+                                && self.editor.new_model().is_some()
+                            {
+                                "接続を保存"
+                            } else if review {
+                                "変更を適用"
+                            } else {
+                                "変更を保存"
+                            };
+                            if theme::primary(ui, allowed, label).clicked() {
+                                match request::payload(&self.editor.draft, self.section) {
+                                    Ok(body) => {
+                                        action = Some(Action::Send(Request::write(
+                                            Task::Save,
+                                            Method::PUT,
+                                            self.section.path(),
+                                            body,
+                                        )))
+                                    }
+                                    Err(err) => self.editor.error = Some(err.to_string()),
                                 }
-                                Err(err) => self.editor.error = Some(err.to_string()),
                             }
+                            if review && ui.add_enabled(allowed, theme::quiet("編集")).clicked() {
+                                self.editor.proposed = None;
+                            }
+                        } else if matches!(self.section, Section::Models | Section::Auto)
+                            && self.pick
+                            && self.editor.draft["models"]
+                                .as_array()
+                                .is_some_and(|list| !list.is_empty())
+                        {
+                            if theme::primary(ui, allowed, "モデルを選ぶ").clicked() {
+                                action = Some(Action::Pick);
+                            }
+                        } else {
+                            theme::primary(ui, false, "変更を保存");
                         }
-                        if review && ui.add_enabled(allowed, theme::quiet("編集")).clicked() {
-                            self.editor.proposed = None;
+                        if self.section == Section::Models && self.editor.new_model().is_some() {
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                if ui
+                                    .add_enabled(allowed, theme::quiet("追加を取り消す"))
+                                    .clicked()
+                                {
+                                    self.editor.cancel_new_model();
+                                }
+                            });
                         }
-                    } else if matches!(self.section, Section::Models | Section::Auto)
-                        && self.pick
-                        && !self.dirty()
-                        && self.editor.draft["models"]
-                            .as_array()
-                            .is_some_and(|list| !list.is_empty())
-                        && ui
-                            .add_enabled(allowed, Button::new("モデルを選ぶ"))
-                            .clicked()
-                    {
-                        action = Some(Action::Pick);
-                    }
-                });
-            }
-        });
+                    });
+                }
+            });
         if self.confirm.is_some() {
             return self.confirmation(ctx);
         }
@@ -497,7 +469,8 @@ impl Setup {
         let mut accept = false;
         let mut cancel = false;
         let dialog = theme::modal(ctx, "settings-confirm").show(ctx, |ui| {
-            ui.set_width(380.);
+            theme::form(ui);
+            ui.set_width(404.);
             let (message, label) = match self.confirm.as_ref().unwrap() {
                 Confirm::Discard => ("未保存の変更を破棄して閉じますか？", "破棄して閉じる"),
                 Confirm::Reload => ("この設定の未保存の変更を破棄しますか？", "再読み込み"),
@@ -508,9 +481,9 @@ impl Setup {
                 ),
             };
             ui.label(RichText::new(message).strong());
-            ui.horizontal(|ui| {
-                cancel = ui.button("キャンセル").clicked();
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 accept = theme::danger(ui, true, label).clicked();
+                cancel = ui.add(theme::quiet("キャンセル")).clicked();
             });
         });
         if accept {
@@ -534,7 +507,11 @@ mod tests {
     use super::*;
 
     fn model_draft(revision: u64) -> Setup {
-        let mut s = Setup::new(true, Some(json!({"target":"chatgpt","revision":revision})));
+        let mut s = Setup::new(
+            true,
+            Section::Models,
+            Some(json!({"target":"chatgpt","revision":revision})),
+        );
         s.complete(
             Request::read(Task::Load, "settings"),
             Ok(json!({
@@ -546,15 +523,11 @@ mod tests {
 
     #[test]
     fn proposals_are_reviewable_and_cannot_replace_newer_settings() {
-        let mut s = model_draft(4);
+        let s = model_draft(4);
         assert!(s.dirty());
         assert_eq!(s.editor.draft["models"][0]["provider"], "openai");
         assert_eq!(s.editor.draft["models"][0]["auth"], "oauth");
         assert_eq!(s.editor.saved["models"], json!([]));
-        s.switch(Section::Git);
-        assert!(s.dirty());
-        s.switch(Section::Models);
-        assert_eq!(s.editor.draft["models"][0]["auth"], "oauth");
         let stale = model_draft(3);
         assert!(!stale.dirty());
         assert!(stale.editor.error.is_some());
@@ -564,6 +537,7 @@ mod tests {
     fn review_is_dismissed_only_after_the_change_is_saved() {
         let mut s = Setup::new(
             true,
+            Section::Agent,
             Some(json!({"target":"agent","runSeconds":90,"revision":3})),
         );
         let original = json!({"revision":3,"limits":{"runSeconds":120,"modelRequests":10}});
@@ -580,13 +554,13 @@ mod tests {
         s.complete(save(), Ok(s.editor.draft.clone()));
         assert!(matches!(
             s.show(&Context::default(), true),
-            Some(Action::Close)
+            Some(Action::Applied)
         ));
     }
 
     #[test]
     fn login_completion_discards_the_callback_and_loads_the_current_revision() {
-        let mut s = Setup::new(false, None);
+        let mut s = Setup::new(false, Section::Models, None);
         s.reload = false;
         s.complete(
             Request::read(Task::Login, "settings/model-login"),

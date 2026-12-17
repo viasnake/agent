@@ -39,7 +39,7 @@ fn field(
     lines: usize,
 ) {
     ui.push_id(key, |ui| {
-        ui.spacing_mut().item_spacing.y = 6.;
+        ui.spacing_mut().item_spacing.y = 8.;
         let caption = (!label.is_empty()).then(|| ui.label(label));
         let mut s = text(row, key).to_owned();
         let input = if lines > 1 {
@@ -51,7 +51,7 @@ fn field(
             input
                 .password(secret)
                 .desired_width(f32::INFINITY)
-                .margin(egui::Margin::symmetric(7, 6))
+                .margin(egui::Margin::symmetric(12, 8))
                 .hint_text(hint),
         );
         if secret {
@@ -101,12 +101,17 @@ fn number(ui: &mut Ui, row: &mut Value, key: &str, label: &str, max: u64) {
     let mut value = row[key].as_u64().unwrap_or(max);
     ui.horizontal(|ui| {
         ui.label(label);
-        if ui
-            .add(egui::DragValue::new(&mut value).range(1..=max))
-            .changed()
-        {
-            row[key] = json!(value);
-        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add_sized(
+                    [96., theme::CONTROL],
+                    egui::DragValue::new(&mut value).range(1..=max),
+                )
+                .changed()
+            {
+                row[key] = json!(value);
+            }
+        });
     });
 }
 
@@ -129,11 +134,30 @@ pub(super) fn add_model(editor: &mut Editor, provider: &str, auth: &str) {
     let id = Uuid::new_v4();
     rows.push(json!({"id":id,"provider":provider,"auth":auth,"name":""}));
     editor.selected = Some(id.to_string());
+    editor.choosing_provider = false;
+    editor.notice.clear();
+}
+
+impl Editor {
+    pub(super) fn new_model(&self) -> Option<usize> {
+        self.draft["models"].as_array()?.iter().position(|row| {
+            row.get("status").is_none() && Some(text(row, "id")) == self.selected.as_deref()
+        })
+    }
+
+    pub(super) fn cancel_new_model(&mut self) {
+        if let Some(index) = self.new_model() {
+            self.draft["models"].as_array_mut().unwrap().remove(index);
+            self.selected = None;
+            self.proposed = None;
+            self.error = None;
+        }
+    }
 }
 
 fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Option<Request> {
     let rows = editor.draft["models"].as_array()?;
-    if rows.is_empty() {
+    if rows.is_empty() || editor.choosing_provider {
         ui.label("接続方法を選択");
         ui.add_space(4.);
         ui.columns(2, |cols| {
@@ -155,6 +179,7 @@ fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Op
                     Button::new(title).min_size(egui::vec2(col.available_width(), 46.)),
                 )
                 .ui(col, |ui| {
+                    theme::menu(ui);
                     for &index in indices {
                         let (name, p, a) = PROVIDERS[index];
                         if ui.button(name).clicked() {
@@ -165,12 +190,10 @@ fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Op
                 });
             }
         });
-        ui.add_space(4.);
         ui.weak("全セッションで共有します。認証情報は会話に送信されません。");
         return None;
     }
     let clean = !editor.dirty();
-    let mut add = None;
     let current = rows
         .iter()
         .find(|r| Some(text(r, "id")) == editor.selected.as_deref())
@@ -184,7 +207,7 @@ fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Op
         }
     };
     ui.horizontal(|ui| {
-        if rows.len() == 1 {
+        if rows.len() == 1 || current.get("status").is_none() {
             ui.strong(provider(current));
         } else {
             egui::ComboBox::from_id_salt("connection")
@@ -192,6 +215,7 @@ fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Op
                 .width(ui.available_width() * 0.55)
                 .truncate()
                 .show_ui(ui, |ui| {
+                    theme::menu(ui);
                     for row in rows {
                         let id = text(row, "id");
                         if ui
@@ -203,25 +227,15 @@ fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Op
                     }
                 });
         }
-        if rows.len() < 10 {
+        if rows.len() < 10 && clean {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::containers::menu::MenuButton::from_button(theme::quiet("＋ 接続を追加")).ui(
-                    ui,
-                    |ui| {
-                        for (name, p, a) in PROVIDERS {
-                            if ui.button(name).clicked() {
-                                add = Some((p, a));
-                                ui.close();
-                            }
-                        }
-                    },
-                );
+                if ui.add(theme::quiet("＋ 接続を追加")).clicked() {
+                    editor.choosing_provider = true;
+                    editor.notice.clear();
+                }
             });
         }
     });
-    if let Some((p, a)) = add {
-        add_model(editor, p, a);
-    }
     let rows = editor.draft["models"].as_array_mut()?;
     let i = rows
         .iter()
@@ -232,7 +246,6 @@ fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Op
     editor.selected = Some(id.clone());
     let mut request = None;
     let new = row.get("status").is_none();
-    let mut cancel = false;
     ui.push_id(&id, |ui| {
         field(ui, row, "name", "接続名（任意）", provider(row), false, 1);
         if row["provider"] == "amazon-bedrock" {
@@ -256,7 +269,6 @@ fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Op
             secret(ui, row, "key", "API キー", row["hasKey"] == true);
         }
         if new {
-            cancel = ui.add(theme::quiet("この追加を取り消す")).clicked();
             return;
         }
         ui.horizontal_wrapped(|ui| {
@@ -302,13 +314,6 @@ fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Op
             }
         });
     });
-    if cancel {
-        rows.remove(i);
-        editor.selected = None;
-        if editor.proposed == Some(Section::Models) {
-            editor.proposed = None;
-        }
-    }
     request
 }
 
@@ -368,7 +373,7 @@ fn edit_rows(ui: &mut Ui, rows: &mut Vec<Value>, mut edit: impl FnMut(&mut Ui, &
     for (i, row) in rows.iter_mut().enumerate() {
         ui.push_id(i, |ui| {
             edit(ui, row);
-            if ui.small_button("この行を削除").clicked() {
+            if ui.add(theme::quiet("この行を削除")).clicked() {
                 remove = Some(i);
             }
         });
@@ -740,9 +745,19 @@ pub(super) fn show(
             line(ui, d, "name", "作成者名");
             line(ui, d, "email", "メールアドレス");
         }
+        Section::Instructions => {
+            field(
+                ui,
+                d,
+                "instructions",
+                "すべてのセッションで使う指示",
+                "",
+                false,
+                7,
+            );
+        }
         Section::Agent => {
-            ui.strong("すべてのセッションに適用");
-            field(ui, d, "instructions", "追加の指示", "", false, 4);
+            ui.weak("すべてのセッションで、次の応答から適用されます。");
             for (key, label, max) in LIMITS {
                 number(ui, &mut d["limits"], key, label, max);
             }

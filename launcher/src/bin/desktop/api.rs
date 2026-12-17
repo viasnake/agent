@@ -179,7 +179,7 @@ pub enum Operation {
     Terminal,
     Transfer(super::files::Transfer),
     Older(String),
-    Configure(Option<Value>),
+    Configure(super::setup::Section, Option<Value>),
     Setup(super::setup::Request),
     Models,
     Create(String),
@@ -427,7 +427,7 @@ impl Client {
                     None,
                 )?))
             }
-            Operation::Configure(_) | Operation::Terminal => unreachable!("local navigation"),
+            Operation::Configure(..) | Operation::Terminal => unreachable!("local navigation"),
             Operation::Setup(request) => Ok(Reply::Setup(request.execute(self)?)),
             Operation::Older(cursor) => {
                 let id = selected.context("セッションを選択してください。")?;

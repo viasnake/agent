@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { setupInput, setupTool } from "../sessions/setup.js";
+import {
+  setupDraft,
+  setupInput,
+  setupSummary,
+  setupTool,
+} from "../sessions/setup.js";
 import {
   presentQuestion,
   questionDetails,
@@ -126,18 +131,35 @@ export function agentTools(service: AgentService) {
         },
       },
       {
+        name: "inspect_setup",
+        description:
+          "Inspect Agent's current shared settings when the user asks about setup. Returns configuration flags, provider types, numbered MCP servers, limits and revision. Never returns names, credentials or instruction text. Configured does not imply working. No network or inference test.",
+        parameters: z.toJSONSchema(z.object({}).strict()),
+        replay: "unsafe",
+        execute: async (_, api) => {
+          await service.toolConversation(api.conversationId);
+          return {
+            output: [
+              {
+                type: "text" as const,
+                text: JSON.stringify(setupSummary(service.settings.snapshot())),
+              },
+            ],
+          };
+        },
+      },
+      {
         name: setupTool,
         description:
-          "When the user asks to set up Agent itself, offer a settings draft in the desktop session. Choose a model provider to prepare a connection, agent for instructions or user-requested numeric limits, or another settings section. No secrets or arbitrary values. Only the user can approve and save changes. Never request credentials in chat.",
+          "When the user asks to configure Agent, inspect_setup first and pass its revision as baseRevision. Offer one desktop change per response. Use agent with numeric limits, instructions with one short user-requested non-sensitive instruction to append globally, or mcp with an unambiguous existing server number and enabled flag. Never guess a server. Choose a provider target to prepare a connection (chatgpt for ChatGPT OAuth, openai for an API key, amazon-bedrock for an AWS profile). Other targets open the corresponding editor. Never ask for credentials in chat. Only the user's explicit desktop approval saves a change. Do not claim it was applied.",
         parameters: z.toJSONSchema(setupInput),
         replay: "unsafe",
         execute: async (value, api) => {
           await service.toolConversation(api.conversationId);
           return {
-            details: {
-              revision: service.settings.revision,
-              proposal: setupInput.parse(value),
-            },
+            details: setupDraft(value, service.settings.snapshot(), (text) =>
+              service.redact(text),
+            ),
             output: [
               {
                 type: "text" as const,

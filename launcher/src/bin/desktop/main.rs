@@ -78,7 +78,7 @@ enum Event {
     Menu(String),
     Progress(String),
     Checked(Result<Overview>, Result<()>),
-    Unchanged,
+    VmChanged,
     Done(Result<Overview>, Result<String>),
 }
 
@@ -94,14 +94,13 @@ struct App {
     hidden: bool,
     check_at: std::time::Instant,
     checking: bool,
-    automatic: bool,
     check_error: Option<String>,
-    checked: Option<std::time::Instant>,
     initial: bool,
     open_sessions: bool,
     result_tab: Tab,
     pending: Option<Action>,
     busy: bool,
+    busy_label: &'static str,
     progress: String,
     output: String,
     failed: bool,
@@ -125,14 +124,13 @@ impl App {
             hidden: false,
             check_at: std::time::Instant::now(),
             checking: false,
-            automatic: false,
             check_error: None,
-            checked: None,
             initial: true,
             open_sessions: false,
             result_tab: Tab::Vm,
             pending: None,
             busy: false,
+            busy_label: "",
             progress: String::new(),
             output: String::new(),
             failed: false,
@@ -203,23 +201,30 @@ impl App {
         if self.checking || self.busy {
             return;
         }
-        self.checking = true;
-        self.automatic = automatic;
         let running = self.overview.as_ref().is_some_and(|vm| vm.running);
+        // Session requests already check service reachability. A full probe
+        // creates a browser session, so reserve it for changes and recovery.
+        let quick = automatic && self.overview.is_some() && self.check_error.is_none();
+        if quick {
+            let interval = std::time::Duration::from_secs(8);
+            self.check_at = std::time::Instant::now() + interval;
+            ctx.request_repaint_after(interval);
+        } else {
+            self.checking = true;
+        }
         let tx = self.sender.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _guard = VM_ACCESS.lock().unwrap_or_else(|e| e.into_inner());
-            let event = if automatic && agent_launcher::vm_running().is_ok_and(|v| v == running) {
-                Event::Unchanged
+            let event = if quick {
+                if agent_launcher::vm_running().is_ok_and(|v| v == running) {
+                    return;
+                }
+                Event::VmChanged
             } else {
                 match Launcher::open() {
                     Ok(launcher) => {
-                        let result = if automatic {
-                            Ok(())
-                        } else {
-                            launcher.run(Action::Status, false, &|_| {})
-                        };
+                        let result = launcher.run(Action::Status, false, &|_| {});
                         Event::Checked(launcher.overview(), result)
                     }
                     Err(err) => Event::Checked(Err(err), Ok(())),
@@ -239,7 +244,6 @@ impl App {
             }
         };
         self.check_error = result.err().map(|err| format!("{err:#}"));
-        self.checked = (!self.automatic).then(std::time::Instant::now);
         let previous = self.overview.as_ref();
         let replaced = previous.and_then(|vm| vm.config.as_ref()) != next.config.as_ref();
         if replaced || previous.is_some_and(|vm| vm.running != next.running) {
@@ -256,7 +260,7 @@ impl App {
                 self.tab = Tab::Vm;
             }
         }
-        if self.overview.is_none() && self.check_error.is_none() {
+        if self.overview.is_none() {
             self.failed = false;
             self.output.clear();
         }
@@ -271,6 +275,12 @@ impl App {
         if self.busy || self.checking || self.sessions.pending() {
             return;
         }
+        if matches!(
+            action,
+            Some(Action::Start | Action::Init(_) | Action::Stop | Action::Restart)
+        ) {
+            self.tab = Tab::Vm;
+        }
         self.result_tab = self.tab;
         self.open_sessions = matches!(action, Some(Action::Init(_) | Action::Start));
         if matches!(
@@ -280,7 +290,24 @@ impl App {
             self.sessions.disconnect();
         }
         self.busy = true;
+        self.busy_label = match action {
+            Some(Action::Start) => "起動中",
+            Some(Action::Init(_)) => "作成中",
+            Some(Action::Stop) => "停止処理中",
+            Some(Action::Restart) => "再起動中",
+            Some(Action::Update { .. }) => "更新中",
+            Some(Action::Backup) => "作成中",
+            Some(Action::Restore(_)) => "復元中",
+            Some(Action::Resize { .. }) => "保存中",
+            _ => "確認中",
+        };
         self.progress = match action {
+            Some(Action::Start) => "仮想マシンを起動しています",
+            Some(Action::Update { .. }) => "Agent を更新しています",
+            Some(Action::Doctor) => "動作を確認しています",
+            Some(Action::Logs) => "ログを取得しています",
+            Some(Action::Resize { .. }) => "リソースを変更しています",
+            None if !debug => "仮想マシンを確認しています",
             Some(Action::Backup) => "バックアップを作成しています",
             Some(Action::Restore(_)) => "バックアップを検証・復元しています",
             Some(Action::Stop | Action::Restart) => "VM の停止を待っています",
@@ -316,7 +343,7 @@ impl App {
                         if log {
                             messages.into_inner().join("\n")
                         } else {
-                            "完了しました。".into()
+                            String::new()
                         }
                     });
                 }
@@ -347,8 +374,9 @@ impl App {
             "quit" => self.quit(ctx),
             "open" if !self.busy && !self.checking => {
                 self.show(ctx);
-                self.tab = Tab::Sessions;
-                if !self.overview.as_ref().is_some_and(|vm| vm.running) {
+                if self.overview.as_ref().is_some_and(|vm| vm.running) {
+                    self.tab = Tab::Sessions;
+                } else {
                     self.run(ctx, Some(Action::Start), false);
                 }
             }
@@ -373,7 +401,7 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.sessions.poll();
-        if !self.hidden && !self.busy && !self.checking && self.overview.is_some() {
+        if !self.hidden && !self.busy && !self.checking {
             let now = std::time::Instant::now();
             if now >= self.check_at {
                 self.check(ctx, true);
@@ -395,15 +423,15 @@ impl eframe::App for App {
             match event {
                 #[cfg(any(windows, target_os = "macos"))]
                 Event::Menu(id) => self.menu(ctx, &id),
-                Event::Unchanged | Event::Checked(..) => {
+                Event::VmChanged => self.check(ctx, false),
+                Event::Checked(overview, result) => {
                     self.checking = false;
                     self.check_at = std::time::Instant::now() + std::time::Duration::from_secs(8);
-                    if let Event::Checked(overview, result) = event {
-                        self.accept_check(overview, result);
-                        self.sync_tray();
-                    }
+                    self.accept_check(overview, result);
+                    self.sync_tray();
                     ctx.request_repaint_after(std::time::Duration::from_secs(8));
                 }
+                Event::Progress(text) if text.starts_with("http://") => {}
                 Event::Progress(text) => {
                     self.progress = match text.as_str() {
                         "Waiting for Fedora Cloud" => "Fedora Cloud の起動を待っています".into(),
@@ -420,7 +448,6 @@ impl eframe::App for App {
                     self.check_at = std::time::Instant::now() + std::time::Duration::from_secs(8);
                     ctx.request_repaint_after(std::time::Duration::from_secs(8));
                     self.check_error = None;
-                    self.checked = None;
                     let error = output
                         .as_ref()
                         .err()

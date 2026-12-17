@@ -20,7 +20,43 @@ const BUTTON: Color32 = rgb(0x30333d);
 const HOVER: Color32 = rgb(0x404754);
 const SELECTED: Color32 = rgb(0x2c313a);
 
+pub const CONTROL: f32 = 36.;
+pub const GUTTER: i8 = 24;
+pub const TITLE: f32 = 18.;
+
+// Use the same local UI face for Japanese and Latin text. Keep eframe's
+// fallback chain when the language pack is unavailable.
+#[cfg(any(windows, target_os = "macos"))]
+fn system_typeface(ctx: &egui::Context) {
+    #[cfg(windows)]
+    let (file, index) = {
+        let Some(root) = std::env::var_os("SystemRoot") else {
+            return;
+        };
+        (std::path::PathBuf::from(root).join("Fonts/YuGothM.ttc"), 1)
+    };
+    #[cfg(target_os = "macos")]
+    let (file, index) = (
+        std::path::PathBuf::from("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"),
+        0,
+    );
+    if let Ok(bytes) = std::fs::read(file) {
+        let mut data = egui::FontData::from_owned(bytes);
+        data.index = index;
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert("agent-ui".into(), data.into());
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, "agent-ui".into());
+        ctx.set_fonts(fonts);
+    }
+}
+
 pub fn style(ctx: &egui::Context) {
+    #[cfg(any(windows, target_os = "macos"))]
+    system_typeface(ctx);
     ctx.set_theme(egui::Theme::Dark);
     ctx.global_style_mut(|style| {
         let v = &mut style.visuals;
@@ -57,14 +93,16 @@ pub fn style(ctx: &egui::Context) {
         style.spacing.item_spacing = vec2(8., 8.);
         style.spacing.button_padding = vec2(10., 6.);
         style.spacing.interact_size.y = 28.;
-        style.spacing.window_margin = egui::Margin::same(18);
+        style.spacing.window_margin = egui::Margin::same(20);
+        style.spacing.menu_margin = egui::Margin::same(8);
+        style.visuals.window_corner_radius = 12.into();
         style.animation_time = 0.1;
         style.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
         for (key, size) in [
-            (egui::TextStyle::Body, 14.),
-            (egui::TextStyle::Button, 14.),
-            (egui::TextStyle::Small, 12.),
-            (egui::TextStyle::Heading, 20.),
+            (egui::TextStyle::Body, 15.),
+            (egui::TextStyle::Button, 15.),
+            (egui::TextStyle::Small, 13.),
+            (egui::TextStyle::Heading, TITLE),
         ] {
             style
                 .text_styles
@@ -93,6 +131,24 @@ fn desktop_keeps_one_dark_pro_when_the_system_uses_light_mode() {
     frame.textures_delta.clear();
 }
 
+pub fn form(ui: &mut Ui) {
+    let spacing = ui.spacing_mut();
+    spacing.item_spacing = vec2(12., 16.);
+    spacing.button_padding = vec2(14., 6.);
+    spacing.interact_size.y = CONTROL;
+}
+
+pub fn menu(ui: &mut Ui) {
+    let spacing = ui.spacing_mut();
+    spacing.item_spacing = vec2(8., 4.);
+    spacing.button_padding = vec2(12., 6.);
+    spacing.interact_size.y = CONTROL;
+}
+
+pub fn title(ui: &mut Ui, label: &str) {
+    ui.label(RichText::new(label).size(TITLE).strong());
+}
+
 pub fn modal(ctx: &egui::Context, id: &'static str) -> egui::Modal {
     egui::Modal::new(egui::Id::unique(id)).frame(egui::Frame::window(&ctx.global_style()))
 }
@@ -104,7 +160,7 @@ pub fn primary(ui: &mut Ui, enabled: bool, label: &str) -> egui::Response {
     } else {
         Button::new(label)
     };
-    ui.add_enabled(enabled, button.min_size(vec2(72., 36.)))
+    ui.add_enabled(enabled, button.min_size(vec2(80., CONTROL)))
 }
 
 pub fn danger(ui: &mut Ui, enabled: bool, label: &str) -> egui::Response {

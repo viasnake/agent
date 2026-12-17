@@ -113,8 +113,8 @@ impl Sessions {
             self.terminal = Some(super::terminal::Terminal::open(ctx, config));
             return;
         }
-        if let Operation::Configure(proposal) = op {
-            self.setup = Some(setup::Setup::new(self.can_pick(), proposal));
+        if let Operation::Configure(section, proposal) = op {
+            self.setup = Some(setup::Setup::new(self.can_pick(), section, proposal));
             return;
         }
         if self.pending.is_some() {
@@ -342,6 +342,7 @@ impl Sessions {
                 egui::RichText::new(title).size(15.).strong(),
             ))
             .ui(ui, |ui| {
+                theme::menu(ui);
                 ui.add_enabled_ui(!self.writing, |ui| {
                     for (value, label) in [(false, "セッション"), (true, "アーカイブ")] {
                         if ui.selectable_label(self.archived == value, label).clicked() {
@@ -464,8 +465,12 @@ impl Sessions {
             || self.terminal.is_some()
     }
 
-    pub fn open_setup(&mut self, from_session: bool) {
-        self.setup = Some(setup::Setup::new(from_session && self.can_pick(), None));
+    pub fn open_setup(&mut self, from_session: bool, section: setup::Section) {
+        self.setup = Some(setup::Setup::new(
+            from_session && self.can_pick(),
+            section,
+            None,
+        ));
     }
 
     pub fn show_setup(&mut self, ctx: &Context, config: &Config) {
@@ -476,6 +481,12 @@ impl Sessions {
             Some(setup::Action::Send(req)) => self.start(ctx, config, Operation::Setup(req)),
             Some(action) => {
                 self.setup = None;
+                if matches!(action, setup::Action::Applied)
+                    && let Some(view) = &mut self.view
+                {
+                    view.setup = None;
+                    ctx.data_mut(|d| d.insert_temp(conversation::applied_id(view), true));
+                }
                 self.refresh_now();
                 self.stale = true;
                 if matches!(action, setup::Action::Pick) && self.can_pick() {
@@ -521,7 +532,7 @@ impl Sessions {
                 .inner_margin(Margin::symmetric(16, 8))
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        if theme::refresh(ui, free, Button::new("一覧を更新")).clicked() {
+                        if theme::refresh(ui, free, Button::new("再接続")).clicked() {
                             op = Some(Operation::Refresh);
                         }
                         ui.colored_label(ui.visuals().error_fg_color, err);
@@ -575,7 +586,7 @@ impl Sessions {
                                     self.create = true;
                                 }
                                 if ui.add(theme::quiet("モデル接続を設定")).clicked() {
-                                    op = Some(Operation::Configure(None));
+                                    op = Some(Operation::Configure(setup::Section::Models, None));
                                 }
                             } else if self.rows.iter().all(|row| row.archived) && !self.archived {
                                 if ui.button("アーカイブを表示").clicked() {
@@ -740,7 +751,7 @@ mod tests {
         app.sessions.selected = Some(id);
         app.sessions.drafts.entry(id).or_default().instruction = "unsent".into();
         app.sessions.filter = "query".into();
-        app.sessions.open_setup(true);
+        app.sessions.open_setup(true, setup::Section::Models);
         app.resources.cpus = 12;
         app.accept_check(Err(anyhow::anyhow!("lock busy")), Ok(()));
         assert!(app.overview.is_some() && app.check_error.is_some());

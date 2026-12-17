@@ -1,9 +1,17 @@
 use super::api::{Operation, Status, View};
-use super::theme;
+use super::{setup, theme};
 use eframe::egui::{
     self, Align, Button, Frame, Layout, Margin, RichText, ScrollArea, TextEdit, Ui, vec2,
 };
 use serde_json::json;
+
+pub(super) fn applied_id(view: &View) -> egui::Id {
+    egui::Id::unique((
+        "setup-applied",
+        view.conversation.id,
+        view.transcript.first().map(|e| e.id),
+    ))
+}
 
 pub(super) fn show(
     ui: &mut Ui,
@@ -25,12 +33,13 @@ pub(super) fn show(
         |ui| {
             let menu = theme::icon(ui, theme::Icon::More, "セッションの操作");
             egui::Popup::menu(&menu).show(|ui| {
+                theme::menu(ui);
                 ui.set_min_width(176.);
                 ui.add_enabled_ui(ready, |ui| {
-                    if ui.button("モデル接続・作業設定").clicked() {
-                        op = Some(Operation::Configure(None));
-                        ui.close();
+                    if let Some(section) = setup::menu(ui) {
+                        op = Some(Operation::Configure(section, None));
                     }
+                    ui.separator();
                     if !archived && ui.button("ターミナル").clicked() {
                         op = Some(Operation::Terminal);
                         ui.close();
@@ -150,13 +159,18 @@ pub(super) fn show(
                     .id_salt((c.id, result.revision, "previous"))
                     .show(ui, |ui| result_body(ui, result, compact));
             }
-            if let Some(setup) = &view.setup
+            if ui.data(|d| d.get_temp::<bool>(applied_id(view)).unwrap_or_default()) {
+                ui.colored_label(theme::GREEN, "設定を適用しました");
+            } else if let Some(setup) = &view.setup
                 && !archived
                 && ui
                     .add_enabled(ready, Button::new("設定案を確認").min_size(vec2(120., 36.)))
                     .clicked()
             {
-                op = Some(Operation::Configure(Some(setup.clone())));
+                op = Some(Operation::Configure(
+                    setup::Section::target(setup),
+                    Some(setup.clone()),
+                ));
             }
             if let Some(q) = view.question() {
                 ui.add_space(4.);
@@ -316,7 +330,7 @@ fn composer(
                     let valid = can_send && !draft.trim().is_empty();
                     if !view.model_configured {
                         if theme::primary(ui, ready, "接続を設定").clicked() {
-                            op = Some(Operation::Configure(None));
+                            op = Some(Operation::Configure(setup::Section::Models, None));
                         }
                     } else {
                         let send = theme::primary(ui, valid, if answer { "回答" } else { "送信" })
