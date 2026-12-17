@@ -60,6 +60,11 @@ test("browsers see only service health and cannot open an API session", async (t
       health.headers["content-security-policy"]!,
       /default-src 'none'/,
     );
+    for (const url of ["/api/session", "/api/conversations"]) {
+      const blocked = await get(url);
+      assert.equal(blocked.statusCode, 403);
+      assert.equal(blocked.headers["set-cookie"], undefined);
+    }
     t.mock.method(f.service, "healthy", () => false);
     const offline = await get("/healthz");
     assert.equal(offline.statusCode, 503);
@@ -67,7 +72,11 @@ test("browsers see only service health and cannot open an API session", async (t
     for (const site of ["cross-site", "same-site", "same-origin", "none"]) {
       const blocked = await app.inject({
         url: "/api/session",
-        headers: { host: "127.0.0.1:8080", "sec-fetch-site": site },
+        headers: {
+          host: "127.0.0.1:8080",
+          origin: "http://127.0.0.1:8080",
+          "sec-fetch-site": site,
+        },
       });
       assert.equal(blocked.statusCode, 403);
       assert.equal(blocked.headers["set-cookie"], undefined);
@@ -82,7 +91,10 @@ test("explicit editor preparation initializes only the selected session as work"
   const app = await createServer(f.service);
   const host = "127.0.0.1:8080";
   try {
-    const auth = await app.inject({ url: "/api/session", headers: { host } });
+    const auth = await app.inject({
+      url: "/api/session",
+      headers: { host, origin: "http://" + host },
+    });
     const headers = {
       host,
       origin: "http://" + host,
@@ -174,6 +186,12 @@ test("local automatic session, Host/Origin/CSRF, idempotent requests, attachment
       payload: { requestId: randomUUID(), title: "blocked" },
     });
     assert.equal(browser.statusCode, 403);
+    // Frequent VM probes must not consume any of the 24 desktop sessions.
+    for (let i = 0; i < 32; i++) {
+      const probe = await app.inject({ url: "/healthz" });
+      assert.equal(probe.statusCode, 200);
+      assert.equal(probe.headers["set-cookie"], undefined);
+    }
     const again = await app.inject({
       method: "GET",
       url: "/api/session",
@@ -460,6 +478,7 @@ test("VM forwarding enforces browser protections independently of the socket pee
     for (const invalid of [
       { ...headers, host: "127.0.0.1:8080" },
       { ...headers, origin: "http://127.0.0.1:8080" },
+      { ...headers, origin: origins[1]! },
     ]) {
       const session = await app.inject({
         url: "/api/session",

@@ -64,7 +64,7 @@ pub struct Sessions {
     rows: Vec<Summary>,
     selected: Option<Uuid>,
     view: Option<Box<View>>,
-    older_loaded: bool,
+    keep_history: bool,
     drafts: HashMap<Uuid, Draft>,
     collapsed: bool,
     images: super::images::Images,
@@ -111,7 +111,7 @@ impl Sessions {
 
     fn select(&mut self, id: Option<Uuid>) {
         self.queued = None;
-        self.older_loaded = false;
+        self.keep_history = false;
         self.images = Default::default();
         self.selected = id;
         self.files = None;
@@ -131,6 +131,10 @@ impl Sessions {
             self.setup = Some(setup::Setup::new(section, proposal));
             ctx.request_repaint();
             return;
+        }
+        // Streaming can move the first page while the history request is in flight.
+        if matches!(op, Operation::Older(_)) {
+            self.keep_history = true;
         }
         if self.pending.is_some() {
             if self.refreshing && !matches!(op, Operation::Refresh) && self.queued.is_none() {
@@ -202,7 +206,7 @@ impl Sessions {
     }
 
     fn replace_view(&mut self, mut view: Box<View>) {
-        if self.older_loaded
+        if self.keep_history
             && let Some(prev) = &mut self.view
             && let Some(tail) = view.transcript.last()
             && let Some(index) = prev.transcript.iter().position(|e| e.id == tail.id)
@@ -322,8 +326,10 @@ impl Sessions {
                 unreachable!()
             }
             Ok(Reply::Older(page)) => {
-                if let Some(view) = &mut self.view {
-                    self.older_loaded = true;
+                if let Operation::Older(cursor) = done.op
+                    && let Some(view) = &mut self.view
+                    && view.cursor.as_ref() == Some(&cursor)
+                {
                     view.transcript.extend(page.transcript);
                     view.cursor = page.cursor;
                 }
@@ -460,9 +466,9 @@ impl Sessions {
                 return;
             }
             let title = if self.archived {
-                "アーカイブ ▾"
+                "アーカイブ ▼"
             } else {
-                "一覧 ▾"
+                "一覧 ▼"
             };
             egui::containers::menu::MenuButton::from_button(theme::quiet(
                 egui::RichText::new(title).size(15.).strong(),
@@ -1096,7 +1102,7 @@ mod tests {
         let mut sessions = Sessions {
             selected: Some(id),
             view: Some(original),
-            older_loaded: true,
+            keep_history: true,
             ..Default::default()
         };
         for (source, partial) in [(id, "first"), (Uuid::new_v4(), "stale")] {
@@ -1117,6 +1123,61 @@ mod tests {
         sessions.poll_events();
         assert!(sessions.events.is_none() && sessions.refresh.is_none());
         assert!(!sessions.view.unwrap().conversation.status.active());
+    }
+
+    #[test]
+    fn loading_history_while_streaming_never_splices_across_a_gap() {
+        use crate::{api::Page, events::Events};
+        let id = Uuid::new_v4();
+        let snapshot = |entries: [u64; 2], cursor: &str| {
+            serde_json::from_value(serde_json::json!({
+                "conversation":{"id":id,"title":"Reader","detail":"","status":"running"},
+                "transcript":entries.map(|n|serde_json::json!({"id":n,"messages":[]})),
+                "cursor":cursor,"modelConfigured":true,"pendingInputs":[],
+                "progress":{"compacting":false,"partial":""}
+            }))
+            .unwrap()
+        };
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "ID":"0".repeat(32),"Arch":"x86_64","CPUs":4,"MemoryMiB":8192,"Port":8080
+        }))
+        .unwrap();
+        for (latest, expected) in [([4, 3], vec![4, 3, 2, 1]), ([7, 6], vec![7, 6])] {
+            let (tx, rx) = mpsc::channel();
+            let mut sessions = Sessions {
+                selected: Some(id),
+                view: Some(snapshot([3, 2], "before-2")),
+                pending: Some(rx),
+                refreshing: true,
+                ..Default::default()
+            };
+            sessions.start(
+                &Context::default(),
+                &config,
+                Operation::Older("before-2".into()),
+            );
+            sessions.events = Some(Events::buffered(Some(snapshot(latest, "new")), false));
+            tx.send(Completion {
+                client: Client::new(&config),
+                op: sessions.queued.take().unwrap(),
+                selected: Some(id),
+                result: Ok(Reply::Older(Page {
+                    transcript: vec![crate::api::Entry {
+                        id: 1,
+                        messages: vec![],
+                    }],
+                    cursor: None,
+                })),
+            })
+            .unwrap();
+            sessions.poll();
+            let view = sessions.view.unwrap();
+            assert_eq!(
+                view.transcript.iter().map(|e| e.id).collect::<Vec<_>>(),
+                expected
+            );
+            assert_eq!(view.cursor.as_deref(), (latest == [7, 6]).then_some("new"));
+        }
     }
 
     #[test]

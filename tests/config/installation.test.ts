@@ -49,7 +49,10 @@ test("image previews fail closed without a decoder and recover with the portable
     "setup.txt",
     Buffer.from("fixture"),
   );
-  const headers: Record<string, string> = { host: "127.0.0.1:8080" };
+  const headers: Record<string, string> = {
+    host: "127.0.0.1:8080",
+    origin: "http://127.0.0.1:8080",
+  };
   const session = await app.inject({ url: "/api/session", headers });
   headers.cookie = session.headers["set-cookie"]!.toString().split(";")[0]!;
   const image = (width: number) =>

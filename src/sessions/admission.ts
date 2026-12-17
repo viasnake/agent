@@ -1,4 +1,5 @@
 import { continueWork, detachWork } from "../projects/input.js";
+import { compaction, hasImage } from "../models/guard.js";
 import { autoModelId } from "../models/routing.js";
 import type { Choice } from "./choices.js";
 import { join } from "node:path";
@@ -7,7 +8,6 @@ import type { ModelThinkingLevel, UserMessage } from "@earendil-works/pi-ai";
 import {
   configure,
   InboxDoc,
-  DEFAULT_COMPACTION_POLICY,
   type AgentChange,
   type Extension,
 } from "@earendil-works/pi-durable";
@@ -24,20 +24,6 @@ import {
   resumePrompt,
 } from "./transcript.js";
 import type { AgentService } from "../app.js";
-
-// Leave space for both the summary and a response on small-context models.
-function compaction(window: number) {
-  const { reserveTokens, keepRecentTokens } = DEFAULT_COMPACTION_POLICY;
-  if (
-    window <= 0 ||
-    (window >= reserveTokens * 4 && window >= keepRecentTokens * 2)
-  )
-    return null;
-  return {
-    reserveTokens: Math.min(reserveTokens, Math.floor(window / 4)),
-    keepRecentTokens: Math.min(keepRecentTokens, Math.floor(window / 2)),
-  };
-}
 
 type SendOptions = {
   continuing?: boolean;
@@ -278,7 +264,13 @@ ${this.app.config.instructions}${this.app.redact(catalog)}`;
         attachments,
         options.source,
       );
-      if (images.length && !model.acceptsImages)
+      const pending =
+        starting && conversation.status === "interrupted"
+          ? queuedInputs(
+              await this.app.harness.snapshot(InboxDoc, conversation.piId, ctx),
+            )
+          : [];
+      if (!model.acceptsImages && (images.length || pending.some(hasImage)))
         throw new AppError(400, "画像入力に対応するモデルを選択してください");
       const input: UserMessage["content"] = resume
         ? text
@@ -373,19 +365,14 @@ ${this.app.config.instructions}${this.app.redact(catalog)}`;
         let directive = this.app.redact(text);
         if (
           !continuingWork &&
-          (resume || options.continuing || options.choice)
+          (resume || options.continuing || options.choice || pending.length)
         ) {
           // An ordinary clarification can precede the first delegated task.
           const entries = (
             await pi.entries({ order: "descending" }, 40, undefined, ctx)
           ).items;
-          const pending = resume
-            ? queuedInputs(
-                await this.app.harness.snapshot(InboxDoc, pi.id, ctx),
-              )
-            : [];
           const context = [
-            ...pending.map((text) => this.app.redact(text)),
+            ...pending.map((item) => this.app.redact(messageText(item))),
             directive,
           ];
           for (const entry of entries) {
@@ -395,7 +382,7 @@ ${this.app.config.instructions}${this.app.redact(catalog)}`;
             if (entry.kind !== "agent.answer" && entry.kind !== "agent.resume")
               break;
           }
-          directive = context.filter(Boolean).join("\n").slice(0, 64000);
+          directive = context.filter(Boolean).join("\n").slice(-64000);
         }
         await this.app.harness.commit(async (tx) => {
           const state = await tx.doc(ConversationsDoc),

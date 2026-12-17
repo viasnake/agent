@@ -187,7 +187,7 @@ impl ModelPicker {
         let response = ui
             .scope(|ui| {
                 ui.set_max_width(width.min(285.));
-                ui.add_enabled(active, theme::quiet(format!("{label}  ▾")).truncate())
+                ui.add_enabled(active, theme::quiet(format!("{label}  ▼")).truncate())
                     .on_hover_text(format!("モデル  {label}"))
             })
             .inner;
@@ -208,7 +208,7 @@ impl ModelPicker {
             let label = if fixed {
                 name.to_owned()
             } else {
-                format!("{name}  ▾")
+                format!("{name}  ▼")
             };
             let button = ui
                 .add_enabled(active && !fixed, theme::quiet(label).truncate())

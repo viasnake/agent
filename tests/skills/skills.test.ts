@@ -332,7 +332,7 @@ test("Skills API applies local sessions and rejects arbitrary paths without disc
   const f = await fixture([], { root: s.root, skills: s.loader }),
     server = await createServer(f.service);
   try {
-    const headers = { host: "127.0.0.1:8080" };
+    const headers = { host: "127.0.0.1:8080", origin: "http://127.0.0.1:8080" };
     assert.equal(
       (await server.inject({ url: "/api/skills", headers })).statusCode,
       401,

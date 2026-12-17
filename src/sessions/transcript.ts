@@ -43,7 +43,7 @@ export function queuedInputs(inbox: InboxState | undefined) {
   return (
     inbox?.items.flatMap((item) =>
       "content" in item && item.entry?.kind === "agent.user-input"
-        ? [messageText(item)]
+        ? [item]
         : [],
     ) ?? []
   );

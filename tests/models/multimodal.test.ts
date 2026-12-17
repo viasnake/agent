@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
-import { writeFile, symlink } from "node:fs/promises";
+import { access, writeFile, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { crc32 } from "node:zlib";
@@ -14,7 +14,7 @@ import {
   type TranscriptContext,
   type ImageContent,
 } from "@earendil-works/pi-ai";
-import { fixture, answer, until } from "../fixtures/support.js";
+import { fixture, answer, call, until } from "../fixtures/support.js";
 import { modelInput, settingsInput } from "../../src/config/settings.js";
 import { modelProvider } from "../../src/models/providers.js";
 import { validateImage } from "../../src/storage/images.js";
@@ -67,6 +67,78 @@ function eventFrame(name: string, payload: unknown): Buffer {
   frame.writeUInt32BE(crc32(frame.subarray(0, -4)), frame.length - 4);
   return frame;
 }
+
+test("stopped inputs retain images and request IDs until a compatible model accepts them", async () => {
+  const faux = fauxProvider({
+    tokensPerSecond: Infinity,
+    models: [
+      { id: "faux-1", input: ["text", "image"] },
+      { id: "gpt-4.1", input: ["text"] },
+    ],
+  });
+  faux.setResponses([
+    call("bash", { command: "touch started; sleep 30" }),
+    answer("received"),
+  ]);
+  await using f = await fixture([], { provider: faux.provider });
+  const { settings, sessions, admission, history, lifecycle, files } =
+    f.service;
+  const connection = randomUUID();
+  const { schemaVersion: _, hostId: __, ...snapshot } = settings.snapshot();
+  await f.service.saveSettings(
+    settingsInput.parse({
+      ...snapshot,
+      models: [{ id: connection, provider: "openai", key: "fixture-secret" }],
+    }),
+  );
+  const { id } = await sessions.create(
+    randomUUID(),
+    "queued image",
+    connection,
+    "faux-1",
+  );
+  const bytes = await sharp({
+    create: { width: 1, height: 1, channels: 3, background: "red" },
+  })
+    .png()
+    .toBuffer();
+  const file = await files.upload(id, randomUUID(), "sample.png", bytes);
+  await admission.send(id, randomUUID(), "wait");
+  await until(async () =>
+    access(join(f.root, "work/conversations", id, "started")).then(
+      () => true,
+      () => false,
+    ),
+  );
+  await admission.send(id, randomUUID(), "check image", false, [file.path]);
+  await lifecycle.stop(id);
+  await sessions.selectModel(id, connection, "gpt-4.1");
+  const request = randomUUID();
+  for (const resume of [true, false]) {
+    await assert.rejects(
+      admission.send(id, request, resume ? "" : "proceed", resume),
+      /画像入力/,
+    );
+    assert.equal((await sessions.conversation(id)).status, "interrupted");
+    assert.deepEqual((await history.view(id)).pendingInputs, ["check image"]);
+    assert.equal(faux.state.callCount, 1);
+  }
+  await sessions.selectModel(id, connection, "faux-1");
+  await admission.send(id, request, "proceed");
+  await admission.send(id, request, "proceed");
+  await until(async () => (await sessions.conversation(id)).status === "idle");
+  const view = await history.view(id);
+  assert.deepEqual(view.pendingInputs, []);
+  const inputs = view.transcript
+    .reverse()
+    .flatMap((e) => e.messages.filter((m) => m.role === "user"));
+  assert.deepEqual(
+    inputs.map((m) => m.content),
+    ["wait", "check image", "proceed"],
+  );
+  assert.equal(inputs[1]!.images.length, 1);
+  assert.equal(faux.state.callCount, 2);
+});
 
 test("images enter Pi atomically, retain original bytes after file changes, and remain scoped to the conversation", async (t) => {
   const faux = fauxProvider({

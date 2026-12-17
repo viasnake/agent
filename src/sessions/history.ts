@@ -246,8 +246,8 @@ export class SessionHistory {
           ? this.app.settings.autoModelAvailable()
           : !!this.app.options.provider ||
             this.app.settings.modelAvailable(conversation.modelConfigId),
-      pendingInputs: queuedInputs(inbox).map((text) =>
-        this.app.redact(text).slice(0, 2000),
+      pendingInputs: queuedInputs(inbox).map((item) =>
+        this.app.redact(messageText(item)).slice(0, 2000),
       ),
       command: this.app.runs.get(id)?.command?.snapshot(),
       progress: {

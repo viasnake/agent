@@ -23,7 +23,7 @@ test("terminal upgrade requires matching Host, Origin, desktop session and CSRF 
     const session = await app.inject({
       method: "GET",
       url: "/api/session",
-      headers: { host },
+      headers: { host, origin },
     });
     const cookie = session.cookies.find(
       (cookie) => cookie.name === "agent_session",

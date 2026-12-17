@@ -87,7 +87,10 @@ impl Launcher {
     pub fn open_diagnostics(&self) -> Result<()> {
         let config = self.config()?.context("VM が作成されていません。")?;
         self.check_guest(&config, true)?;
-        ensure!(machine::web(&config), "診断ページに接続できません。");
+        ensure!(
+            machine::health(&config).is_some(),
+            "診断ページに接続できません。"
+        );
         host::browse(&format!("{}/healthz", config.url())).context("ブラウザーを開けません。")
     }
 
@@ -215,7 +218,10 @@ impl Launcher {
                     report(&control::request(&dir, &config, control::Command::Logs)?);
                 } else {
                     control::request(&dir, &config, control::Command::Status)?;
-                    ensure!(machine::web(&config), "VM running, web service unavailable");
+                    ensure!(
+                        machine::health(&config) == Some(true),
+                        "VM running, web service unavailable"
+                    );
                     report(&format!("Running {}", config.url()));
                 }
             }
@@ -501,29 +507,30 @@ mod tests {
     }
 
     #[test]
-    fn health_probe_requires_positive_json_status() -> Result<()> {
+    fn health_probe_distinguishes_an_unhealthy_service_from_an_invalid_response() -> Result<()> {
         let mut c = Config::new("x86_64", Default::default())?;
         let body = r#"{"ok":true}"#;
         for (status, mime, response, ok) in [
-            (200, "application/json; charset=utf-8", body, true),
-            (200, "application/json", "{}", false),
-            (200, "application/json", r#"{"ok":false}"#, false),
-            (200, "application/json", &format!("{body}!"), false),
+            (200, "application/json; charset=utf-8", body, Some(true)),
+            (503, "application/json", r#"{"ok":false}"#, Some(false)),
+            (200, "application/json", "{}", None),
+            (200, "application/json", r#"{"ok":false}"#, None),
+            (200, "application/json", &format!("{body}!"), None),
             (
                 200,
                 "application/json",
                 &format!("{body}{}", " ".repeat(4096)),
-                false,
+                None,
             ),
-            (200, "application/jsonp", body, false),
-            (503, "application/json", body, false),
-            (302, "application/json", body, false),
+            (200, "application/jsonp", body, None),
+            (503, "application/json", body, None),
+            (302, "application/json", body, None),
         ] {
             let (url, request) = server(&format!(
                 "{status} Test\r\nContent-Type: {mime}\r\nLocation: /elsewhere\r\n\r\n{response}"
             ));
             c.resources.port = url.rsplit_once(':').unwrap().1.parse()?;
-            assert_eq!(machine::web(&c), ok);
+            assert_eq!(machine::health(&c), ok);
             assert!(request.join().unwrap().starts_with("GET /healthz "));
         }
         Ok(())

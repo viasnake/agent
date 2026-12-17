@@ -167,7 +167,7 @@ test("Copilot SDK device login, account models, rotation, restart and ordinary t
     const session = await app.inject({
       method: "GET",
       url: "/api/session",
-      headers: { host: "127.0.0.1:8080" },
+      headers: { host: "127.0.0.1:8080", origin: "http://127.0.0.1:8080" },
     });
     const cookie = session.cookies
       .map((c) => `${c.name}=${c.value}`)

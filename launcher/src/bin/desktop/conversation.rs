@@ -42,6 +42,33 @@ pub(super) fn show(
     let width = ui.available_width();
     let compact = width < 500. || ui.available_height() < 445.;
     let archived = c.archived;
+    let show_status = c.status != Status::Idle || view.question().is_some();
+    let show_detail = !c.detail.is_empty() && c.status != Status::Idle;
+    let status_row =
+        show_detail || (width < 620. && (show_status || !view.pending_inputs.is_empty()));
+    let show_state = |ui: &mut Ui| {
+        if show_status {
+            let (label, color) = status(ui, c.status, Some(view));
+            ui.colored_label(color, RichText::new(label).size(13.));
+        }
+        if !view.pending_inputs.is_empty() {
+            let label = format!("未処理 {} 件", view.pending_inputs.len());
+            let link = ui.link(RichText::new(label).size(13.));
+            egui::Popup::menu(&link)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.set_width(320.);
+                    ScrollArea::vertical().max_height(180.).show(ui, |ui| {
+                        for (i, message) in view.pending_inputs.iter().enumerate() {
+                            if i > 0 {
+                                ui.separator();
+                            }
+                            ui.add(egui::Label::new(message).wrap().selectable(true));
+                        }
+                    });
+                });
+        }
+    };
     ui.allocate_ui_with_layout(
         vec2(width, 30.),
         Layout::right_to_left(Align::Center),
@@ -89,19 +116,8 @@ pub(super) fn show(
             {
                 op = Some(Operation::Resume);
             }
-            if c.status != Status::Idle || view.question().is_some() {
-                let (label, color) = status(ui, c.status, Some(view));
-                ui.colored_label(color, RichText::new(label).size(13.));
-            }
-            if !view.pending_inputs.is_empty() {
-                ui.weak(
-                    RichText::new(format!("未処理 {} 件", view.pending_inputs.len())).size(13.),
-                )
-                .on_hover_ui(|ui| {
-                    for message in &view.pending_inputs {
-                        ui.label(message);
-                    }
-                });
+            if !status_row {
+                show_state(ui);
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if let Some(expand) = expand {
@@ -130,11 +146,16 @@ pub(super) fn show(
             });
         },
     );
-    if !c.detail.is_empty() && c.status != Status::Idle {
-        ui.add(egui::Label::new(RichText::new(&c.detail).weak().size(13.)).truncate())
-            .on_hover_text(&c.detail);
+    if status_row {
+        ui.horizontal(|ui| {
+            show_state(ui);
+            if show_detail {
+                ui.add(egui::Label::new(RichText::new(&c.detail).weak().size(13.)).truncate())
+                    .on_hover_text(&c.detail);
+            }
+        });
     }
-    ui.add_space(if compact { 6. } else { 16. });
+    ui.add_space(if compact || status_row { 6. } else { 16. });
     if !archived {
         egui::Panel::bottom("input")
             .resizable(false)
@@ -310,7 +331,14 @@ fn composer(
         && view.model_configured
         && c.status != Status::Stopping
         && (!answer || c.status == Status::Idle);
-    let compact = ui.available_width() < 500.;
+    let compact = ui.available_width() < 500. || ui.ctx().content_rect().height() < 500.;
+    let (placeholder, action) = if answer {
+        ("回答を入力", "回答")
+    } else if c.status == Status::Running {
+        ("追加の指示を入力", "追加")
+    } else {
+        ("指示を入力", "送信")
+    };
     let id = ui.make_persistent_id(("instruction", c.id, question.map(|q| q.entry_id)));
     let shortcut_pressed = ready
         && ui.memory(|m| m.has_focus(id))
@@ -340,11 +368,7 @@ fn composer(
                             .font(egui::FontId::proportional(16.))
                             .desired_rows(if compact { 1 } else { 2 })
                             .desired_width(f32::INFINITY)
-                            .hint_text(if answer {
-                                "回答を入力"
-                            } else {
-                                "指示を入力"
-                            })
+                            .hint_text(placeholder)
                             .char_limit(if answer { 2000 } else { 64000 }),
                     )
                 });
@@ -373,8 +397,7 @@ fn composer(
                             op = Some(Operation::Configure(setup::Section::Models, None));
                         }
                     } else {
-                        let send = theme::primary(ui, valid, if answer { "回答" } else { "送信" })
-                            .on_hover_text(shortcut);
+                        let send = theme::primary(ui, valid, action).on_hover_text(shortcut);
                         if send.clicked() || (valid && shortcut_pressed) {
                             op = Some(if let Some(q) = question {
                                 Operation::Answer(
@@ -467,4 +490,73 @@ fn additional_input_is_available_during_compaction_but_not_while_stopping() {
         });
         output.textures_delta.clear();
     }
+}
+
+#[test]
+fn narrow_header_keeps_actions_visible_and_opens_pending_inputs_on_click() {
+    let view: View = serde_json::from_value(json!({
+        "conversation":{"id":uuid::Uuid::new_v4(),"title":"Monthly report","detail":"","status":"running"},
+        "transcript":[],"modelConfigured":true,"pendingInputs":["Check currency","Order by date"],
+        "progress":{"compacting":true,"partial":""}
+    })).unwrap();
+    let ctx = egui::Context::default();
+    theme::style(&ctx);
+    let frame = |events| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(460., 394.),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            assert!(
+                show(
+                    ui,
+                    &view,
+                    Input {
+                        draft: &mut String::new(),
+                        attachments: &[],
+                        ready: true,
+                        writing: false,
+                        opening_editor: false,
+                        picker: &mut Default::default(),
+                    },
+                    &mut Default::default(),
+                    None,
+                )
+                .is_none()
+            );
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) => {
+                    Some((t.galley.text().to_owned(), t.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect::<std::collections::HashMap<_, _>>()
+    };
+    frame(vec![]);
+    let header = frame(vec![]);
+    let link = header["未処理 2 件"];
+    assert!(header["Monthly report"].right() < header["応答を停止"].left());
+    assert!(header["応答を停止"].bottom() < link.top());
+    assert!(header["履歴を要約中"].right() < link.left());
+    assert!(header["追加"].bottom() < 394.);
+    assert!(!header.contains_key("Check currency"));
+    let button = |pressed| egui::Event::PointerButton {
+        pos: link.center(),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(vec![egui::Event::PointerMoved(link.center()), button(true)]);
+    frame(vec![button(false)]);
+    let open = frame(vec![]);
+    assert!(open["Check currency"].bottom() < open["Order by date"].top());
 }

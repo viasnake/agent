@@ -32,7 +32,10 @@ function smallProvider() {
   return fauxProvider({
     tokensPerSecond: Infinity,
     tokenSize: { min: 1024, max: 1024 },
-    models: [{ id: "faux-1", contextWindow: 16384 }, { id: "gpt-4.1" }],
+    models: [
+      { id: "faux-1", contextWindow: 16384, maxTokens: 8192 },
+      { id: "gpt-4.1" },
+    ],
   });
 }
 
@@ -43,8 +46,12 @@ test("Pi compacts a small model's context and regeneration anchors to the origin
     release = resolve;
   });
   let summaryLimit: number | undefined;
+  let generationLimit: number | undefined;
   faux.setResponses([
-    answer("long answer ".repeat(3000)),
+    (_, options) => {
+      generationLimit = options?.maxTokens;
+      return fauxAssistantMessage("long answer ".repeat(3000));
+    },
     async (_, options) => {
       summaryLimit = options?.maxTokens;
       await gate;
@@ -62,7 +69,8 @@ test("Pi compacts a small model's context and regeneration anchors to the origin
   try {
     await until(async () => summaryLimit !== undefined);
     assert.equal((await history.view(id)).progress.compacting, true);
-    assert.ok(summaryLimit! <= 4096);
+    assert.equal(generationLimit, 4096);
+    assert.equal(summaryLimit, Math.floor(0.8 * generationLimit));
   } finally {
     release();
   }
@@ -103,6 +111,10 @@ test("a failed summary interrupts safely and switching to a larger model restore
       stopReason: "error",
       errorMessage: "private details",
     }),
+    fauxAssistantMessage("", {
+      stopReason: "error",
+      errorMessage: "private details",
+    }),
     answer("recovered"),
   ]);
   await using f = await fixture([], { provider: faux.provider });
@@ -133,11 +145,20 @@ test("a failed summary interrupts safely and switching to a larger model restore
   assert.doesNotMatch(stopped.detail, /private details/);
   assert.equal(stopped.requests, 1);
   await sessions.selectModel(id, connection, "gpt-4.1");
+  // The provider returns the same error for a normal generation.
+  await admission.send(id, randomUUID(), "", true);
+  await until(
+    async () => (await sessions.conversation(id)).status === "interrupted",
+  );
+  assert.equal(
+    (await sessions.conversation(id)).detail,
+    "応答を取得できませんでした",
+  );
   await admission.send(id, randomUUID(), "", true);
   await until(async () => (await sessions.conversation(id)).status === "idle");
   assert.equal(
     (await harness.snapshot(AgentDoc, pi.id, ctx))?.compaction,
     undefined,
   );
-  assert.equal(faux.state.callCount, 3);
+  assert.equal(faux.state.callCount, 4);
 });

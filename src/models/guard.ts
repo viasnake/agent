@@ -1,3 +1,4 @@
+import { DEFAULT_COMPACTION_POLICY } from "@earendil-works/pi-durable";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type {
   Provider,
@@ -8,7 +9,28 @@ import type {
   AssistantMessage,
   AssistantMessageEventStream,
   ModelThinkingLevel,
+  Message,
 } from "@earendil-works/pi-ai";
+
+// Leave space for both the summary and a response on small-context models.
+export function compaction(window: number) {
+  const { reserveTokens, keepRecentTokens } = DEFAULT_COMPACTION_POLICY;
+  if (
+    window <= 0 ||
+    (window >= reserveTokens * 4 && window >= keepRecentTokens * 2)
+  )
+    return null;
+  return {
+    reserveTokens: Math.max(1, Math.min(reserveTokens, Math.floor(window / 4))),
+    keepRecentTokens: Math.min(keepRecentTokens, Math.floor(window / 2)),
+  };
+}
+
+export function hasImage({ content }: Pick<Message, "content">) {
+  return (
+    Array.isArray(content) && content.some((part) => part.type === "image")
+  );
+}
 
 // Generation hooks may be skipped on failure. The provider boundary must refuse dispatch itself.
 export function guardedProvider(
@@ -21,14 +43,7 @@ export function guardedProvider(
     context: TranscriptContext,
     options?: StreamOptions,
   ) {
-    if (
-      !model.input.includes("image") &&
-      context.messages.some(
-        (message) =>
-          Array.isArray(message.content) &&
-          message.content.some((block) => block.type === "image"),
-      )
-    )
+    if (!model.input.includes("image") && context.messages.some(hasImage))
       throw new Error("Image input is not supported");
     return {
       // Provider threads can outlive the credential bound to a conversation run.
@@ -36,6 +51,8 @@ export function guardedProvider(
       maxRetries: 0,
       // Keep Pi's smaller summary budget when it supplies one.
       maxTokens: Math.min(
+        compaction(model.contextWindow)?.reserveTokens ??
+          DEFAULT_COMPACTION_POLICY.reserveTokens,
         8192,
         model.maxTokens > 0 ? model.maxTokens : 8192,
         options?.maxTokens ?? 8192,

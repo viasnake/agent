@@ -50,7 +50,7 @@ test(
       const origin = `http://${host}`;
       const session = await app.inject({
         url: "/api/session",
-        headers: { host },
+        headers: { host, origin },
       });
       const csrf = session.json().csrf;
       const headers = {

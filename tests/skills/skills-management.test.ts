@@ -24,11 +24,10 @@ test("Skills management protects HTTP mutations, publishes complete imports and 
   const f = await fixture([], { root: s.root, skills: s.loader });
   const server = await createServer(f.service);
   try {
-    const host = { host: "127.0.0.1:8080" };
+    const host = { host: "127.0.0.1:8080", origin: "http://127.0.0.1:8080" };
     const session = await server.inject({ url: "/api/session", headers: host });
     const headers = {
       ...host,
-      origin: "http://127.0.0.1:8080",
       cookie: session.headers["set-cookie"]!.toString().split(";")[0]!,
       "x-csrf-token": session.json().csrf,
     };

@@ -157,19 +157,16 @@ export async function createServer(
         "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
       );
     if (request.url === "/healthz") return;
+    const { host, origin } = request.headers;
     if (
-      !hosts.has(request.headers.host ?? "") ||
-      (request.headers.origin && !allowedOrigins.has(request.headers.origin))
+      !hosts.has(host ?? "") ||
+      (origin !== undefined &&
+        (!allowedOrigins.has(origin) || new URL(origin).host !== host))
     )
       throw new AppError(403, "接続先または Origin が許可されていません");
-    if (
-      request.method !== "GET" &&
-      request.method !== "HEAD" &&
-      !allowedOrigins.has(request.headers.origin ?? "")
-    )
-      throw new AppError(403, "Origin の確認が必要です");
     const route = request.routeOptions.url;
     if (!route?.startsWith("/api/")) return;
+    if (!origin) throw new AppError(403, "Origin の確認が必要です");
     if (
       request.headers["sec-fetch-site"] !== undefined ||
       request.headers["sec-fetch-dest"] !== undefined
@@ -177,7 +174,7 @@ export async function createServer(
       throw new AppError(403, "管理アプリから操作してください");
     if (route === "/api/session") return;
     const session = sessions.get(request.cookies.agent_session ?? "");
-    if (!session || session.expires < Date.now())
+    if (!session || session.expires <= Date.now())
       return reply.code(401).send({
         code: "session_expired",
         error: "接続が切れました。再接続してください",
@@ -241,7 +238,6 @@ export async function createServer(
     {
       websocket: true,
       preValidation: async (request) => {
-        const origin = request.headers.origin;
         const session = sessions.get(request.cookies.agent_session ?? "");
         const protocols = request.headers["sec-websocket-protocol"]
           ?.split(",")
@@ -249,9 +245,6 @@ export async function createServer(
         if (
           closing ||
           !request.ws ||
-          !origin ||
-          !allowedOrigins.has(origin) ||
-          new URL(origin).host !== request.headers.host ||
           !session ||
           session.expires <= Date.now() ||
           protocols?.length !== 2 ||
