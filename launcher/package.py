@@ -78,16 +78,21 @@ def smoke_test(cli, home):
     if os.name == "nt":
         env["ProgramFiles"] = str(home)
     run(cli, "status", env=env)
-    # Hosted runners do not necessarily expose nested hardware virtualization.
     probe = subprocess.run([cli, "doctor"], env=env, capture_output=True, timeout=240)
     sys.stdout.buffer.write(probe.stdout + probe.stderr)
-    if probe.returncode and b" probe:" not in probe.stderr:
+    # macOS runners without nested virtualization can only run the TCG check.
+    if probe.returncode and not (
+        sys.platform == "darwin" and b"HV_UNSUPPORTED" in probe.stderr
+    ):
         probe.check_returncode()
     for runtime in home.rglob("qemu-portable-*"):
         if not runtime.is_dir():
             continue
         suffix = ".exe" if os.name == "nt" else ""
         run(runtime / "bin" / ("qemu-img" + suffix), "--version")
+        if not probe.returncode:
+            # Doctor already created a virtio NIC and shut down via QMP.
+            continue
         arm = "arm64" in runtime.name
         system = "qemu-system-aarch64" if arm else "qemu-system-x86_64"
         run(runtime / "bin" / (system + suffix), "-L", runtime / "share/qemu",

@@ -102,6 +102,10 @@ impl Qemu {
             .args([
                 "-S",
                 "-nodefaults",
+                "-netdev",
+                "user,id=probe,restrict=on",
+                "-device",
+                "virtio-net-pci,netdev=probe",
                 "-serial",
                 "none",
                 "-mon",
