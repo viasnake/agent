@@ -80,7 +80,7 @@ def smoke_test(cli, home):
     run(cli, "status", env=env)
     # Hosted runners do not necessarily expose nested hardware virtualization.
     probe = subprocess.run([cli, "doctor"], env=env, capture_output=True, timeout=240)
-    print(probe.stdout.decode(errors="replace"), probe.stderr.decode(errors="replace"))
+    sys.stdout.buffer.write(probe.stdout + probe.stderr)
     if probe.returncode and b" probe:" not in probe.stderr:
         probe.check_returncode()
     for runtime in home.rglob("qemu-portable-*"):
