@@ -14,7 +14,8 @@ use ureq::{
     tls::{RootCerts, TlsConfig, TlsProvider},
 };
 
-struct Image<'a> {
+struct Download<'a> {
+    label: &'a str,
     size: u64,
     hash: &'a str,
 }
@@ -22,11 +23,13 @@ struct Image<'a> {
 pub fn fedora(home: &Path, arch: &str, report: &dyn Fn(&str)) -> Result<PathBuf> {
     // Fedora-Cloud-45-1.4-<arch>-CHECKSUM
     let image = match arch {
-        "x86_64" => Image {
+        "x86_64" => Download {
+            label: "Fedora Cloud",
             size: 606732288,
             hash: "50bdc5e70f6a24f540932d15411c1c6ae9fcfa40fb990d876d83c5cc823b2ad0",
         },
-        "aarch64" => Image {
+        "aarch64" => Download {
+            label: "Fedora Cloud",
             size: 596705280,
             hash: "1632acc8bc14d45b6c9596a0acc71b070d3748d1abdcf1a519be5c983bb0286c",
         },
@@ -45,7 +48,18 @@ pub fn fedora(home: &Path, arch: &str, report: &dyn Fn(&str)) -> Result<PathBuf>
     let suffix = format!("/pub/fedora/linux/releases/45/Cloud/{arch}/images/{name}");
     let primary = format!("https://dl.fedoraproject.org{suffix}");
     let mirror = format!("https://download.fedoraproject.org{suffix}");
-    let client = Agent::config_builder()
+    report(&format!("Downloading {name}"));
+    image.download(
+        &client(),
+        &path,
+        &[&primary, &mirror, &primary, &mirror],
+        report,
+    )?;
+    Ok(path)
+}
+
+fn client() -> Agent {
+    Agent::config_builder()
         .https_only(true)
         .max_redirects(6)
         .tls_config(
@@ -55,18 +69,92 @@ pub fn fedora(home: &Path, arch: &str, report: &dyn Fn(&str)) -> Result<PathBuf>
                 .build(),
         )
         .build()
-        .new_agent();
-    report(&format!("Downloading {name}"));
-    image.download(
-        &client,
-        &path,
-        &[&primary, &mirror, &primary, &mirror],
-        report,
-    )?;
-    Ok(path)
+        .new_agent()
 }
 
-impl Image<'_> {
+// These exact archives contain regular files only. Verify the whole archive
+// before handing it to the OS extractor. No npm scripts are involved.
+pub fn qemu(home: &Path, arch: &str, report: &dyn Fn(&str)) -> Result<PathBuf> {
+    let (platform, size, hash) = match (std::env::consts::OS, arch) {
+        ("windows", "x86_64") => (
+            "win32-x64",
+            90162384,
+            "361248f52f47a49f659a3c9aadf44d739309dfefc60b956cd0d5b8e96c506f7c",
+        ),
+        ("macos", "aarch64") => (
+            "darwin-arm64",
+            27981305,
+            "557d445e5c371f5490ae5288f7a289a71720becea5a0a93d63ea7cb8368b6d5d",
+        ),
+        ("macos", "x86_64") => (
+            "darwin-x64",
+            29025583,
+            "b71357f30e4824a2573f4a5705c1c97145f4c9307ef6c2ce2245dd905320b776",
+        ),
+        _ => bail!("unsupported QEMU host"),
+    };
+    let package = format!("qemu-portable-{platform}");
+    let name = format!("{package}-0.2.1");
+    let root = home.join(&name);
+    if absent(&root)? {
+        let url = format!("https://registry.npmjs.org/{package}/-/{name}.tgz");
+        report("QEMU をダウンロードしています");
+        let stage = tempfile::tempdir_in(home)?;
+        let archive = stage.path().join("qemu.tgz");
+        Download {
+            label: "QEMU",
+            size,
+            hash,
+        }
+        .download(&client(), &archive, &[&url, &url], report)?;
+        report("QEMU を展開しています");
+        unpack(stage, &root, arch)?;
+    }
+    check_runtime(&root, arch)?;
+    Ok(root)
+}
+
+fn unpack(stage: tempfile::TempDir, root: &Path, arch: &str) -> Result<()> {
+    let tar = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("SystemRoot").context("missing SystemRoot")?)
+            .join("System32/tar.exe")
+    } else {
+        PathBuf::from("/usr/bin/tar")
+    };
+    let output = crate::host::command(&tar)
+        .env_remove("TAR_OPTIONS")
+        .current_dir(stage.path())
+        .args(["-xzf", "qemu.tgz", "--strip-components=1"])
+        .output()
+        .context("extract QEMU")?;
+    ensure!(
+        output.status.success(),
+        "extract QEMU: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::remove_file(stage.path().join("qemu.tgz"))?;
+    check_runtime(stage.path(), arch)?;
+    crate::storage::publish(stage, root)
+}
+
+fn check_runtime(root: &Path, arch: &str) -> Result<()> {
+    crate::storage::directory(root)?;
+    let bin = root.join("bin");
+    crate::storage::directory(&bin)?;
+    for name in [format!("qemu-system-{arch}"), "qemu-img".to_owned()] {
+        regular(&bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))?;
+    }
+    let data = root.join("share/qemu");
+    if arch == "aarch64" {
+        regular(&data.join("edk2-aarch64-code.fd"))?;
+        regular(&data.join("edk2-arm-vars.fd"))?;
+    } else {
+        regular(&data.join("bios-256k.bin"))?;
+    }
+    Ok(())
+}
+
+impl Download<'_> {
     fn download(
         &self,
         client: &Agent,
@@ -85,13 +173,14 @@ impl Image<'_> {
             };
             ensure!(
                 offset <= self.size,
-                "invalid partial image, review {}",
+                "invalid partial file, review {}",
                 partial.display()
             );
             if offset < self.size {
                 if i > 0 {
                     report(&format!(
-                        "Retrying Fedora download ({}/{}) after {last}",
+                        "Retrying {} download ({}/{}) after {last}",
+                        self.label,
                         i + 1,
                         urls.len()
                     ));
@@ -124,12 +213,12 @@ impl Image<'_> {
                 }
             }
             if digest(&partial)? == self.hash {
-                ensure!(absent(path)?, "cached image already exists");
+                ensure!(absent(path)?, "download destination already exists");
                 fs::rename(&partial, path)?;
                 return Ok(());
             }
             fs::remove_file(&partial)?;
-            last = anyhow::anyhow!("Fedora SHA-256 mismatch, discarded partial image");
+            last = anyhow::anyhow!("{} SHA-256 mismatch, discarded partial file", self.label);
         }
         Err(last)
     }
@@ -182,7 +271,7 @@ impl Image<'_> {
             received += count as u64;
             let percent = 100 * received / self.size;
             if previous != Some(percent) {
-                report(&format!("Fedora Cloud  {percent}%"));
+                report(&format!("{}  {percent}%", self.label));
                 previous = Some(percent);
             }
         }
@@ -207,7 +296,8 @@ mod tests {
         let path = home.path().join("disk.qcow2");
         let partial = path.with_added_extension("part");
         let hash = format!("{:x}", Sha256::digest(b"abcdefgh"));
-        let image = Image {
+        let image = Download {
+            label: "Fedora Cloud",
             size: 8,
             hash: &hash,
         };
@@ -241,6 +331,43 @@ mod tests {
         fs::write(&partial, "abc")?;
         download("200 OK\r\nContent-Length: 8\r\n\r\nabcdefgh", true)?;
         assert_eq!(fs::read(path)?, b"abcdefgh");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publish_only_complete_qemu_packages() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let files = home.path().join("package");
+        fs::create_dir_all(files.join("bin"))?;
+        fs::create_dir_all(files.join("share/qemu"))?;
+        let dest = home.path().join("runtime");
+        let extract = || -> Result<()> {
+            let stage = tempfile::tempdir_in(home.path())?;
+            let status = std::process::Command::new("/usr/bin/tar")
+                .current_dir(home.path())
+                .arg("-czf")
+                .arg(stage.path().join("qemu.tgz"))
+                .arg("package")
+                .status()?;
+            ensure!(status.success(), "create test package");
+            unpack(stage, &dest, "aarch64")
+        };
+        for name in [
+            "bin/qemu-system-aarch64",
+            "bin/qemu-img",
+            "share/qemu/edk2-aarch64-code.fd",
+        ] {
+            fs::write(files.join(name), "test")?;
+        }
+        assert!(extract().is_err());
+        assert!(absent(&dest)?);
+        fs::write(files.join("share/qemu/edk2-arm-vars.fd"), "test")?;
+        extract()?;
+        assert!(absent(&dest.join("qemu.tgz"))?);
+        assert!(extract().is_err());
+        check_runtime(&dest, "aarch64")?;
+        assert!(check_runtime(&dest, "x86_64").is_err());
         Ok(())
     }
 

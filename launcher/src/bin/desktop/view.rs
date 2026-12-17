@@ -212,6 +212,7 @@ impl App {
         } else {
             ui.heading("仮想マシンを作成");
             ui.label("システム用 32 GiB、データ用 100 GiB の仮想ディスクを作成します。");
+            ui.weak("QEMU がない場合は、動作確認または VM 作成時に自動でダウンロードします。");
             ui.separator();
             self.resources(ui, true);
             let reserved = (3000..4000).contains(&self.resources.port);
