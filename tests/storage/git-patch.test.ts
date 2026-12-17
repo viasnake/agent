@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { patchLines } from "../../web/workspace/git-patch.js";
+import { patchLines } from "../client/workspace/git-patch.js";
 
 test("Git patch lines keep old and new numbers across additions, deletions and multiple hunks", () => {
   assert.deepEqual(

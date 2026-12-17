@@ -1,4 +1,4 @@
-import type { ModelOptions } from "../../src/api/contracts.js";
+import type { ModelOptions } from "../../../src/api/contracts.js";
 
 export function modelChoiceId(modelId: string, model?: string) {
   return JSON.stringify([modelId, model]);

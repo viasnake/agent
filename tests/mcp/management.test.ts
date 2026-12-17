@@ -506,7 +506,9 @@ test("OAuth uses PKCE and browser-bound one-time state, refreshes, reauthenticat
           "sec-fetch-site": "cross-site",
         },
       });
-      assert.equal(result.statusCode, desktop ? 200 : 302, result.body);
+      assert.equal(result.statusCode, 200, result.body);
+      assert.match(result.body, /管理アプリに戻り/);
+      assert.equal(result.headers.location, undefined);
       assert.equal(
         (
           await app.inject({

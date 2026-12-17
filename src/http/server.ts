@@ -152,15 +152,13 @@ export async function createServer(
     closing = true;
   });
   app.addHook("onRequest", async (request, reply) => {
-    const terminalPage = request.url.split("?", 1)[0] === "/terminal";
     reply
       .header("X-Content-Type-Options", "nosniff")
       .header("Referrer-Policy", "no-referrer")
       .header("Cache-Control", "no-store")
       .header(
         "Content-Security-Policy",
-        // The terminal renderer generates style elements for its character grid.
-        `default-src 'none'; script-src 'self'; style-src 'self'${terminalPage ? " 'unsafe-inline'" : ""}; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'`,
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
       );
     if (request.url === "/healthz") return;
     if (
@@ -176,7 +174,7 @@ export async function createServer(
       throw new AppError(403, "Origin の確認が必要です");
     const site = request.headers["sec-fetch-site"];
     if (
-      (request.url.startsWith("/api/") || terminalPage) &&
+      request.url.startsWith("/api/") &&
       site &&
       site !== "same-origin" &&
       site !== "none"
@@ -221,7 +219,7 @@ export async function createServer(
   app.get("/healthz", async (_request, reply) =>
     reply.code(service.healthy() ? 200 : 503).send({ ok: service.healthy() }),
   );
-  // The local page establishes a CSRF session without user credentials.
+  // The native client establishes a CSRF session without user credentials.
   app.get("/api/session", async (request, reply) => {
     for (const [token, session] of sessions)
       if (session.expires < Date.now()) sessions.delete(token);
@@ -303,38 +301,17 @@ export async function createServer(
     preCompressed: true,
     cacheControl: false,
   });
-  for (const name of [
-    "app.js",
-    "style.css",
-    "bootstrap.css",
-    "terminal.js",
-    "terminal.css",
-  ]) {
+  for (const name of ["app.js", "style.css"]) {
     app.get("/" + name, async (_request, reply) =>
       reply
         .header("Cache-Control", "private, no-cache")
         .sendFile(name, webRoot),
     );
   }
-  app.get<{ Params: { name: string } }>(
-    "/chunks/:name",
-    async (request, reply) => {
-      const { name } = request.params;
-      if (!/^[A-Z0-9]+\.js$/.test(name)) return reply.callNotFound();
-      return reply
-        .header("Cache-Control", "private, max-age=31536000, immutable")
-        .sendFile("chunks/" + name, webRoot);
-    },
+  app.get("/", async (_request, reply) =>
+    reply
+      .type("text/html; charset=utf-8")
+      .send(await readFile(webRoot + "index.html")),
   );
-  for (const [path, name] of [
-    ["/", "index.html"],
-    ["/terminal", "terminal.html"],
-  ] as const) {
-    app.get(path, async (_request, reply) =>
-      reply
-        .type("text/html; charset=utf-8")
-        .send(await readFile(webRoot + name)),
-    );
-  }
   return app;
 }

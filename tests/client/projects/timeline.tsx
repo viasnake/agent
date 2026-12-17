@@ -3,7 +3,7 @@ import type {
   ProjectPost,
   TimelinePage,
   PendingQuestion,
-} from "../../src/api/contracts.js";
+} from "../../../src/api/contracts.js";
 import { ProjectTeamStatus } from "./team.js";
 import { ProjectLink } from "./link.js";
 import {

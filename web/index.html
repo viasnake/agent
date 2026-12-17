@@ -3,13 +3,41 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta name="color-scheme" content="light dark" />
-    <title>Agent</title>
-    <link rel="stylesheet" href="/bootstrap.css" />
+    <meta name="color-scheme" content="dark" />
+    <title>接続診断 · Agent</title>
     <link rel="stylesheet" href="/style.css" />
     <script type="module" src="/app.js"></script>
   </head>
   <body>
-    <div id="root"></div>
+    <main>
+      <header>
+        <svg
+          aria-hidden="true"
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+        >
+          <rect x="2" y="3" width="20" height="7" rx="2" />
+          <rect x="2" y="14" width="20" height="7" rx="2" />
+          <path d="M6 6.5h2m-2 11h2" />
+        </svg>
+        Agent
+      </header>
+      <h1>接続診断</h1>
+      <p role="status">応答を確認しています</p>
+      <dl>
+        <div>
+          <dt>応答時間</dt>
+          <dd id="latency">—</dd>
+        </div>
+        <div>
+          <dt>確認時刻</dt>
+          <dd id="time">—</dd>
+        </div>
+      </dl>
+    </main>
   </body>
 </html>

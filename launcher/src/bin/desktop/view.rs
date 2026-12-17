@@ -1,4 +1,4 @@
-use super::{Action, App, Login, Tab, login, setup, theme};
+use super::{Action, AfterStop, App, Login, Tab, login, setup, theme};
 use eframe::egui::{self, Align, Button, Frame, Layout, Margin, RichText, Stroke, Ui, vec2};
 
 fn content_width(ui: &Ui) -> f32 {
@@ -211,8 +211,11 @@ impl App {
             self.sessions.show_setup(ui.ctx(), config);
         }
         if let Some(action) = self.pending.clone() {
+            let stopping = action == Action::Stop;
+            let enabled =
+                enabled || (stopping && !self.busy && !self.checking && self.sessions.can_stop());
             let dialog = theme::modal(ui.ctx(), "confirm").show(ui.ctx(), |ui| {
-                ui.set_width(420.);
+                ui.set_width(if stopping { 500. } else { 420. });
                 theme::form(ui);
                 theme::title(
                     ui,
@@ -221,10 +224,16 @@ impl App {
                         Action::Update { hot: false } => "通常の更新を実行しますか？",
                         Action::Update { hot: true } => "アプリのみ更新しますか？",
                         Action::Restore(_) => "バックアップを復元しますか？",
-                        _ => "VM を停止しますか？",
+                        Action::DeleteBackup(_) => "バックアップを削除しますか？",
+                        _ => "VM を停止して終了しますか？",
                     },
                 );
-                if let Action::Restore(name) = &action {
+                if let Action::DeleteBackup(info) = &action {
+                    ui.strong(&info.name);
+                    ui.label("このバックアップは元に戻せません。現在の VM は残ります。");
+                } else if stopping {
+                    ui.label("実行中の作業とターミナルが停止します。\n管理アプリを閉じると未送信の下書きは失われます。");
+                } else if let Action::Restore(name) = &action {
                     ui.label(name);
                 } else if let Action::Update { hot } = action {
                     ui.label(if hot {
@@ -237,13 +246,18 @@ impl App {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let run = match action {
-                        Action::Stop => theme::danger(ui, enabled, "VM を停止"),
+                        Action::Stop => theme::danger(ui, enabled, "停止して終了"),
+                        Action::DeleteBackup(_) => theme::danger(ui, enabled, "削除"),
                         Action::Restart => theme::danger(ui, enabled, "再起動"),
                         Action::Restore(_) => theme::primary(ui, enabled, "復元"),
                         _ => theme::primary(ui, enabled, "更新"),
                     };
-                    if run.clicked() {
+                    let maintain = stopping && ui.add_enabled(enabled, Button::new("停止して保守を続ける")).clicked();
+                    if run.clicked() || maintain {
                         self.pending = None;
+                        if stopping {
+                            self.after_stop = Some(if maintain { AfterStop::Maintenance } else { AfterStop::Exit });
+                        }
                         self.run(ui.ctx(), Some(action), false);
                     }
                     if ui.add(theme::quiet("キャンセル")).clicked() {
@@ -277,7 +291,7 @@ impl App {
                 if ui.button("再起動…").clicked() {
                     self.pending = Some(Action::Restart);
                 }
-                if theme::danger(ui, true, "停止…").clicked() {
+                if theme::danger(ui, true, "停止して終了…").clicked() {
                     self.pending = Some(Action::Stop);
                 }
             } else if configured {
@@ -414,7 +428,7 @@ impl App {
                 self.run(ui.ctx(), Some(Action::Logs), false);
             }
             if ui
-                .add_enabled(free && running, theme::quiet("Web GUI（デバッグ用）"))
+                .add_enabled(free && running, theme::quiet("接続診断を開く"))
                 .clicked()
             {
                 self.run(ui.ctx(), None, true);
@@ -439,6 +453,9 @@ impl App {
         ));
         ui.separator();
         section(ui, "バックアップ", |ui| {
+            if running && ui.add_enabled(free, Button::new("VM を停止…")).clicked() {
+                self.pending = Some(Action::Stop);
+            }
             if exists
                 && !running
                 && ui
@@ -449,27 +466,36 @@ impl App {
             }
         });
         if running {
-            ui.weak("VM の停止後に作成できます。");
+            ui.weak("作成・削除には「停止して保守を続ける」を選びます。");
         } else {
-            ui.label("認証情報を含みます。暗号化されません。");
+            ui.weak("認証情報を含みます。暗号化されません。");
         }
         if let Some(vm) = &self.overview {
-            if vm.backups.is_empty() && !exists {
-                ui.weak("バックアップはありません。");
+            if vm.invalid_backups > 0 {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!(
+                        "内容を確認できないバックアップが {} 件あります。",
+                        vm.invalid_backups
+                    ),
+                );
             }
-            if !vm.backups.is_empty() {
-                egui::CollapsingHeader::new("保存済みのバックアップ")
-                    .default_open(!exists)
-                    .show(ui, |ui| {
-                        for name in &vm.backups {
-                            ui.horizontal(|ui| {
-                                ui.label(name);
-                                if !exists && ui.button("復元…").clicked() {
-                                    self.pending = Some(Action::Restore(name.clone()));
-                                }
-                            });
+            if vm.backups.is_empty() {
+                ui.weak("利用できるバックアップはありません。");
+            }
+            for backup in &vm.backups {
+                ui.horizontal(|ui| {
+                    ui.label(&backup.name);
+                    ui.weak(format!("{:.2} GiB", backup.bytes as f64 / 1073741824.));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if theme::danger(ui, free && !running, "削除…").clicked() {
+                            self.pending = Some(Action::DeleteBackup(backup.clone()));
+                        }
+                        if !exists && ui.add_enabled(free, Button::new("復元…")).clicked() {
+                            self.pending = Some(Action::Restore(backup.name.clone()));
                         }
                     });
+                });
             }
         }
     }
@@ -552,12 +578,16 @@ impl App {
         }
         ui.separator();
         section(ui, "管理アプリ", |ui| {
-            if ui.button("管理アプリを終了").clicked() {
+            if ui
+                .button(if running {
+                    "VM を停止して終了…"
+                } else {
+                    "終了"
+                })
+                .clicked()
+            {
                 self.quit(ui.ctx());
             }
         });
-        if running {
-            ui.weak("終了しても VM は動き続けます。");
-        }
     }
 }

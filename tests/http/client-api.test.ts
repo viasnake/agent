@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { api, ApiError, sendMessage, setCsrf } from "../../web/api/client.js";
+import { api, ApiError, sendMessage, setCsrf } from "../client/api/client.js";
 
 test("concurrent expired browser requests share reconnection and keep their original mutation bodies", async (t) => {
   setCsrf("expired");

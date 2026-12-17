@@ -6,7 +6,6 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { basename } from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress, constants, gzip } from "node:zlib";
 import { build } from "esbuild";
@@ -24,37 +23,16 @@ if (process.argv.includes("--clean")) {
   await copyWorkerAssets("dist");
   await mkdir("dist/web", { recursive: true });
   await build({
-    entryPoints: [
-      "web/app.tsx",
-      "web/terminal/terminal.ts",
-      "web/terminal/terminal.css",
-    ],
-    entryNames: "[name]",
+    entryPoints: ["web/app.ts"],
     outdir: "dist/web",
     bundle: true,
-    splitting: true,
-    chunkNames: "chunks/[hash]",
     format: "esm",
     platform: "browser",
     target: "es2023",
     minify: true,
-    legalComments: "eof",
-    define: { "process.env.NODE_ENV": '"production"' },
   });
-  await copyFile(
-    "node_modules/bootstrap/dist/css/bootstrap.min.css",
-    "dist/web/bootstrap.css",
-  );
-  await copyFile(
-    "node_modules/bootstrap/LICENSE",
-    "dist/web/bootstrap.LICENSE",
-  );
-  for (const name of [
-    "index.html",
-    "styles/style.css",
-    "terminal/terminal.html",
-  ])
-    await copyFile(`web/${name}`, `dist/web/${basename(name)}`);
+  for (const name of ["index.html", "style.css"])
+    await copyFile(`web/${name}`, `dist/web/${name}`);
 
   // Compress public assets once per build, never on an API or event stream.
   const br = promisify(brotliCompress);

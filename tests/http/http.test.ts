@@ -81,13 +81,12 @@ test("only public assets negotiate compression and revalidate by representation"
     assert.deepEqual(plain.rawPayload, js);
     await mkdir(join(root, "chunks"));
     await writeFile(join(root, "chunks/ABCD1234.js"), js);
-    const chunk = await get("/chunks/ABCD1234.js", "br");
-    assert.equal(
-      chunk.headers["cache-control"],
-      "private, max-age=31536000, immutable",
-    );
-    assert.deepEqual(chunk.rawPayload, js);
     for (const url of [
+      "/chunks/ABCD1234.js",
+      "/bootstrap.css",
+      "/terminal",
+      "/terminal.js",
+      "/terminal.css",
       "/app.js.br",
       "/chunks/ABCD1234.js.gz",
       "/chunks/..%2Fapp.js",

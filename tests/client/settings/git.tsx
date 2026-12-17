@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { GitIdentity } from "../../src/api/contracts.js";
+import type { GitIdentity } from "../../../src/api/contracts.js";
 import { api, ApiError } from "../api/client.js";
 import { useNotify } from "../components/notifications.js";
 

@@ -1,4 +1,4 @@
-import type { View, HistoryPage } from "../../src/api/contracts.js";
+import type { View, HistoryPage } from "../../../src/api/contracts.js";
 export type {
   View,
   Files,
@@ -6,7 +6,7 @@ export type {
   HistoryResults,
   SearchResults,
   ModelOptions,
-} from "../../src/api/contracts.js";
+} from "../../../src/api/contracts.js";
 export type Conversation = View["conversation"];
 export type Entry = View["transcript"][number];
 export type Message = Entry["messages"][number];

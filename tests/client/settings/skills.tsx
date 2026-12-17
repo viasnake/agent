@@ -6,7 +6,7 @@ import type {
   SkillDetail,
   SkillImport,
   SkillsManagement,
-} from "../../src/api/contracts.js";
+} from "../../../src/api/contracts.js";
 
 const fileLimit = 256 * 1024;
 const importLimit = 4 * 1024 * 1024;

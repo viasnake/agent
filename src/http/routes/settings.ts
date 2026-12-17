@@ -154,19 +154,17 @@ export function registerSettings(app: FastifyInstance, service: AgentService) {
         code: z.string().min(1).max(4096),
       })
       .parse(request.query);
-    const desktop = await service.remote.finish(
+    await service.remote.finish(
       query.state,
       query.code,
       request.cookies.agent_oauth ?? "",
       request.headers.host ?? "",
     );
     reply.clearCookie("agent_oauth", { path: "/oauth/callback" });
-    if (desktop)
-      return reply
-        .type("text/plain; charset=utf-8")
-        .send(
-          "認証が完了しました。管理アプリに戻り、設定を再読み込みしてください。",
-        );
-    return reply.redirect("/?settings=mcp&authorized=1");
+    return reply
+      .type("text/plain; charset=utf-8")
+      .send(
+        "認証が完了しました。管理アプリに戻り、設定を再読み込みしてください。",
+      );
   });
 }

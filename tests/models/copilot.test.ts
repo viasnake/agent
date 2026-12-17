@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { githubCopilotProvider } from "@earendil-works/pi-ai/providers/github-copilot";
 import { fixture, until } from "../fixtures/support.js";
 import { settingsInput } from "../../src/config/settings.js";
-import { modelChoices } from "../../web/api/model-choices.js";
+import { modelChoices } from "../client/api/model-choices.js";
 import { createServer } from "../../src/http/server.js";
 
 const chatModels = githubCopilotProvider()

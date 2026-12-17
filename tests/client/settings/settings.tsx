@@ -2,7 +2,7 @@ import type {
   ModelLogin,
   PublicSettings,
   SettingsInput,
-} from "../../src/api/contracts.js";
+} from "../../../src/api/contracts.js";
 import { AutoModelSettings } from "./auto-model.js";
 import {
   SettingsToolbar,

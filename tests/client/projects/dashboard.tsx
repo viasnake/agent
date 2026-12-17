@@ -1,7 +1,7 @@
 import type {
   PortfolioPost,
   DashboardRow as ProjectRow,
-} from "../../src/api/contracts.js";
+} from "../../../src/api/contracts.js";
 import { ProjectLink, followLink } from "./link.js";
 import { SessionSearchResults } from "../chat/search.js";
 import type { MemorySource } from "../settings/memory.js";

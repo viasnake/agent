@@ -73,6 +73,12 @@ enum Tab {
     Settings,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AfterStop {
+    Exit,
+    Maintenance,
+}
+
 enum Event {
     #[cfg(any(windows, target_os = "macos"))]
     Menu(String),
@@ -106,6 +112,7 @@ struct App {
     failed: bool,
     login: Login,
     login_error: Option<String>,
+    after_stop: Option<AfterStop>,
     quitting: bool,
 }
 
@@ -136,6 +143,7 @@ impl App {
             failed: false,
             login_error: None,
             login: Login::Off,
+            after_stop: None,
             quitting: false,
         }
     }
@@ -267,12 +275,16 @@ impl App {
         self.overview = Some(next);
     }
 
-    fn run(&mut self, ctx: &egui::Context, action: Option<Action>, debug: bool) {
-        if !self.initial && action.is_none() && !debug {
+    fn run(&mut self, ctx: &egui::Context, action: Option<Action>, diagnostics: bool) {
+        if !self.initial && action.is_none() && !diagnostics {
             self.check(ctx, false);
             return;
         }
-        if self.busy || self.checking || self.sessions.pending() {
+        if self.busy
+            || self.checking
+            || (self.sessions.pending()
+                && !(action == Some(Action::Stop) && self.sessions.can_stop()))
+        {
             return;
         }
         if matches!(
@@ -297,6 +309,7 @@ impl App {
             Some(Action::Restart) => "再起動中",
             Some(Action::Update { .. }) => "更新中",
             Some(Action::Backup) => "作成中",
+            Some(Action::DeleteBackup(_)) => "削除中",
             Some(Action::Restore(_)) => "復元中",
             Some(Action::Resize { .. }) => "保存中",
             _ => "確認中",
@@ -307,8 +320,9 @@ impl App {
             Some(Action::Doctor) => "動作を確認しています",
             Some(Action::Logs) => "ログを取得しています",
             Some(Action::Resize { .. }) => "リソースを変更しています",
-            None if !debug => "仮想マシンを確認しています",
+            None if !diagnostics => "仮想マシンを確認しています",
             Some(Action::Backup) => "バックアップを作成しています",
+            Some(Action::DeleteBackup(_)) => "バックアップを削除しています",
             Some(Action::Restore(_)) => "バックアップを検証・復元しています",
             Some(Action::Stop | Action::Restart) => "VM の停止を待っています",
             Some(Action::Init(_)) => "仮想化を確認しています",
@@ -327,11 +341,14 @@ impl App {
             };
             let result = Launcher::open().map(|launcher| {
                 let mut result = Ok(String::new());
-                if debug {
-                    result = launcher.open_debug().map(|_| String::new());
+                if diagnostics {
+                    result = launcher.open_diagnostics().map(|_| String::new());
                 } else if let Some(action) = action {
                     let messages = std::cell::RefCell::new(Vec::new());
-                    let log = matches!(action, Action::Doctor | Action::Logs | Action::Backup);
+                    let log = matches!(
+                        action,
+                        Action::Doctor | Action::Logs | Action::DeleteBackup(_)
+                    );
                     let run = launcher.run(action, false, &|text| {
                         if log {
                             messages.borrow_mut().push(text.to_owned());
@@ -362,9 +379,38 @@ impl App {
     }
 
     fn quit(&mut self, ctx: &egui::Context) {
-        if !self.busy && !self.sessions.writing() {
+        if self.busy {
+            return;
+        }
+        if self.overview.as_ref().is_some_and(|v| v.running)
+            || !agent_launcher::vm_running().is_ok_and(|v| !v)
+        {
+            self.show(ctx);
+            self.pending = Some(Action::Stop);
+        } else if !self.sessions.writing() {
             self.quitting = true;
             ctx.send_viewport_cmd(Window::Close);
+        }
+    }
+
+    fn stopped(&mut self, ctx: &egui::Context) {
+        let Some(next) = self.after_stop.take() else {
+            return;
+        };
+        if self.failed {
+            self.output = format!("VM の停止を確認できませんでした。\n{}", self.output);
+            return;
+        }
+        if !self.overview.as_ref().is_some_and(|v| !v.running) {
+            self.failed = true;
+            self.output = "VM の停止を確認できませんでした。".into();
+            self.tab = Tab::Vm;
+            self.show(ctx);
+        } else if next == AfterStop::Exit {
+            self.quitting = true;
+            ctx.send_viewport_cmd(Window::Close);
+        } else {
+            self.tab = Tab::Maintenance;
         }
     }
 
@@ -380,13 +426,9 @@ impl App {
                     self.run(ctx, Some(Action::Start), false);
                 }
             }
-            "restart" | "stop" if !self.busy => {
+            "restart" if !self.busy => {
                 self.show(ctx);
-                self.pending = Some(if id == "stop" {
-                    Action::Stop
-                } else {
-                    Action::Restart
-                });
+                self.pending = Some(Action::Restart);
             }
             _ => {
                 self.show(ctx);
@@ -409,15 +451,9 @@ impl eframe::App for App {
                 ctx.request_repaint_after(self.check_at - now);
             }
         }
-        if !self.quitting
-            && ctx.input(|i| i.viewport().close_requested())
-            && (self.has_tray() || self.busy || self.sessions.writing())
-        {
+        if !self.quitting && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(Window::CancelClose);
-            if self.has_tray() {
-                self.hidden = true;
-                ctx.send_viewport_cmd(Window::Visible(false));
-            }
+            self.quit(ctx);
         }
         while let Ok(event) = self.events.try_recv() {
             match event {
@@ -481,6 +517,7 @@ impl eframe::App for App {
                         self.sessions.refresh_now();
                     }
                     self.initial = false;
+                    self.stopped(ctx);
                     self.sync_tray();
                 }
             }
@@ -489,5 +526,37 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         self.render(ui);
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[test]
+    fn exit_requires_a_confirmed_stop_and_maintenance_keeps_the_window_open() {
+        let ctx = egui::Context::default();
+        for (running, failed, next, exit) in [
+            (true, false, AfterStop::Exit, false),
+            (false, true, AfterStop::Exit, false),
+            (false, false, AfterStop::Maintenance, false),
+            (false, false, AfterStop::Exit, true),
+        ] {
+            let mut app = App::state();
+            app.overview = Some(Overview {
+                config: None,
+                running,
+                backups: vec![],
+                invalid_backups: 0,
+                disk_bytes: 0,
+            });
+            app.failed = failed;
+            app.after_stop = Some(next);
+            app.stopped(&ctx);
+            assert_eq!(app.quitting, exit);
+            assert!(app.after_stop.is_none());
+            assert_eq!(app.tab == Tab::Maintenance, next == AfterStop::Maintenance);
+            assert_eq!(app.failed, failed || running);
+        }
     }
 }

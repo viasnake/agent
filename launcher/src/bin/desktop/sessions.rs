@@ -79,6 +79,9 @@ impl Sessions {
     pub fn pending(&self) -> bool {
         self.pending.is_some() || self.queued.is_some() || self.terminal.is_some()
     }
+    pub fn can_stop(&self) -> bool {
+        self.pending.is_none() && self.queued.is_none()
+    }
     pub fn writing(&self) -> bool {
         self.writing
     }
@@ -742,6 +745,7 @@ mod tests {
                 .unwrap(),
             ),
             backups: vec![],
+            invalid_backups: 0,
             disk_bytes: 42,
         };
         app.overview = Some(vm.clone());
@@ -789,6 +793,7 @@ mod tests {
             ),
             running: true,
             backups: vec![],
+            invalid_backups: 0,
             disk_bytes: 0,
         });
         app.tab = Tab::Sessions;

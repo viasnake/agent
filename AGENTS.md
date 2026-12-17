@@ -24,9 +24,10 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
 ## Host and deployment
 
 - `launcher/` contains the Rust CLI and desktop app. Both use the same VM
-  library and exclusive lock. User login startup is opt-in. Closing the app
-  never stops the VM. Use WHPX on Windows and HVF on macOS. Pin Fedora
-  image checksums per architecture. Keep guest initialization in `launcher/guest/`.
+  library and exclusive lock. User login startup is opt-in. Confirm shutdown on
+  desktop exit and wait for the VM to stop. Keep maintenance available offline.
+  Use WHPX on Windows and HVF on macOS. Pin Fedora image checksums per
+  architecture. Keep guest initialization in `launcher/guest/`.
   Only format a new, signature-free data disk matching both the expected virtio
   serial and VM marker. Never adopt unrelated disks or overwrite an existing VM.
 - Expose one loopback HTTP port. Manage the VM through virtio-serial.
@@ -192,6 +193,11 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
 
 ## Browser
 
+- Ship only the read-only connection diagnostics page. Keep the browser client
+  for API regression tests in tests/client, outside deployment archives.
+  Sessions, settings and the terminal belong to the desktop. Preserve the
+  browser handoff for provider authorization.
+
 - No login screen. Require exact loopback Host and Origin, Fetch Metadata,
   Strict cookies and CSRF. Never trust forwarding headers. The guest listens on
   0.0.0.0 behind QEMU's host loopback binding. Retry once only for explicit
@@ -199,8 +205,8 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
 - Keep one bounded manual PTY in work HOME under the verified launcher and
   cgroup. Bind WebSocket to same-origin CSRF. Drain on disconnect, expiry and
   shutdown before idle-only operations. Keep bytes out of transcripts, logs and history.
-- Keep Pi authoritative. Bundle React dependencies locally. Prefer assistant-ui
-  and Bootstrap 6 utilities, semantic colors and minimal CSS. Verify light and
+- Keep Pi authoritative. In the test client, bundle React locally. Prefer
+  assistant-ui and Bootstrap 6 utilities, semantic colors and minimal CSS. Verify light and
   dark modes, keyboard access, focus, labels and reduced motion. No raw Markdown
   HTML, remote images, unsafe links, client execution or cloud persistence.
 - Keep one session list. Prioritize decisions and reviewed results, keep

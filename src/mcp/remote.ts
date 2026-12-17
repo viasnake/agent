@@ -230,7 +230,6 @@ export class RemoteMcp {
         fetchFn: this.fetch(login.server),
       });
       if (result !== "AUTHORIZED") throw new Error();
-      return !!login.desktop;
     } catch {
       throw new AppError(
         400,

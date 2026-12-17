@@ -1,4 +1,4 @@
-import type { ProjectRow } from "../../src/api/contracts.js";
+import type { ProjectRow } from "../../../src/api/contracts.js";
 
 import { Disclosure, ProjectFiles, ReportNotes } from "./response.js";
 
