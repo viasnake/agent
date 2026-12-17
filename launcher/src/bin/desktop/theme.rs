@@ -109,3 +109,31 @@ pub fn dot(ui: &mut Ui, color: Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(8., 8.), egui::Sense::hover());
     ui.painter().circle_filled(r.center(), 3.5, color);
 }
+
+// A pointer refresh should not interrupt typing. Keyboard users retain focus
+// on the button they reached with Tab.
+pub fn refresh(ui: &mut Ui, enabled: bool, button: Button<'_>) -> egui::Response {
+    let id = ui.make_persistent_id("focus-before-refresh");
+    if !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+        let focused = ui.memory(|m| m.focused());
+        ui.data_mut(|d| d.insert_temp(id, focused));
+    }
+    let response = ui.add_enabled(enabled, button);
+    if response.clicked_by(egui::PointerButton::Primary)
+        && let Some(previous) = ui.data(|d| d.get_temp::<Option<egui::Id>>(id)).flatten()
+    {
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique("restore-focus"), Some(previous)));
+    }
+    response
+}
+
+pub fn restore_refresh_focus(ctx: &egui::Context) {
+    // TextEdit surrenders focus on clicks elsewhere during its own layout.
+    if let Some(id) = ctx
+        .data_mut(|d| d.remove_temp::<Option<egui::Id>>(egui::Id::unique("restore-focus")))
+        .flatten()
+    {
+        ctx.memory_mut(|m| m.request_focus(id));
+        ctx.request_repaint();
+    }
+}

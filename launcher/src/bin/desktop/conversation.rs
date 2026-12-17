@@ -9,6 +9,7 @@ pub(super) fn show(
     ui: &mut Ui,
     view: &View,
     draft: &mut String,
+    attachments: &[String],
     ready: bool,
     writing: bool,
 ) -> Option<Operation> {
@@ -84,7 +85,7 @@ pub(super) fn show(
                 ..Default::default()
             }))
             .show(ui, |ui| {
-                if let Some(input) = composer(ui, view, draft, ready, writing) {
+                if let Some(input) = composer(ui, view, draft, attachments, ready, writing) {
                     op = Some(input);
                 }
             });
@@ -94,8 +95,12 @@ pub(super) fn show(
         .stick_to_bottom(true)
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if view.cursor.is_some() {
-                ui.weak("直近の履歴を表示中。以前の履歴は Web GUI で確認できます。");
+            if let Some(cursor) = &view.cursor
+                && ui
+                    .add_enabled(ready, Button::new("以前の履歴を読み込む"))
+                    .clicked()
+            {
+                op = Some(Operation::Older(cursor.clone()));
             }
             let mut empty = true;
             for msg in view
@@ -114,7 +119,12 @@ pub(super) fn show(
             }
             if !view.progress.partial.is_empty() {
                 message(ui, false, true, &view.progress.partial, compact);
-            } else if empty && view.question().is_none() && c.status == Status::Idle && !archived {
+            } else if empty
+                && view.question().is_none()
+                && c.status == Status::Idle
+                && !archived
+                && view.model_configured
+            {
                 ui.weak("下の入力欄から最初の指示を送信できます。");
             }
             if let Some(p) = view.current_work() {
@@ -134,14 +144,22 @@ pub(super) fn show(
                         });
                         ui.label(&p.summary);
                     }
-                    if p.status == "delivered" {
-                        ui.weak("過去の成果物は Web GUI で確認できます。");
-                    }
                 }
             } else if let Some(result) = view.delivery() {
                 egui::CollapsingHeader::new("前の依頼の成果物")
                     .id_salt((c.id, result.revision, "previous"))
                     .show(ui, |ui| result_body(ui, result, compact));
+            }
+            if let Some(setup) = &view.setup
+                && !archived
+            {
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("Agent からの設定案");
+                    if theme::primary(ui, ready, "内容を確認").clicked() {
+                        op = Some(Operation::Configure(Some(setup.clone())));
+                    }
+                });
             }
             if let Some(q) = view.question() {
                 ui.add_space(4.);
@@ -221,19 +239,29 @@ fn composer(
     ui: &mut Ui,
     view: &View,
     draft: &mut String,
+    attachments: &[String],
     ready: bool,
     writing: bool,
 ) -> Option<Operation> {
     let c = &view.conversation;
     let mut op = None;
     if !view.model_configured {
-        ui.label("「モデル」で接続を選んでください。接続は「保守」→「Web GUI（デバッグ用）」で登録できます。");
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("モデルが未設定です");
+            if theme::primary(ui, ready, "接続を設定").clicked() {
+                op = Some(Operation::Configure(None));
+            }
+        });
     }
     let question = view.question();
     let model = if c.model_config_id.as_deref() == Some("auto") {
         "Auto"
     } else {
-        c.model.as_deref().unwrap_or("既定")
+        c.model.as_deref().unwrap_or(if view.model_configured {
+            "既定"
+        } else {
+            "選択"
+        })
     };
     let answer = question.is_some();
     let can_send = ready
@@ -242,6 +270,9 @@ fn composer(
         && (!answer || c.status == Status::Idle);
     let compact = ui.available_width() < 500.;
     let id = ui.make_persistent_id(("instruction", c.id, question.map(|q| q.entry_id)));
+    let shortcut_pressed = ready
+        && ui.memory(|m| m.has_focus(id))
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
     let border = if ui.memory(|m| m.has_focus(id)) {
         egui::Stroke::new(1.5, ui.visuals().hyperlink_color)
     } else {
@@ -254,7 +285,7 @@ fn composer(
         .corner_radius(8)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let input = ScrollArea::vertical()
+            ScrollArea::vertical()
                 .id_salt("draft")
                 .max_height(if compact { 54. } else { 88. })
                 .auto_shrink([false, true])
@@ -273,8 +304,7 @@ fn composer(
                             })
                             .char_limit(if answer { 2000 } else { 64000 }),
                     )
-                })
-                .inner;
+                });
             ui.horizontal(|ui| {
                 let shortcut = if cfg!(target_os = "macos") {
                     "Command + Enter"
@@ -287,7 +317,7 @@ fn composer(
                     None => format!("モデル   {model}  ▾"),
                 };
                 ui.allocate_ui_with_layout(
-                    vec2(width - if compact { 90. } else { 200. }, 30.),
+                    vec2((width - if compact { 160. } else { 330. }).max(76.), 30.),
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         if ui
@@ -303,6 +333,36 @@ fn composer(
                         }
                     },
                 );
+                let menu = if attachments.is_empty() {
+                    "操作 ▾".into()
+                } else {
+                    format!("添付 {} ▾", attachments.len())
+                };
+                ui.add_enabled_ui(ready, |ui| {
+                    ui.menu_button(menu, |ui| {
+                        for (label, action) in [
+                            ("ファイル・添付", Operation::Files),
+                            ("ターミナル", Operation::Terminal),
+                            ("モデル接続・作業設定", Operation::Configure(None)),
+                        ] {
+                            if !compact && matches!(action, Operation::Configure(_)) {
+                                continue;
+                            }
+                            if ui.button(label).clicked() {
+                                op = Some(action);
+                                ui.close();
+                            }
+                        }
+                    });
+                    if !compact
+                        && ui
+                            .button("設定")
+                            .on_hover_text("モデル接続・作業設定")
+                            .clicked()
+                    {
+                        op = Some(Operation::Configure(None));
+                    }
+                });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let valid = can_send && !draft.trim().is_empty();
                     let send = theme::primary(ui, valid, if answer { "回答" } else { "送信" })
@@ -310,17 +370,11 @@ fn composer(
                     if !compact {
                         ui.weak(RichText::new(shortcut).size(12.));
                     }
-                    if send.clicked()
-                        || (valid
-                            && input.has_focus()
-                            && ui.input_mut(|i| {
-                                i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
-                            }))
-                    {
+                    if send.clicked() || (valid && shortcut_pressed) {
                         op = Some(if let Some(q) = question {
                             Operation::Answer(json!({"entryId":q.entry_id, "answer": draft.trim()}))
                         } else {
-                            Operation::Message(json!({"text":draft}))
+                            Operation::Message(json!({"text":draft,"attachments":attachments}))
                         });
                     }
                 });

@@ -1,5 +1,5 @@
 use super::api::{Client, Operation, Reply, Status, Summary, View};
-use super::{conversation, model_picker::ModelPicker, theme};
+use super::{conversation, model_picker::ModelPicker, setup, theme};
 use agent_launcher::{Config, Launcher};
 use anyhow::Result;
 use eframe::egui::{
@@ -22,6 +22,7 @@ struct Completion {
 #[derive(Default)]
 struct Draft {
     instruction: String,
+    attachments: Vec<String>,
     question: Option<u64>,
     answer: String,
 }
@@ -40,7 +41,7 @@ impl Draft {
     }
 
     fn has_text(&self) -> bool {
-        !self.instruction.is_empty() || !self.answer.is_empty()
+        !self.instruction.is_empty() || !self.answer.is_empty() || !self.attachments.is_empty()
     }
 }
 
@@ -48,6 +49,9 @@ impl Draft {
 pub struct Sessions {
     client: Option<Client>,
     pending: Option<mpsc::Receiver<Completion>>,
+    refreshing: bool,
+    loaded: bool,
+    queued: Option<Operation>,
     writing: bool,
     refresh: Option<Instant>,
     error: Option<String>,
@@ -55,17 +59,21 @@ pub struct Sessions {
     rows: Vec<Summary>,
     selected: Option<Uuid>,
     view: Option<Box<View>>,
+    older_loaded: bool,
     drafts: HashMap<Uuid, Draft>,
     filter: String,
     archived: bool,
     create: bool,
     title: String,
     picker: ModelPicker,
+    setup: Option<setup::Setup>,
+    files: Option<super::files::Files>,
+    terminal: Option<super::terminal::Terminal>,
 }
 
 impl Sessions {
     pub fn pending(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.queued.is_some() || self.terminal.is_some()
     }
     pub fn writing(&self) -> bool {
         self.writing
@@ -87,24 +95,48 @@ impl Sessions {
     }
 
     fn select(&mut self, id: Option<Uuid>) {
+        self.queued = None;
+        self.older_loaded = false;
         self.selected = id;
         self.view = None;
         self.refresh_now();
     }
 
     fn start(&mut self, ctx: &Context, config: &Config, op: Operation) {
-        if self.pending.is_some() {
+        if matches!(op, Operation::Terminal) {
+            self.terminal = Some(super::terminal::Terminal::open(ctx, config));
             return;
+        }
+        if let Operation::Configure(proposal) = op {
+            self.setup = Some(setup::Setup::new(self.can_pick(), proposal));
+            return;
+        }
+        if self.pending.is_some() {
+            if self.refreshing && !matches!(op, Operation::Refresh) && self.queued.is_none() {
+                self.queued = Some(op);
+            }
+            return;
+        }
+        if matches!(op, Operation::Files) {
+            self.files.get_or_insert_with(Default::default);
         }
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
-        self.writing = !matches!(op, Operation::Refresh | Operation::Models);
+        self.refreshing = matches!(op, Operation::Refresh);
+        self.writing = match &op {
+            Operation::Setup(req) => req.writing(),
+            Operation::Refresh | Operation::Models | Operation::Older(_) | Operation::Files => {
+                false
+            }
+            _ => true,
+        };
         let selected = self.selected;
         let ctx = ctx.clone();
         let config = config.clone();
         let verify_peer = self.client.is_none() || self.stale || self.writing;
         let mut client = self.client.take().unwrap_or_else(|| Client::new(&config));
         std::thread::spawn(move || {
+            let _guard = super::VM_ACCESS.lock().unwrap_or_else(|e| e.into_inner());
             let result = Launcher::open().and_then(|launcher| {
                 launcher.check_guest(&config, verify_peer)?;
                 client.execute(selected, &op)
@@ -120,6 +152,7 @@ impl Sessions {
     }
 
     fn failed(&mut self, message: String) {
+        self.queued = None;
         self.stale = true;
         self.error = Some(format!(
             "{message}  「一覧を更新」で結果を確認してください。"
@@ -138,27 +171,72 @@ impl Sessions {
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.pending = None;
+                self.refreshing = false;
                 self.writing = false;
                 self.failed("接続が切れました。".into());
                 return;
             }
         };
         self.pending = None;
+        self.refreshing = false;
         self.writing = false;
         self.client = Some(done.client);
+        if let Operation::Setup(req) = done.op {
+            if let Some(setup) = &mut self.setup {
+                setup.complete(
+                    req,
+                    done.result.map(|reply| match reply {
+                        Reply::Setup(data) => data,
+                        _ => unreachable!(),
+                    }),
+                );
+            }
+            return;
+        }
         if self.selected != done.selected {
+            return;
+        }
+        if matches!(done.op, Operation::Files | Operation::Transfer(_)) {
+            if let Some(files) = self.files.as_mut() {
+                match done.result {
+                    Ok(Reply::Downloaded) => files.saved = true,
+                    Ok(Reply::Files(listing)) => files.listing = listing,
+                    Err(e) => files.error = Some(e.to_string()),
+                    _ => unreachable!(),
+                }
+            }
             return;
         }
         self.refresh = None;
         self.error = None;
         match done.result {
             Err(err) => self.failed(err.to_string()),
-            Ok(Reply::Snapshot(rows, view)) => {
+            Ok(Reply::Setup(_) | Reply::Files(_) | Reply::Downloaded) => unreachable!(),
+            Ok(Reply::Older(page)) => {
+                if let Some(view) = &mut self.view {
+                    self.older_loaded = true;
+                    view.transcript.extend(page.transcript);
+                    view.cursor = page.cursor;
+                }
+                self.refresh = Some(Instant::now() + Duration::from_secs(3));
+            }
+            Ok(Reply::Snapshot(rows, mut view)) => {
+                self.loaded = true;
                 let active = rows.iter().any(|r| r.status.active());
                 self.rows = rows;
                 self.stale = false;
                 if view.is_none() {
                     self.selected = None;
+                    if done.selected.is_some() {
+                        self.queued = None;
+                    }
+                } else if self.older_loaded
+                    && let (Some(prev), Some(next)) = (&mut self.view, &mut view)
+                    && let Some(tail) = next.transcript.last()
+                    && let Some(index) = prev.transcript.iter().position(|e| e.id == tail.id)
+                {
+                    next.transcript.extend(prev.transcript.drain(index + 1..));
+                    next.cursor = prev.cursor.take();
                 }
                 self.view = view;
                 self.refresh =
@@ -183,6 +261,7 @@ impl Sessions {
                         draft.answer.clear();
                     } else {
                         draft.instruction.clear();
+                        draft.attachments.clear();
                     }
                 }
                 if matches!(done.op, Operation::Archive(_)) {
@@ -194,7 +273,7 @@ impl Sessions {
     }
 
     fn sidebar(&mut self, ui: &mut Ui, free: bool) -> (bool, bool) {
-        let shortcuts = !self.create && !self.picker.is_open();
+        let shortcuts = !self.modal();
         let ctx = ui.ctx().clone();
         let key =
             |key| shortcuts && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
@@ -230,6 +309,9 @@ impl Sessions {
         if !self.writing && key(egui::Key::F) {
             search.request_focus();
         }
+        if shortcuts && search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.filter.clear();
+        }
         egui::Panel::bottom("list-tools")
             .resizable(false)
             .frame(Frame::NONE.inner_margin(Margin {
@@ -249,9 +331,8 @@ impl Sessions {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().button_padding.x = 6.;
-                        let button = ui
-                            .add_enabled(free, Button::new("一覧を更新"))
-                            .on_hover_text("F5");
+                        let button =
+                            theme::refresh(ui, free, Button::new("一覧を更新")).on_hover_text("F5");
                         if self.writing {
                             ui.add(egui::Spinner::new().size(14.));
                         }
@@ -274,11 +355,10 @@ impl Sessions {
                     && (needle.is_empty() || r.title.to_lowercase().contains(&needle))
             })
             .collect::<Vec<_>>();
-        let hidden = !self.writing
-            && self
-                .selected
-                .is_some_and(|id| !rows.iter().any(|r| r.id == id));
         let empty = rows.is_empty();
+        if empty && (!self.filter.is_empty() || self.archived) {
+            ui.weak("一致するセッションがありません");
+        }
         ui.spacing_mut().item_spacing.y = 3.;
         let height = 34.;
         let mut list = ScrollArea::vertical()
@@ -306,15 +386,53 @@ impl Sessions {
             && self.selected != Some(id)
         {
             self.select(Some(id));
-        } else if hidden && self.view.is_some() {
-            self.select(None);
         }
         (refresh, empty)
     }
 
-    pub fn show(&mut self, ui: &mut Ui, config: &Config) {
-        if self.pending.is_none() && self.error.is_none() && !self.create && !self.picker.is_open()
+    fn can_pick(&self) -> bool {
+        self.view
+            .as_ref()
+            .is_some_and(|v| !v.conversation.status.active() && !v.conversation.archived)
+    }
+    fn modal(&self) -> bool {
+        self.create
+            || self.picker.is_open()
+            || self.setup.is_some()
+            || self.files.is_some()
+            || self.terminal.is_some()
+    }
+
+    pub fn open_setup(&mut self, from_session: bool) {
+        self.setup = Some(setup::Setup::new(from_session && self.can_pick(), None));
+    }
+
+    pub fn show_setup(&mut self, ctx: &Context, config: &Config) {
+        let Some(setup) = &mut self.setup else {
+            return;
+        };
+        match setup.show(ctx, self.pending.is_none()) {
+            Some(setup::Action::Send(req)) => self.start(ctx, config, Operation::Setup(req)),
+            Some(action) => {
+                self.setup = None;
+                self.refresh_now();
+                self.stale = true;
+                if matches!(action, setup::Action::Pick) && self.can_pick() {
+                    self.start(ctx, config, Operation::Models);
+                }
+                ctx.request_repaint();
+            }
+            None => {}
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, config: &Config, interactive: bool) {
+        if self.pending.is_none()
+            && let Some(op) = self.queued.take()
         {
+            self.start(ui.ctx(), config, op);
+        }
+        if interactive && !self.modal() && self.pending.is_none() && self.error.is_none() {
             let wait = self.refresh.map_or(Duration::ZERO, |t| {
                 t.saturating_duration_since(Instant::now())
             });
@@ -324,7 +442,12 @@ impl Sessions {
                 ui.ctx().request_repaint_after(wait);
             }
         }
-        let free = self.pending.is_none();
+        let free = (self.pending.is_none() || self.refreshing)
+            && self.queued.is_none()
+            && interactive
+            && self.setup.is_none()
+            && self.files.is_none()
+            && self.terminal.is_none();
         let mut op = None;
         if !self.create
             && let Some(err) = &self.error
@@ -356,21 +479,24 @@ impl Sessions {
                 if let Some(view) = self.view.as_deref() {
                     let id = view.conversation.id;
                     ui.push_id(id, |ui| {
-                        let draft = self
-                            .drafts
-                            .entry(id)
-                            .or_default()
-                            .input(view.question().map(|q| q.entry_id));
-                        if let Some(action) =
-                            conversation::show(ui, view, draft, free && !self.stale, self.writing)
-                        {
+                        let draft = self.drafts.entry(id).or_default();
+                        let attachments = draft.attachments.clone();
+                        let draft = draft.input(view.question().map(|q| q.entry_id));
+                        if let Some(action) = conversation::show(
+                            ui,
+                            view,
+                            draft,
+                            &attachments,
+                            free && !self.stale,
+                            self.writing || self.queued.is_some(),
+                        ) {
                             op = Some(action);
                         }
                     });
                 } else if self.error.is_none() {
                     ui.add_space((ui.available_height() * 0.38).max(0.));
                     ui.vertical_centered(|ui| {
-                        if !free {
+                        if self.selected.is_some() || !self.loaded {
                             ui.spinner();
                             ui.label("読み込み中…");
                         } else if empty && (self.archived || !self.filter.is_empty()) {
@@ -385,8 +511,12 @@ impl Sessions {
                             }
                         } else if empty {
                             ui.heading("最初のセッションを作成");
+                            ui.weak("モデルの接続は作成後にも設定できます。");
                             if theme::primary(ui, !self.stale, "＋ 新規").clicked() {
                                 self.create = true;
+                            }
+                            if ui.button("モデル接続を設定").clicked() {
+                                op = Some(Operation::Configure(None));
                             }
                         } else {
                             ui.heading("セッションを選択");
@@ -399,6 +529,7 @@ impl Sessions {
             let dialog = theme::modal(ui.ctx(), "new").show(ui.ctx(), |ui| {
                 ui.set_width(340.);
                 ui.heading("セッションを作成");
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let title = ui.add_enabled(
                     free,
                     TextEdit::singleline(&mut self.title)
@@ -406,7 +537,9 @@ impl Sessions {
                         .char_limit(200)
                         .desired_width(f32::INFINITY),
                 );
+                let submit = enter && title.lost_focus();
                 if free
+                    && !submit
                     && ui.memory(|m| m.focused().is_none())
                     && !ui.input(|i| i.pointer.any_click())
                 {
@@ -418,7 +551,8 @@ impl Sessions {
                         self.create = false;
                     }
                     let name = self.title.trim();
-                    if theme::primary(ui, free && !name.is_empty(), "作成").clicked() {
+                    let valid = free && !name.is_empty();
+                    if theme::primary(ui, valid, "作成").clicked() || (valid && submit) {
                         op = Some(Operation::Create(name.to_owned()));
                     }
                 });
@@ -429,6 +563,22 @@ impl Sessions {
         }
         if let Some(change) = self.picker.show(ui.ctx()) {
             op = Some(change);
+        }
+        if let (Some(files), Some(id)) = (&mut self.files, self.selected) {
+            let (close, change) = files.show(
+                ui.ctx(),
+                self.pending.is_none(),
+                &mut self.drafts.entry(id).or_default().attachments,
+            );
+            op = change;
+            if close {
+                self.files = None;
+            }
+        }
+        if let Some(term) = &mut self.terminal
+            && term.show(ui.ctx())
+        {
+            self.terminal = None;
         }
         if let Some(op) = op {
             self.start(ui.ctx(), config, op);
@@ -504,6 +654,102 @@ fn session_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_probe_keeps_the_session_and_unsaved_edits_until_a_confirmed_stop() {
+        use crate::{App, Overview, Tab};
+        let mut app = App::state();
+        let vm = Overview {
+            running: true,
+            config: Some(
+                serde_json::from_value(serde_json::json!({
+                    "ID":"0".repeat(32),"Arch":"x86_64","CPUs":4,"MemoryMiB":8192,"Port":8080
+                }))
+                .unwrap(),
+            ),
+            backups: vec![],
+            disk_bytes: 42,
+        };
+        app.overview = Some(vm.clone());
+        app.tab = Tab::Sessions;
+        app.output = "previous diagnosis".into();
+        let id = Uuid::new_v4();
+        app.sessions.selected = Some(id);
+        app.sessions.drafts.entry(id).or_default().instruction = "unsent".into();
+        app.sessions.filter = "query".into();
+        app.sessions.open_setup(true);
+        app.resources.cpus = 12;
+        app.accept_check(Err(anyhow::anyhow!("lock busy")), Ok(()));
+        assert!(app.overview.is_some() && app.check_error.is_some());
+        app.accept_check(Ok(vm.clone()), Err(anyhow::anyhow!("offline")));
+        assert!(app.check_error.is_some() && app.tab == Tab::Sessions);
+        app.accept_check(Ok(vm.clone()), Ok(()));
+        assert!(app.check_error.is_none() && app.tab == Tab::Sessions);
+        assert_eq!(app.output, "previous diagnosis");
+        assert_eq!(app.resources.cpus, 12);
+        assert!(app.sessions.setup.is_some());
+        assert_eq!(app.sessions.selected, Some(id));
+        assert_eq!(app.sessions.filter, "query");
+        app.accept_check(
+            Ok(Overview {
+                running: false,
+                ..vm
+            }),
+            Ok(()),
+        );
+        assert!(app.tab == Tab::Vm && app.sessions.selected.is_none());
+        assert_eq!(app.sessions.drafts[&id].instruction, "unsent");
+    }
+
+    #[test]
+    fn search_and_refresh_keep_the_reader_mounted() {
+        use crate::{App, Overview, Tab};
+        let id = Uuid::new_v4();
+        let mut app = App::state();
+        app.overview = Some(Overview {
+            config: Some(
+                serde_json::from_value(serde_json::json!({
+                    "ID":"0".repeat(32),"Arch":"x86_64","CPUs":4,"MemoryMiB":8192,"Port":8080
+                }))
+                .unwrap(),
+            ),
+            running: true,
+            backups: vec![],
+            disk_bytes: 0,
+        });
+        app.tab = Tab::Sessions;
+        app.sessions.selected = Some(id);
+        app.sessions.loaded = true;
+        app.sessions.filter = "no match".into();
+        app.sessions.refresh = Some(Instant::now() + Duration::from_secs(60));
+        let ctx = Context::default();
+        let mut rects = Vec::new();
+        for checking in [false, true, false] {
+            app.checking = checking;
+            app.sessions.view=Some(serde_json::from_value(serde_json::json!({
+                "conversation":{"id":id,"title":"Reader","detail":"","status":"idle"},
+                "transcript":[],"modelConfigured":false,"pendingInputs":0,"progress":{"partial":""}
+            })).unwrap());
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                app.render(ui);
+            });
+            output.textures_delta.clear();
+            assert_eq!(app.sessions.selected, Some(id));
+            assert!(app.sessions.view.is_some() && app.sessions.drafts.contains_key(&id));
+            rects.push(
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text() == "Reader" => Some(t.pos),
+                        _ => None,
+                    })
+                    .expect("conversation title remains visible"),
+            );
+        }
+        assert_eq!(rects[0], rects[1]);
+        assert_eq!(rects[1], rects[2]);
+    }
 
     #[test]
     fn a_question_never_inherits_an_instruction_or_another_answer() {

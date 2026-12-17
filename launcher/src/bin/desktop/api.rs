@@ -46,7 +46,14 @@ pub struct Summary {
 
 #[derive(Deserialize)]
 pub struct Entry {
+    pub id: u64,
     pub messages: Vec<Message>,
+}
+
+#[derive(Deserialize)]
+pub struct Page {
+    pub transcript: Vec<Entry>,
+    pub cursor: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -120,6 +127,7 @@ pub struct Progress {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
+    pub setup: Option<Value>,
     pub conversation: Summary,
     pub transcript: Vec<Entry>,
     pub cursor: Option<String>,
@@ -149,6 +157,7 @@ impl View {
 
 #[derive(Deserialize)]
 pub struct Connection {
+    pub error: Option<String>,
     pub id: String,
     pub name: String,
     pub available: bool,
@@ -166,6 +175,12 @@ pub struct Models {
 
 pub enum Operation {
     Refresh,
+    Files,
+    Terminal,
+    Transfer(super::files::Transfer),
+    Older(String),
+    Configure(Option<Value>),
+    Setup(super::setup::Request),
     Models,
     Create(String),
     Message(Value),
@@ -177,7 +192,11 @@ pub enum Operation {
 }
 
 pub enum Reply {
+    Files(super::files::Listing),
+    Downloaded,
     Snapshot(Vec<Summary>, Option<Box<View>>),
+    Older(Page),
+    Setup(Value),
     Models(Models),
     Created(Uuid),
     Changed,
@@ -200,6 +219,10 @@ fn token(value: &str) -> bool {
 }
 
 impl Client {
+    pub(super) fn origin(&self) -> &str {
+        &self.origin
+    }
+
     pub fn new(config: &Config) -> Self {
         Self {
             origin: config.url(),
@@ -219,14 +242,15 @@ impl Client {
         &self,
         method: Method,
         path: &str,
-        body: Option<&Value>,
+        body: Option<&[u8]>,
+        binary: bool,
     ) -> Result<ureq::http::Response<ureq::Body>> {
         let mut req = Request::builder()
             .uri(format!("{}/api/{path}", self.origin))
             .method(method)
             .header("Origin", &self.origin)
             .header("Sec-Fetch-Site", "same-origin")
-            .header("Accept", "application/json");
+            .header("Accept", if binary { "*/*" } else { "application/json" });
         if let Some(auth) = &self.credentials {
             req = req
                 .header("Cookie", format!("agent_session={}", auth.cookie))
@@ -234,8 +258,15 @@ impl Client {
         }
         let response = if let Some(data) = body {
             self.agent.run(
-                req.header("Content-Type", "application/json")
-                    .body(serde_json::to_vec(data)?)?,
+                req.header(
+                    "Content-Type",
+                    if binary {
+                        "application/octet-stream"
+                    } else {
+                        "application/json"
+                    },
+                )
+                .body(data)?,
             )
         } else {
             self.agent.run(req.body(())?)
@@ -251,7 +282,13 @@ impl Client {
                     .next()
                     .unwrap_or_default()
                     .trim()
-                    .eq_ignore_ascii_case("application/json")),
+                    .eq_ignore_ascii_case(
+                        if binary && body.is_none() && response.status().is_success() {
+                            "application/octet-stream"
+                        } else {
+                            "application/json"
+                        }
+                    )),
             "Agent の応答を確認できません。"
         );
         Ok(response)
@@ -259,7 +296,7 @@ impl Client {
 
     fn connect(&mut self) -> Result<()> {
         self.credentials = None;
-        let mut response = self.request(Method::GET, "session", None)?;
+        let mut response = self.request(Method::GET, "session", None, false)?;
         ensure!(response.status() == 200, "Agent に接続できません。");
         let cookie = response
             .headers()
@@ -294,27 +331,44 @@ impl Client {
         Ok(())
     }
 
-    fn send<T: DeserializeOwned>(
+    pub(super) fn send<T: DeserializeOwned>(
         &mut self,
         method: Method,
         path: &str,
         body: Option<Value>,
     ) -> Result<T> {
+        let data = body.as_ref().map(serde_json::to_vec).transpose()?;
+        let bytes = self.exchange(method, path, data.as_deref(), false)?;
+        serde_json::from_slice(&bytes).context("Agent の応答形式を確認してください。")
+    }
+
+    pub(super) fn exchange(
+        &mut self,
+        method: Method,
+        path: &str,
+        data: Option<&[u8]>,
+        binary: bool,
+    ) -> Result<Vec<u8>> {
         for attempt in 0..=1 {
             if self.credentials.is_none() {
                 self.connect()?;
             }
-            let mut response = self.request(method.clone(), path, body.as_ref())?;
+            let mut response = self.request(method.clone(), path, data, binary)?;
             let status = response.status();
             let bytes = response
                 .body_mut()
                 .with_config()
-                .limit(if status.is_success() { 16 << 20 } else { 65536 })
+                .limit(if !status.is_success() {
+                    65536
+                } else if binary {
+                    20 << 20
+                } else {
+                    16 << 20
+                })
                 .read_to_vec()
                 .context("Agent の応答を読み込めません。")?;
             if status.is_success() {
-                return serde_json::from_slice(&bytes)
-                    .context("Agent の応答形式を確認してください。");
+                return Ok(bytes);
             }
             let failure = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
             // Only the pre-handler session rejection guarantees a write was never admitted.
@@ -330,6 +384,15 @@ impl Client {
             );
         }
         unreachable!()
+    }
+
+    pub(super) fn terminal_session(&mut self) -> Result<(String, String)> {
+        self.connect()?;
+        let auth = self
+            .credentials
+            .take()
+            .context("セッションを確認できません。")?;
+        Ok((auth.cookie, auth.csrf))
     }
 
     fn submit<T: DeserializeOwned>(&mut self, path: &str, mut body: Value) -> Result<T> {
@@ -350,6 +413,38 @@ impl Client {
     pub fn execute(&mut self, selected: Option<Uuid>, op: &Operation) -> Result<Reply> {
         const LIST: &str = "conversations";
         match op {
+            Operation::Files | Operation::Transfer(_) => {
+                let id = selected.context("セッションを選択してください。")?;
+                let path = format!("{LIST}/{id}");
+                if let Operation::Transfer(transfer) = op
+                    && transfer.execute(self, &path)?
+                {
+                    return Ok(Reply::Downloaded);
+                }
+                Ok(Reply::Files(self.send(
+                    Method::GET,
+                    &format!("{path}/files"),
+                    None,
+                )?))
+            }
+            Operation::Configure(_) | Operation::Terminal => unreachable!("local navigation"),
+            Operation::Setup(request) => Ok(Reply::Setup(request.execute(self)?)),
+            Operation::Older(cursor) => {
+                let id = selected.context("セッションを選択してください。")?;
+                ensure!(
+                    !cursor.is_empty()
+                        && cursor.len() <= 3000
+                        && cursor
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
+                    "履歴の位置が不正です。"
+                );
+                Ok(Reply::Older(self.send(
+                    Method::GET,
+                    &format!("{LIST}/{id}?cursor={cursor}"),
+                    None,
+                )?))
+            }
             Operation::Refresh => {
                 #[derive(Deserialize)]
                 struct List {
@@ -481,6 +576,76 @@ mod tests {
             writes
         });
         (client, task)
+    }
+
+    #[test]
+    fn files_use_authenticated_binary_requests_and_never_replace_local_files() {
+        use crate::files::Transfer;
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client=Client::new(&serde_json::from_value(json!({
+            "ID":"0".repeat(32),"Arch":"x86_64","CPUs":4,"MemoryMiB":8192,"Port":server.local_addr().unwrap().port()
+        })).unwrap());
+        client.credentials = Some(Credentials {
+            cookie: "a".repeat(64),
+            csrf: "b".repeat(64),
+        });
+        let id = Uuid::new_v4();
+        let task = thread::spawn(move || {
+            for step in 0..3 {
+                let (socket, _) = server.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(4)))
+                    .unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut headers = String::new();
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    headers.push_str(&line.to_lowercase());
+                }
+                assert!(headers.contains(&format!("cookie: agent_session={}", "a".repeat(64))));
+                assert!(headers.contains(&format!("x-csrf-token: {}", "b".repeat(64))));
+                let (mime, body) =
+                    if step == 0 {
+                        assert!(headers.starts_with(&format!(
+                            "post /api/conversations/{id}/uploads?requestid="
+                        )));
+                        assert!(headers.contains("name=a%20b%2ebin"));
+                        assert!(headers.contains("content-type: application/octet-stream"));
+                        let mut bytes = [0; 3];
+                        reader.read_exact(&mut bytes).unwrap();
+                        assert_eq!(bytes, [0, 255, 42]);
+                        ("application/json", b"{}".as_slice())
+                    } else {
+                        assert!(headers.starts_with(&format!(
+                            "get /api/conversations/{id}/download?path=outputs%2fresult%2ebin "
+                        )));
+                        ("application/octet-stream", b"\0\xff*".as_slice())
+                    };
+                write!(reader.get_mut(),"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\r\n",body.len()).unwrap();
+                reader.get_mut().write_all(body).unwrap();
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("a b.bin");
+        let dest = dir.path().join("result.bin");
+        std::fs::write(&src, [0, 255, 42]).unwrap();
+        let session = format!("conversations/{id}");
+        assert!(
+            !Transfer::Upload(src)
+                .execute(&mut client, &session)
+                .unwrap()
+        );
+        let download = Transfer::Download("outputs/result.bin".into(), dest.clone());
+        assert!(download.execute(&mut client, &session).unwrap());
+        assert_eq!(std::fs::read(&dest).unwrap(), [0, 255, 42]);
+        std::fs::write(&dest, "edited").unwrap();
+        assert!(download.execute(&mut client, &session).is_err());
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "edited");
+        task.join().unwrap();
     }
 
     #[test]

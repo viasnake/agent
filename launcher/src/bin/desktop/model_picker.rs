@@ -60,55 +60,58 @@ impl ModelPicker {
         let dialog = theme::modal(ctx, "model").show(ctx, |ui| {
             ui.set_width(410.);
             ui.heading("モデルを変更");
-            if ui
-                .add(
-                    TextEdit::singleline(&mut self.filter)
-                        .hint_text("接続名・モデル名で検索")
-                        .desired_width(f32::INFINITY),
-                )
-                .changed()
-            {
-                self.connection.clear();
-                self.model.clear();
-                self.effort = None;
-            }
+            ui.add(
+                TextEdit::singleline(&mut self.filter)
+                    .hint_text("接続名・モデル名で検索")
+                    .desired_width(f32::INFINITY),
+            );
             let filter = self.filter.to_lowercase();
-            ScrollArea::vertical().max_height(140.).show(ui, |ui| {
-                let mut found = false;
-                let mut item = |id: &str, model: &str, label: String| {
-                    if !label.to_lowercase().contains(&filter) {
-                        return;
+            let mut visible_selection = false;
+            ScrollArea::vertical()
+                .max_height((ctx.content_rect().height() - 300.).clamp(100., 280.))
+                .show(ui, |ui| {
+                    let mut found = false;
+                    let mut item =
+                        |ui: &mut eframe::egui::Ui, id: &str, model: &str, label: String| {
+                            if !label.to_lowercase().contains(&filter) {
+                                return;
+                            }
+                            found = true;
+                            let selected = self.connection == id && self.model == model;
+                            if ui.selectable_label(selected, label).clicked() && !selected {
+                                self.connection = id.to_owned();
+                                self.model = model.to_owned();
+                                self.effort = None;
+                            }
+                            visible_selection |= self.connection == id && self.model == model;
+                        };
+                    if models.auto_available {
+                        item(ui, "auto", "auto", "Auto".into());
                     }
-                    found = true;
-                    let selected = self.connection == id && self.model == model;
-                    if ui.selectable_label(selected, label).clicked() && !selected {
-                        self.connection = id.to_owned();
-                        self.model = model.to_owned();
-                        self.effort = None;
+                    for conn in models.models.iter().filter(|m| m.available) {
+                        if let Some(error) = &conn.error {
+                            ui.colored_label(
+                                ui.visuals().error_fg_color,
+                                format!("{}  {error}", conn.name),
+                            );
+                        }
+                        for model in &conn.catalog {
+                            item(ui, &conn.id, model, format!("{} / {model}", conn.name));
+                        }
                     }
-                };
-                if models.auto_available {
-                    item("auto", "auto", "Auto".into());
-                }
-                for conn in models.models.iter().filter(|m| m.available) {
-                    for model in &conn.catalog {
-                        item(&conn.id, model, format!("{} / {model}", conn.name));
+                    if !found {
+                        if filter.is_empty() {
+                            ui.weak("利用できるモデルがありません。");
+                        } else {
+                            ui.weak("該当するモデルがありません。");
+                        }
                     }
-                }
-                if !found {
-                    if filter.is_empty() {
-                        ui.weak("利用できるモデルがありません。");
-                        ui.weak("「保守」→「Web GUI（デバッグ用）」で接続を確認してください。");
-                    } else {
-                        ui.weak("該当するモデルがありません。");
-                    }
-                }
-            });
+                });
             let efforts = Self::efforts(models, &self.connection, &self.model);
-            if self.connection == "auto" {
+            if visible_selection && self.connection == "auto" {
                 ui.label("依頼文の一部が Cloudflare Workers AI に送信される場合があります。");
             }
-            if !efforts.is_empty() {
+            if visible_selection && !efforts.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("推論強度");
                     ui.radio_value(&mut self.effort, None, "既定");
@@ -118,10 +121,13 @@ impl ModelPicker {
                 });
             }
             ui.horizontal(|ui| {
+                if ui.button("接続を設定").clicked() {
+                    op = Some(Operation::Configure(None));
+                }
                 if ui.button("キャンセル").clicked() {
                     close = true;
                 }
-                if theme::primary(ui, !self.connection.is_empty(), "変更").clicked() {
+                if theme::primary(ui, visible_selection, "変更").clicked() {
                     let mut body = json!({"modelId":self.connection,"model":self.model});
                     if let Some(e) = &self.effort {
                         body["effort"] = json!(e);

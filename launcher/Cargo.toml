@@ -17,12 +17,16 @@ required-features = ["desktop"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:eframe", "dep:uuid", "dep:tray-icon", "dep:winreg"]
+desktop = ["dep:eframe", "dep:uuid", "dep:tray-icon", "dep:winreg", "dep:base64", "dep:percent-encoding", "dep:rfd", "dep:tungstenite", "dep:vt100"]
 
 [dependencies]
 anyhow = "1"
+base64 = { version = "0.23", optional = true }
+percent-encoding = { version = "2", optional = true }
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"], optional = true }
+vt100 = { version = "0.16", optional = true }
 clap = { version = "4", features = ["derive"] }
-eframe = { version = "0.38", default-features = false, features = ["default_fonts", "system_fonts", "glow", "x11"], optional = true }
+eframe = { version = "0.38", default-features = false, features = ["clipboard", "links", "default_fonts", "system_fonts", "glow", "x11"], optional = true }
 getrandom = "0.4"
 libmkiso = "0.1.5"
 serde = { version = "1", features = ["derive"] }
@@ -38,6 +42,7 @@ libc = "0.2"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.28", default-features = false, optional = true }
+rfd = { version = "0.17", default-features = false, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 uds_windows = "1.2"

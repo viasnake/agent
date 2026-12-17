@@ -1,0 +1,732 @@
+use super::{Confirm, Editor, Request, Section, Task, text};
+use crate::theme;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use eframe::egui::{self, Button, TextEdit, Ui};
+use serde_json::{Value, json};
+use ureq::http::Method;
+use uuid::Uuid;
+
+pub(super) const PROVIDERS: [(&str, &str, &str); 8] = [
+    ("OpenAI API", "openai", "api_key"),
+    ("ChatGPT", "openai", "oauth"),
+    ("GitHub Copilot", "github-copilot", "oauth"),
+    ("Anthropic", "anthropic", "api_key"),
+    ("Google Gemini", "google", "api_key"),
+    ("Vertex AI · ADC", "google-vertex", "adc"),
+    ("Bedrock · AWS", "amazon-bedrock", "aws"),
+    ("Bedrock · API キー", "amazon-bedrock", "api_key"),
+];
+pub(super) const LIMITS: [(&str, &str, u64); 3] = [
+    ("modelRequests", "モデル呼び出し回数", 60),
+    ("runSeconds", "実行時間（秒）", 3600),
+    ("commandSeconds", "コマンド実行時間（秒）", 300),
+];
+
+pub(super) fn forget_undo(ui: &Ui, id: egui::Id) {
+    if let Some(mut state) = TextEdit::load_state(ui.ctx(), id) {
+        state.clear_undoer();
+        state.store(ui.ctx(), id);
+    }
+}
+
+fn field(
+    ui: &mut Ui,
+    row: &mut Value,
+    key: &str,
+    label: &str,
+    hint: &str,
+    secret: bool,
+    lines: usize,
+) {
+    ui.push_id(key, |ui| {
+        if !label.is_empty() {
+            ui.label(label);
+        }
+        let mut s = text(row, key).to_owned();
+        let input = if lines > 1 {
+            TextEdit::multiline(&mut s).desired_rows(lines)
+        } else {
+            TextEdit::singleline(&mut s)
+        };
+        let response = ui.add(
+            input
+                .password(secret)
+                .desired_width(f32::INFINITY)
+                .margin(egui::Margin::symmetric(7, 6))
+                .hint_text(hint),
+        );
+        if secret {
+            forget_undo(ui, response.id);
+        }
+        if response.changed() {
+            if s.is_empty() && ((secret && key != "value") || key == "profile") {
+                row.as_object_mut().unwrap().remove(key);
+            } else {
+                row[key] = json!(s);
+            }
+        }
+    });
+}
+
+fn line(ui: &mut Ui, row: &mut Value, key: &str, label: &str) {
+    field(ui, row, key, label, "", false, 1);
+}
+
+fn secret(ui: &mut Ui, row: &mut Value, key: &str, label: &str, saved: bool) {
+    field(
+        ui,
+        row,
+        key,
+        label,
+        if saved {
+            "登録済み ・ 空欄で現在の値を保持"
+        } else {
+            "未登録"
+        },
+        true,
+        1,
+    );
+}
+
+fn flag(ui: &mut Ui, row: &mut Value, key: &str, label: &str) {
+    let mut b = row[key] == true;
+    if ui.checkbox(&mut b, label).changed() {
+        row[key] = json!(b);
+    }
+}
+
+fn number(ui: &mut Ui, row: &mut Value, key: &str, label: &str, max: u64) {
+    let mut value = row[key].as_u64().unwrap_or(max);
+    ui.horizontal(|ui| {
+        ui.label(label);
+        if ui
+            .add(egui::DragValue::new(&mut value).range(1..=max))
+            .changed()
+        {
+            row[key] = json!(value);
+        }
+    });
+}
+
+fn provider(row: &Value) -> &'static str {
+    let auth = row["auth"].as_str().unwrap_or("api_key");
+    PROVIDERS
+        .iter()
+        .find(|(_, p, a)| row["provider"] == *p && auth == *a)
+        .map_or("モデル", |p| p.0)
+}
+
+pub(super) fn add_model(editor: &mut Editor, provider: &str, auth: &str) {
+    let Some(rows) = editor.draft["models"].as_array_mut() else {
+        return;
+    };
+    if rows.len() >= 10 {
+        editor.error = Some("モデル接続は10件までです。".into());
+        return;
+    }
+    let id = Uuid::new_v4();
+    rows.push(json!({"id":id,"provider":provider,"auth":auth,"name":""}));
+    editor.selected = Some(id.to_string());
+}
+
+fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Option<Request> {
+    let empty = editor.draft["models"].as_array()?.is_empty();
+    if empty {
+        ui.strong("モデル接続を追加");
+        ui.weak("接続は全セッションで共有します。認証情報は会話に送信されません。");
+        for (label, indices) in [
+            ("アカウントでログイン", &[1, 2][..]),
+            ("API キー", &[0, 3, 4, 7][..]),
+            ("VM 内の認証情報", &[5, 6][..]),
+        ] {
+            ui.add_space(4.);
+            ui.label(label);
+            for pair in indices.chunks(2) {
+                ui.columns(2, |cols| {
+                    for (col, &index) in cols.iter_mut().zip(pair) {
+                        let (name, p, a) = PROVIDERS[index];
+                        if col
+                            .add_sized([col.available_width(), 36.], Button::new(name))
+                            .clicked()
+                        {
+                            add_model(editor, p, a);
+                        }
+                    }
+                });
+            }
+        }
+        return None;
+    }
+    ui.horizontal(|ui| {
+        ui.strong("モデル接続");
+        ui.weak("全セッションで共有");
+    });
+    let clean = !editor.dirty();
+    let mut add = None;
+    ui.horizontal_wrapped(|ui| {
+        for row in editor.draft["models"].as_array().unwrap() {
+            let id = text(row, "id");
+            let name = text(row, "name");
+            let label = if name.is_empty() { provider(row) } else { name };
+            if ui
+                .selectable_label(editor.selected.as_deref() == Some(id), label)
+                .clicked()
+            {
+                editor.selected = Some(id.into());
+            }
+        }
+        ui.add_enabled_ui(
+            editor.draft["models"].as_array().unwrap().len() < 10,
+            |ui| {
+                ui.menu_button("＋ 接続を追加", |ui| {
+                    for (name, p, a) in PROVIDERS {
+                        if ui.button(name).clicked() {
+                            add = Some((p, a));
+                            ui.close();
+                        }
+                    }
+                });
+            },
+        );
+    });
+    if let Some((p, a)) = add {
+        add_model(editor, p, a);
+    }
+    let rows = editor.draft["models"].as_array_mut()?;
+    let i = rows
+        .iter()
+        .position(|r| Some(text(r, "id")) == editor.selected.as_deref())
+        .unwrap_or(0);
+    let row = &mut rows[i];
+    let id = text(row, "id").to_owned();
+    editor.selected = Some(id.clone());
+    let mut request = None;
+    ui.separator();
+    ui.push_id(&id, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(provider(row));
+            ui.weak(row["status"].as_str().unwrap_or("未保存"));
+        });
+        field(ui, row, "name", "接続名", provider(row), false, 1);
+        if row["provider"] == "amazon-bedrock" {
+            line(ui, row, "region", "リージョン");
+            if row["auth"] == "aws" {
+                line(ui, row, "profile", "プロファイル（任意）");
+            }
+        }
+        if row["auth"] == "adc" {
+            line(ui, row, "project", "プロジェクト ID");
+            line(ui, row, "location", "ロケーション");
+        }
+        let oauth = row["auth"] == "oauth";
+        if oauth {
+            if row.get("status").is_none() {
+                ui.weak("保存後に「ログイン」から認証を開始できます。");
+            }
+        } else if row["auth"] == "aws" || row["auth"] == "adc" {
+            ui.weak("VM 内の認証情報を利用します。");
+        } else {
+            secret(ui, row, "key", "API キー", row["hasKey"] == true);
+        }
+        ui.horizontal_wrapped(|ui| {
+            let post = |action: &str, body: Value| {
+                Request::write(
+                    if action == "oauth" {
+                        Task::Login
+                    } else {
+                        Task::Inspect
+                    },
+                    Method::POST,
+                    format!("settings/models/{id}/{action}"),
+                    body,
+                )
+            };
+            if oauth && theme::primary(ui, clean, "ログイン").clicked() {
+                request = Some(post("oauth", json!({})));
+            }
+            if ui
+                .add_enabled(clean, Button::new("接続テスト…"))
+                .on_disabled_hover_text("先に変更を保存してください。")
+                .clicked()
+            {
+                *confirm = Some(Confirm::Request(
+                    "推論を1回実行します。料金が発生する場合があります。接続をテストしますか？",
+                    post("test", json!({"confirmPaid":true})),
+                ));
+            }
+            if oauth
+                && row["authorized"] == true
+                && theme::danger(ui, clean, "認証を解除…").clicked()
+            {
+                *confirm = Some(Confirm::Request(
+                    "この接続の認証を解除しますか？",
+                    post("disconnect", json!({})),
+                ));
+            }
+            if theme::danger(ui, true, "削除…").clicked() {
+                *confirm = Some(Confirm::Remove("models", i));
+            }
+        });
+    });
+    request
+}
+
+fn auto(ui: &mut Ui, d: &mut Value) {
+    ui.strong("Auto");
+    ui.label("短い依頼文と条件を Cloudflare Workers AI に送り、モデルを選びます。");
+    let mut enabled = !d["autoModel"].is_null();
+    if ui.checkbox(&mut enabled, "Auto を使う").changed() {
+        d["autoModel"] = if enabled {
+            json!({"rules":[],"connectionId":"","accountId":"","fallback":""})
+        } else {
+            Value::Null
+        };
+    }
+    if !enabled {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label("生成に使う接続");
+        let mut choice = None;
+        for m in d["models"].as_array().into_iter().flatten() {
+            let name = text(m, "name");
+            if ui
+                .selectable_label(
+                    m["id"] == d["autoModel"]["connectionId"],
+                    if name.is_empty() { provider(m) } else { name },
+                )
+                .clicked()
+            {
+                choice = Some(m["id"].clone());
+            }
+        }
+        if let Some(id) = choice {
+            d["autoModel"]["connectionId"] = id;
+        }
+    });
+    let a = &mut d["autoModel"];
+    line(ui, a, "fallback", "既定のモデル ID");
+    line(ui, a, "accountId", "Cloudflare アカウント ID");
+    secret(ui, a, "token", "Workers AI トークン", false);
+    ui.weak("同じアカウントでは空欄で登録済みトークンを保持します。");
+    if let Some(rules) = a["rules"].as_array_mut() {
+        edit_rows(ui, rules, |ui, r| {
+            line(ui, r, "condition", "条件");
+            line(ui, r, "model", "モデル ID");
+        });
+        if ui
+            .add_enabled(rules.len() < 8, Button::new("＋ 条件を追加"))
+            .clicked()
+        {
+            rules.push(json!({"id":Uuid::new_v4(),"condition":"","model":""}));
+        }
+    }
+}
+
+fn edit_rows(ui: &mut Ui, rows: &mut Vec<Value>, mut edit: impl FnMut(&mut Ui, &mut Value)) {
+    let mut remove = None;
+    for (i, row) in rows.iter_mut().enumerate() {
+        ui.push_id(i, |ui| {
+            edit(ui, row);
+            if ui.small_button("この行を削除").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        rows.remove(i);
+    }
+}
+
+fn variables(ui: &mut Ui, row: &mut Value) {
+    ui.strong("環境変数");
+    if let Some(vars) = row.get_mut("variables").and_then(Value::as_array_mut) {
+        edit_rows(ui, vars, |ui, r| {
+            if r.get("value").is_none() {
+                ui.label(format!("{} （登録済み）", text(r, "name")));
+            } else {
+                field(ui, r, "name", "", "変数名", false, 1);
+                field(ui, r, "value", "", "値", true, 1);
+            }
+        });
+    }
+    if ui.button("＋ 変数を追加").clicked() {
+        if row["variables"].is_null() {
+            row["variables"] = json!([]);
+        }
+        row["variables"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":"","value":""}));
+    }
+}
+
+fn list_field(ui: &mut Ui, row: &mut Value, key: &str, label: &str) {
+    ui.label(label);
+    let mut s = row[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if ui
+        .add(
+            TextEdit::multiline(&mut s)
+                .desired_rows(2)
+                .desired_width(f32::INFINITY),
+        )
+        .changed()
+    {
+        row[key] = if s.is_empty() {
+            json!([])
+        } else {
+            json!(s.split('\n').collect::<Vec<_>>())
+        };
+    }
+}
+
+fn connections(
+    ui: &mut Ui,
+    editor: &mut Editor,
+    mcp: bool,
+    confirm: &mut Option<Confirm>,
+) -> Option<Request> {
+    let clean = !editor.dirty();
+    let key = if mcp { "mcp" } else { "workCredentials" };
+    let rows = editor.draft[key].as_array_mut()?;
+    let mut request = None;
+    if mcp {
+        ui.strong("MCP サーバー");
+        ui.weak("接続すると、すべてのセッションが有効なツールを利用できます。");
+    } else {
+        ui.strong("作業用の認証情報");
+        ui.weak("全セッションのコマンドで利用できます。作業コードから環境変数を読み取れます。");
+    }
+    let choices = if mcp {
+        [("＋ HTTP", "http"), ("＋ 標準入出力", "stdio")]
+    } else {
+        [("＋ 環境変数", "env"), ("＋ SSH 鍵", "ssh")]
+    };
+    ui.horizontal(|ui| {
+        let max = if mcp { 10 } else { 32 };
+        for (label, kind) in choices {
+            if ui
+                .add_enabled(rows.len() < max, Button::new(label))
+                .clicked()
+            {
+                let id = Uuid::new_v4();
+                let new = if mcp {
+                    json!({
+                        "id": id, "name": "", "transport": kind, "enabled": true,
+                        "auth": "none", "command": "", "url": "", "args": [],
+                        "privateHosts": [], "clientId": ""
+                    })
+                } else {
+                    json!({"id":id,"name":"","kind":kind})
+                };
+                rows.insert(0, new);
+            }
+        }
+    });
+    for (i, row) in rows.iter_mut().enumerate() {
+        let id = text(row, "id").to_owned();
+        let title = format!(
+            "{}  {}",
+            text(row, "name"),
+            text(row, if mcp { "transport" } else { "kind" })
+        );
+        egui::CollapsingHeader::new(title)
+            .default_open(i == 0)
+            .id_salt(&id)
+            .show(ui, |ui| {
+                line(ui, row, "name", "名前");
+                if mcp {
+                    flag(ui, row, "enabled", "有効");
+                    if row["transport"] == "stdio" {
+                        line(ui, row, "command", "コマンドの絶対パス");
+                        list_field(ui, row, "args", "引数（1行に1つ）");
+                        variables(ui, row);
+                    } else {
+                        line(ui, row, "url", "サーバー URL");
+                        list_field(
+                            ui,
+                            row,
+                            "privateHosts",
+                            "プライベート接続を許可するホスト（1行に1つ）",
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            for (auth, label) in [
+                                ("none", "認証なし"),
+                                ("bearer", "Bearer"),
+                                ("oauth", "OAuth"),
+                            ] {
+                                ui.radio_value(&mut row["auth"], json!(auth), label);
+                            }
+                        });
+                        if row["auth"] == "oauth" {
+                            line(ui, row, "clientId", "クライアント ID（任意）");
+                            secret(
+                                ui,
+                                row,
+                                "clientSecret",
+                                "クライアントシークレット",
+                                row["hasClientSecret"] == true,
+                            );
+                            ui.weak(if row["authorized"] == true {
+                                "認証済み"
+                            } else {
+                                "未認証"
+                            });
+                        } else if row["auth"] == "bearer" {
+                            secret(
+                                ui,
+                                row,
+                                "bearer",
+                                "Bearer トークン",
+                                row["hasBearer"] == true,
+                            );
+                        }
+                    }
+                    ui.label(text(&row["status"], "message"));
+                    ui.horizontal_wrapped(|ui| {
+                        let post = |action: &str| {
+                            let login = action == "oauth";
+                            Request::write(
+                                if login { Task::Handoff } else { Task::Inspect },
+                                Method::POST,
+                                format!("settings/mcp/{id}/{action}"),
+                                if login {
+                                    json!({"desktop":true})
+                                } else {
+                                    json!({})
+                                },
+                            )
+                        };
+                        if row["auth"] == "oauth"
+                            && ui.add_enabled(clean, Button::new("認証")).clicked()
+                        {
+                            request = Some(post("oauth"));
+                        }
+                        if ui.add_enabled(clean, Button::new("接続テスト…")).clicked() {
+                            *confirm = Some(Confirm::Request(
+                                "登録したサーバーを起動または接続してツールを確認しますか？",
+                                post("test"),
+                            ));
+                        }
+                        if theme::danger(ui, clean, "認証を解除…").clicked() {
+                            *confirm = Some(Confirm::Request(
+                                "認証情報と環境変数を削除しますか？",
+                                post("disconnect"),
+                            ));
+                        }
+                    });
+                } else if row["kind"] == "env" {
+                    variables(ui, row);
+                } else {
+                    let saved = row["publicKey"].is_string();
+                    if saved {
+                        ui.label(text(row, "publicKey"));
+                        if ui.button("公開鍵をコピー").clicked() {
+                            ui.ctx().copy_text(text(row, "publicKey").into());
+                        }
+                    } else {
+                        flag(ui, row, "generateKey", "Ed25519 鍵を生成");
+                        if row["generateKey"] == false {
+                            row.as_object_mut().unwrap().remove("generateKey");
+                        }
+                    }
+                    if row["generateKey"] != true {
+                        field(
+                            ui,
+                            row,
+                            "privateKey",
+                            "SSH 秘密鍵",
+                            "パスフレーズなしの秘密鍵",
+                            true,
+                            3,
+                        );
+                    } else {
+                        row.as_object_mut().unwrap().remove("privateKey");
+                    }
+                }
+                if theme::danger(ui, true, "削除…").clicked() {
+                    *confirm = Some(Confirm::Remove(key, i));
+                }
+            });
+    }
+    request
+}
+
+fn items(
+    ui: &mut Ui,
+    editor: &mut Editor,
+    skills: bool,
+    confirm: &mut Option<Confirm>,
+) -> Option<Request> {
+    let key = if skills { "skills" } else { "memories" };
+    let data = &editor.draft;
+    let item = &mut editor.item;
+    let writable = !skills || (data["writable"] == true && data["busy"] != true);
+    ui.strong(if skills {
+        "共有 Skills"
+    } else {
+        "共有の記憶"
+    });
+    if !writable {
+        ui.weak("実行中の作業や保存先の権限を確認してください。");
+    }
+    for e in data["errors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        ui.colored_label(ui.visuals().error_fg_color, e);
+    }
+    if item.is_null() {
+        if ui.add_enabled(writable, Button::new("＋ 新規")).clicked() {
+            *item = if skills {
+                json!({"content":"---\nname: \ndescription: \n---\n"})
+            } else {
+                json!({"requestId":Uuid::new_v4(),"text":""})
+            };
+        }
+        for row in data[key].as_array().into_iter().flatten() {
+            ui.separator();
+            let id = text(row, if skills { "name" } else { "id" });
+            if skills {
+                ui.strong(id);
+                ui.label(text(row, "description"));
+                if let Some(e) = row["error"].as_str() {
+                    ui.colored_label(ui.visuals().error_fg_color, e);
+                }
+            } else {
+                ui.label(text(row, "text"));
+            }
+            let path = format!("{key}/{id}");
+            let mut open = false;
+            ui.horizontal(|ui| {
+                open = ui.button(if writable { "編集" } else { "表示" }).clicked();
+                if theme::danger(ui, writable && !row["revision"].is_null(), "削除…").clicked()
+                {
+                    let req = Request::write(
+                        if skills { Task::Save } else { Task::Memory },
+                        Method::DELETE,
+                        &path,
+                        json!({"revision":row["revision"]}),
+                    );
+                    *confirm = Some(Confirm::Request("全セッションから削除しますか？", req));
+                }
+            });
+            if open {
+                if skills {
+                    return Some(Request::read(Task::Skill, path));
+                }
+                *item = json!({"id":id,"text":row["text"],"revision":row["revision"]});
+            }
+        }
+    } else {
+        let field_name = if skills { "content" } else { "text" };
+        field(
+            ui,
+            item,
+            field_name,
+            if skills { "SKILL.md" } else { "内容" },
+            "",
+            false,
+            if skills { 9 } else { 4 },
+        );
+        let mut save = false;
+        ui.horizontal(|ui| {
+            save = theme::primary(
+                ui,
+                writable && !text(item, field_name).trim().is_empty(),
+                "保存",
+            )
+            .clicked();
+            if ui.button("キャンセル").clicked() {
+                *item = Value::Null;
+            }
+        });
+        if save {
+            let content = text(item, field_name);
+            let revision = &item["revision"];
+            let (method, path, body) = match (skills, revision.is_null()) {
+                (true, true) => (
+                    Method::POST,
+                    key.into(),
+                    json!({"files":[{"path":"SKILL.md","data":STANDARD.encode(content)}]}),
+                ),
+                (true, false) => (
+                    Method::PUT,
+                    format!("skills/{}", text(item, "name")),
+                    json!({"revision":revision,"content":content}),
+                ),
+                (false, true) => (Method::POST, key.into(), item.clone()),
+                (false, false) => (
+                    Method::PATCH,
+                    format!("memories/{}", text(item, "id")),
+                    json!({"revision":revision,"text":content}),
+                ),
+            };
+            return Some(Request::write(
+                if skills { Task::Save } else { Task::Memory },
+                method,
+                path,
+                body,
+            ));
+        }
+    }
+    None
+}
+
+pub(super) fn show(
+    ui: &mut Ui,
+    section: Section,
+    editor: &mut Editor,
+    confirm: &mut Option<Confirm>,
+) -> Option<Request> {
+    let d = &mut editor.draft;
+    match section {
+        Section::Models => return models(ui, editor, confirm),
+        Section::Auto => auto(ui, d),
+        Section::Credentials | Section::Mcp => {
+            return connections(ui, editor, section == Section::Mcp, confirm);
+        }
+        Section::Skills | Section::Memory => {
+            return items(ui, editor, section == Section::Skills, confirm);
+        }
+        Section::Git => {
+            ui.strong("Git のコミット作成者");
+            line(ui, d, "name", "作成者名");
+            line(ui, d, "email", "メールアドレス");
+        }
+        Section::Agent => {
+            ui.strong("すべてのセッションに適用");
+            field(ui, d, "instructions", "追加の指示", "", false, 4);
+            for (key, label, max) in LIMITS {
+                number(ui, &mut d["limits"], key, label, max);
+            }
+        }
+        Section::Network => {
+            ui.strong("作業環境から接続を許可する宛先");
+            if d["applied"] == false {
+                ui.weak("未反映です。");
+            }
+            let rows = d["entries"].as_array_mut()?;
+            if ui
+                .add_enabled(rows.len() < 64, Button::new("＋ 接続先を追加"))
+                .clicked()
+            {
+                rows.insert(0, json!({"name":"","ip":"","port":443}));
+            }
+            edit_rows(ui, rows, |ui, r| {
+                line(ui, r, "name", "名前");
+                line(ui, r, "ip", "IPv4 アドレス");
+                number(ui, r, "port", "TCP ポート", 65535);
+            });
+        }
+    }
+    None
+}

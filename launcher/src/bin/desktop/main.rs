@@ -2,9 +2,12 @@
 
 mod api;
 mod conversation;
+mod files;
 mod login;
 mod model_picker;
 mod sessions;
+mod setup;
+mod terminal;
 mod theme;
 #[cfg(any(windows, target_os = "macos"))]
 mod tray;
@@ -15,6 +18,10 @@ use anyhow::Result;
 use eframe::egui::{self, ViewportCommand as Window};
 use login::Login;
 use std::sync::mpsc::{self, Receiver, Sender};
+
+// Both workers acquire the launcher's exclusive VM lock. Queue local reads
+// behind one another instead of reporting spurious lock failures.
+static VM_ACCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn icon() -> egui::IconData {
     let mut rgba = Vec::with_capacity(4096);
@@ -70,6 +77,8 @@ enum Event {
     #[cfg(any(windows, target_os = "macos"))]
     Menu(String),
     Progress(String),
+    Checked(Result<Overview>, Result<()>),
+    Unchanged,
     Done(Result<Overview>, Result<String>),
 }
 
@@ -84,6 +93,10 @@ struct App {
     sessions: sessions::Sessions,
     hidden: bool,
     check_at: std::time::Instant,
+    checking: bool,
+    automatic: bool,
+    check_error: Option<String>,
+    checked: Option<std::time::Instant>,
     initial: bool,
     open_sessions: bool,
     result_tab: Tab,
@@ -98,15 +111,11 @@ struct App {
 }
 
 impl App {
-    fn new(ctx: &egui::Context, mode: Login) -> Self {
-        theme::style(ctx);
+    fn state() -> Self {
         let (sender, events) = mpsc::channel();
-        let registration = login::get();
-        #[cfg(any(windows, target_os = "macos"))]
-        let tray = tray::Tray::new(ctx.clone(), sender.clone());
-        let mut app = Self {
+        Self {
             #[cfg(any(windows, target_os = "macos"))]
-            tray: tray.ok(),
+            tray: None,
             sender,
             events,
             overview: None,
@@ -115,6 +124,10 @@ impl App {
             sessions: sessions::Sessions::default(),
             hidden: false,
             check_at: std::time::Instant::now(),
+            checking: false,
+            automatic: false,
+            check_error: None,
+            checked: None,
             initial: true,
             open_sessions: false,
             result_tab: Tab::Vm,
@@ -123,10 +136,23 @@ impl App {
             progress: String::new(),
             output: String::new(),
             failed: false,
-            login_error: registration.as_ref().err().map(ToString::to_string),
-            login: registration.unwrap_or_default(),
+            login_error: None,
+            login: Login::Off,
             quitting: false,
-        };
+        }
+    }
+
+    fn new(ctx: &egui::Context, mode: Login) -> Self {
+        theme::style(ctx);
+        let mut app = Self::state();
+        match login::get() {
+            Ok(login) => app.login = login,
+            Err(error) => app.login_error = Some(error.to_string()),
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            app.tray = tray::Tray::new(ctx.clone(), app.sender.clone()).ok();
+        }
         let at_login = mode != Login::Off && mode == app.login;
         if at_login && app.has_tray() {
             app.hidden = true;
@@ -168,13 +194,81 @@ impl App {
                 self.status(),
                 vm.is_some_and(|v| v.config.is_some()),
                 vm.is_some_and(|v| v.running),
-                self.busy,
+                self.busy || self.checking,
             );
         }
     }
 
+    fn check(&mut self, ctx: &egui::Context, automatic: bool) {
+        if self.checking || self.busy {
+            return;
+        }
+        self.checking = true;
+        self.automatic = automatic;
+        let running = self.overview.as_ref().is_some_and(|vm| vm.running);
+        let tx = self.sender.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _guard = VM_ACCESS.lock().unwrap_or_else(|e| e.into_inner());
+            let event = if automatic && agent_launcher::vm_running().is_ok_and(|v| v == running) {
+                Event::Unchanged
+            } else {
+                match Launcher::open() {
+                    Ok(launcher) => {
+                        let result = if automatic {
+                            Ok(())
+                        } else {
+                            launcher.run(Action::Status, false, &|_| {})
+                        };
+                        Event::Checked(launcher.overview(), result)
+                    }
+                    Err(err) => Event::Checked(Err(err), Ok(())),
+                }
+            };
+            let _ = tx.send(event);
+            ctx.request_repaint();
+        });
+    }
+
+    fn accept_check(&mut self, overview: Result<Overview>, result: Result<()>) {
+        let next = match overview {
+            Ok(vm) => vm,
+            Err(err) => {
+                self.check_error = Some(format!("{err:#}"));
+                return;
+            }
+        };
+        self.check_error = result.err().map(|err| format!("{err:#}"));
+        self.checked = (!self.automatic).then(std::time::Instant::now);
+        let previous = self.overview.as_ref();
+        let replaced = previous.and_then(|vm| vm.config.as_ref()) != next.config.as_ref();
+        if replaced || previous.is_some_and(|vm| vm.running != next.running) {
+            self.sessions.disconnect();
+            self.pending = None;
+            if replaced {
+                self.resources = next
+                    .config
+                    .as_ref()
+                    .map(|c| c.resources)
+                    .unwrap_or_default();
+            }
+            if !next.running && self.tab == Tab::Sessions {
+                self.tab = Tab::Vm;
+            }
+        }
+        if self.overview.is_none() && self.check_error.is_none() {
+            self.failed = false;
+            self.output.clear();
+        }
+        self.overview = Some(next);
+    }
+
     fn run(&mut self, ctx: &egui::Context, action: Option<Action>, debug: bool) {
-        if self.busy || self.sessions.pending() {
+        if !self.initial && action.is_none() && !debug {
+            self.check(ctx, false);
+            return;
+        }
+        if self.busy || self.checking || self.sessions.pending() {
             return;
         }
         self.result_tab = self.tab;
@@ -210,10 +304,7 @@ impl App {
                     result = launcher.open_debug().map(|_| String::new());
                 } else if let Some(action) = action {
                     let messages = std::cell::RefCell::new(Vec::new());
-                    let log = matches!(
-                        action,
-                        Action::Doctor | Action::Status | Action::Logs | Action::Backup
-                    );
+                    let log = matches!(action, Action::Doctor | Action::Logs | Action::Backup);
                     let run = launcher.run(action, false, &|text| {
                         if log {
                             messages.borrow_mut().push(text.to_owned());
@@ -254,7 +345,7 @@ impl App {
     fn menu(&mut self, ctx: &egui::Context, id: &str) {
         match id {
             "quit" => self.quit(ctx),
-            "open" if !self.busy => {
+            "open" if !self.busy && !self.checking => {
                 self.show(ctx);
                 self.tab = Tab::Sessions;
                 if !self.overview.as_ref().is_some_and(|vm| vm.running) {
@@ -282,18 +373,11 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.sessions.poll();
-        if !self.hidden
-            && !self.busy
-            && let Some(vm) = &self.overview
-        {
+        if !self.hidden && !self.busy && !self.checking && self.overview.is_some() {
             let now = std::time::Instant::now();
-            if now >= self.check_at && !self.sessions.pending() {
-                self.check_at = now + std::time::Duration::from_secs(8);
-                if agent_launcher::vm_running().is_ok_and(|running| running != vm.running) {
-                    self.run(ctx, None, false);
-                }
-            }
-            if self.check_at > now {
+            if now >= self.check_at {
+                self.check(ctx, true);
+            } else {
                 ctx.request_repaint_after(self.check_at - now);
             }
         }
@@ -311,6 +395,15 @@ impl eframe::App for App {
             match event {
                 #[cfg(any(windows, target_os = "macos"))]
                 Event::Menu(id) => self.menu(ctx, &id),
+                Event::Unchanged | Event::Checked(..) => {
+                    self.checking = false;
+                    self.check_at = std::time::Instant::now() + std::time::Duration::from_secs(8);
+                    if let Event::Checked(overview, result) = event {
+                        self.accept_check(overview, result);
+                        self.sync_tray();
+                    }
+                    ctx.request_repaint_after(std::time::Duration::from_secs(8));
+                }
                 Event::Progress(text) => {
                     self.progress = match text.as_str() {
                         "Waiting for Fedora Cloud" => "Fedora Cloud の起動を待っています".into(),
@@ -324,6 +417,10 @@ impl eframe::App for App {
                 }
                 Event::Done(overview, output) => {
                     self.busy = false;
+                    self.check_at = std::time::Instant::now() + std::time::Duration::from_secs(8);
+                    ctx.request_repaint_after(std::time::Duration::from_secs(8));
+                    self.check_error = None;
+                    self.checked = None;
                     let error = output
                         .as_ref()
                         .err()
@@ -353,8 +450,10 @@ impl eframe::App for App {
                     } else if running && (self.initial || self.open_sessions) {
                         self.tab = Tab::Sessions;
                     }
+                    if self.initial || self.open_sessions {
+                        self.sessions.refresh_now();
+                    }
                     self.initial = false;
-                    self.sessions.refresh_now();
                     self.sync_tray();
                 }
             }

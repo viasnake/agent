@@ -2,7 +2,7 @@ use super::{Action, App, Login, Tab, login, theme};
 use eframe::egui::{self, Align, Button, Frame, Layout, Margin, RichText, Stroke, Ui, vec2};
 
 impl App {
-    fn header(&mut self, ui: &mut Ui, enabled: bool, running: bool) {
+    fn header(&mut self, ui: &mut Ui, running: bool) {
         let border = ui.visuals().window_stroke;
         let header = Frame::NONE
             .inner_margin(Margin::symmetric(12, 6))
@@ -22,7 +22,7 @@ impl App {
                             ui.visuals().weak_text_color()
                         };
                         let link = ui.add_enabled(
-                            running || tab != Tab::Sessions,
+                            (running && !self.busy) || tab != Tab::Sessions,
                             Button::new(RichText::new(label).color(color))
                                 .frame_when_inactive(false)
                                 .min_size(vec2(0., 32.)),
@@ -40,13 +40,41 @@ impl App {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 9.;
-                        if ui.add_enabled(enabled, Button::new("状態を確認")).clicked() {
-                            self.run(ui.ctx(), Some(Action::Status), false);
+                        let recent = self.checked.is_some_and(|t| t.elapsed().as_secs() < 2);
+                        let label = if self.checking && !self.automatic {
+                            "確認中…"
+                        } else if recent && self.check_error.is_none() {
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_secs(2));
+                            "確認済み"
+                        } else {
+                            "状態を確認"
+                        };
+                        if theme::refresh(
+                            ui,
+                            !self.busy && !self.checking,
+                            Button::new(label).min_size(vec2(96., 30.)),
+                        )
+                        .clicked()
+                        {
+                            self.check(ui.ctx(), false);
                         }
-                        ui.label(format!("VM {}", self.status()));
+                        if let Some(error) = &self.check_error {
+                            let button = ui.button(
+                                RichText::new("確認失敗").color(ui.visuals().error_fg_color),
+                            );
+                            egui::Popup::from_toggle_button_response(&button).show(|ui| {
+                                ui.set_max_width(340.);
+                                ui.label(error);
+                            });
+                        } else {
+                            ui.label(format!("VM {}", self.status()));
+                        }
                         theme::dot(
                             ui,
-                            if self.busy {
+                            if self.check_error.is_some() {
+                                ui.visuals().error_fg_color
+                            } else if self.busy {
                                 ui.visuals().warn_fg_color
                             } else if running {
                                 theme::running(ui)
@@ -65,13 +93,13 @@ impl App {
     }
 
     pub fn render(&mut self, ui: &mut Ui) {
-        let enabled = !self.busy && !self.sessions.pending();
+        let enabled = !self.busy && !self.checking && !self.sessions.pending();
         egui::CentralPanel::default()
             .frame(Frame::NONE.fill(ui.visuals().panel_fill))
             .show(ui, |ui| {
                 let running = self.overview.as_ref().is_some_and(|v| v.running);
                 ui.spacing_mut().item_spacing.y = 0.;
-                self.header(ui, enabled, running);
+                self.header(ui, running);
                 ui.spacing_mut().item_spacing.y = 8.;
                 if self.busy {
                     Frame::NONE.inner_margin(12).show(ui, |ui| {
@@ -85,9 +113,8 @@ impl App {
                     if let Some(config) = self.overview.as_ref().and_then(|v| v.config.as_ref())
                         && !self.busy
                         && !self.hidden
-                        && self.pending.is_none()
                     {
-                        self.sessions.show(ui, config);
+                        self.sessions.show(ui, config, self.pending.is_none());
                     }
                     return;
                 }
@@ -104,7 +131,7 @@ impl App {
                                     ui.colored_label(ui.visuals().error_fg_color, &self.output);
                                     ui.separator();
                                 }
-                                ui.add_enabled_ui(enabled, |ui| match self.tab {
+                                ui.add_enabled_ui(!self.busy, |ui| match self.tab {
                                     Tab::Vm => self.vm(ui),
                                     Tab::Maintenance => self.maintenance(ui),
                                     Tab::Settings => self.settings(ui),
@@ -120,6 +147,17 @@ impl App {
                             });
                     });
             });
+        theme::restore_refresh_focus(ui.ctx());
+        if !self.busy
+            && !self.hidden
+            && let Some(config) = self
+                .overview
+                .as_ref()
+                .filter(|v| v.running)
+                .and_then(|v| v.config.as_ref())
+        {
+            self.sessions.show_setup(ui.ctx(), config);
+        }
         if let Some(action) = self.pending.clone() {
             let dialog = theme::modal(ui.ctx(), "confirm").show(ui.ctx(), |ui| {
                 ui.set_width(398.);
@@ -202,7 +240,7 @@ impl App {
                     if theme::danger(ui, true, "停止…").clicked() {
                         self.pending = Some(Action::Stop);
                     }
-                } else if theme::primary(ui, true, "起動").clicked() {
+                } else if theme::primary(ui, !self.checking, "起動").clicked() {
                     self.run(ui.ctx(), Some(Action::Start), false);
                 }
             });
@@ -223,10 +261,14 @@ impl App {
             }
             ui.add_space(4.);
             ui.horizontal(|ui| {
-                if theme::primary(ui, !reserved, "VM を作成して起動").clicked() {
+                if theme::primary(ui, !reserved && !self.checking, "VM を作成して起動").clicked()
+                {
                     self.run(ui.ctx(), Some(Action::Init(self.resources)), false);
                 }
-                if ui.button("動作確認").clicked() {
+                if ui
+                    .add_enabled(!self.checking, Button::new("動作確認"))
+                    .clicked()
+                {
                     self.run(ui.ctx(), Some(Action::Doctor), false);
                 }
             });
@@ -264,20 +306,24 @@ impl App {
     }
 
     fn maintenance(&mut self, ui: &mut Ui) {
+        let free = !self.checking && !self.sessions.pending();
         let exists = self.overview.as_ref().is_some_and(|v| v.config.is_some());
         let running = self.overview.as_ref().is_some_and(|v| v.running);
         ui.heading("診断");
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(running, Button::new("Web GUI（デバッグ用）"))
+                .add_enabled(free && running, Button::new("Web GUI（デバッグ用）"))
                 .clicked()
             {
                 self.run(ui.ctx(), None, true);
             }
-            if ui.button("動作確認").clicked() {
+            if ui.add_enabled(free, Button::new("動作確認")).clicked() {
                 self.run(ui.ctx(), Some(Action::Doctor), false);
             }
-            if ui.add_enabled(running, Button::new("ログを表示")).clicked() {
+            if ui
+                .add_enabled(free && running, Button::new("ログを表示"))
+                .clicked()
+            {
                 self.run(ui.ctx(), Some(Action::Logs), false);
             }
         });
@@ -308,7 +354,7 @@ impl App {
         }
         if exists
             && ui
-                .add_enabled(!running, Button::new("バックアップを作成"))
+                .add_enabled(!running && free, Button::new("バックアップを作成"))
                 .on_disabled_hover_text("先に VM を停止してください。")
                 .clicked()
         {
@@ -330,6 +376,25 @@ impl App {
     }
 
     fn settings(&mut self, ui: &mut Ui) {
+        ui.heading("Agent の設定");
+        ui.horizontal_wrapped(|ui| {
+            let running = self.overview.as_ref().is_some_and(|vm| vm.running);
+            if theme::primary(
+                ui,
+                running && !self.sessions.writing(),
+                "モデル接続・作業設定",
+            )
+            .clicked()
+            {
+                self.sessions.open_setup(false);
+            }
+            ui.weak(if running {
+                "モデル、MCP、認証情報、指示などを管理します。"
+            } else {
+                "VM を起動すると設定できます。"
+            });
+        });
+        ui.separator();
         ui.heading("ログイン時の動作");
         if let Some(error) = &self.login_error {
             ui.colored_label(ui.visuals().error_fg_color, error);
@@ -370,7 +435,7 @@ impl App {
             });
             ui.add_enabled_ui(enabled, |ui| {
                 self.resources(ui, false);
-                if theme::primary(ui, changed, "変更を保存").clicked() {
+                if theme::primary(ui, changed && !self.checking, "変更を保存").clicked() {
                     self.run(
                         ui.ctx(),
                         Some(Action::Resize {
