@@ -56,6 +56,7 @@ pub struct Sessions {
     queued: Option<Operation>,
     writing: bool,
     changing_model: bool,
+    opening_editor: bool,
     refresh: Option<Instant>,
     error: Option<String>,
     load_error: Option<String>,
@@ -146,6 +147,7 @@ impl Sessions {
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
         self.refreshing = matches!(op, Operation::Refresh | Operation::Files);
+        self.opening_editor = matches!(op, Operation::Editor);
         self.changing_model = matches!(op, Operation::Model(_));
         self.writing = match &op {
             Operation::Setup(req) => req.writing(),
@@ -169,7 +171,11 @@ impl Sessions {
                 if list_only {
                     client.list().map(Reply::List)
                 } else {
-                    client.execute(selected, &op)
+                    let reply = client.execute(selected, &op)?;
+                    if let Reply::Workspace(id) = reply {
+                        launcher.open_workspace(&config, id)?;
+                    }
+                    Ok(reply)
                 }
             });
             let _ = tx.send(Completion {
@@ -243,6 +249,7 @@ impl Sessions {
             Err(mpsc::TryRecvError::Empty) => return,
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.pending = None;
+                self.opening_editor = false;
                 self.refreshing = false;
                 self.writing = false;
                 self.failed("接続が切れました。".into());
@@ -250,6 +257,7 @@ impl Sessions {
             }
         };
         self.pending = None;
+        self.opening_editor = false;
         self.refreshing = false;
         self.writing = false;
         self.client = Some(done.client);
@@ -296,6 +304,10 @@ impl Sessions {
                 self.stale = true;
                 self.load_error = Some(err.to_string());
                 self.refresh = Some(Instant::now() + Duration::from_secs(3));
+            }
+            Ok(Reply::Workspace(_)) => {}
+            Err(err) if matches!(done.op, Operation::Editor) => {
+                self.error = Some(err.to_string());
             }
             Err(err) if matches!(done.op, Operation::Models) => {
                 self.picker.loaded(Err(err.to_string()));
@@ -728,7 +740,10 @@ impl Sessions {
                                         draft,
                                         attachments: &attachments,
                                         ready: free && !self.stale,
-                                        writing: (self.writing && !self.changing_model)
+                                        opening_editor: self.opening_editor,
+                                        writing: (self.writing
+                                            && !self.changing_model
+                                            && !self.opening_editor)
                                             || self.queued.is_some(),
                                         picker: &mut self.picker,
                                     },
@@ -920,6 +935,7 @@ mod tests {
             ),
             backups: vec![],
             invalid_backups: 0,
+            ssh_port: Some(2222),
             disk_bytes: 42,
         };
         app.overview = Some(vm.clone());
@@ -968,6 +984,7 @@ mod tests {
             running: true,
             backups: vec![],
             invalid_backups: 0,
+            ssh_port: Some(2222),
             disk_bytes: 0,
         });
         app.tab = Tab::Sessions;

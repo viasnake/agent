@@ -18,6 +18,7 @@ pub(super) struct Input<'a> {
     pub attachments: &'a [String],
     pub ready: bool,
     pub writing: bool,
+    pub opening_editor: bool,
     pub picker: &'a mut super::model_picker::ModelPicker,
 }
 
@@ -33,6 +34,7 @@ pub(super) fn show(
         attachments,
         ready,
         writing,
+        opening_editor,
         picker,
     } = input;
     let c = &view.conversation;
@@ -62,6 +64,17 @@ pub(super) fn show(
                 .clicked()
             {
                 op = Some(Operation::Files);
+            }
+            if !archived {
+                if opening_editor {
+                    ui.spinner().on_hover_text("Remote SSH に接続中");
+                } else if ui
+                    .add_enabled(ready, theme::quiet("VS Code"))
+                    .on_hover_text("Remote SSH でセッションの作業フォルダーを開く")
+                    .clicked()
+                {
+                    op = Some(Operation::Editor);
+                }
             }
             if c.status == Status::Running {
                 if theme::danger(ui, ready, "応答を停止").clicked() {

@@ -305,7 +305,13 @@ pub fn publish(stage: tempfile::TempDir, dst: &Path) -> Result<()> {
 
 pub fn destroy(dir: &Path, config: &Config) -> Result<()> {
     let mut known = config.files();
-    known.extend(["console.log", "qemu.log", "launch.pid", "qemu.pid"]);
+    known.extend([
+        "console.log",
+        "qemu.log",
+        "launch.pid",
+        "qemu.pid",
+        "editor.json",
+    ]);
     validate_entries(dir, Some(&known))?;
     fs::remove_dir_all(dir)?;
     Ok(())

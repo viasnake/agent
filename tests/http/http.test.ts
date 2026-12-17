@@ -73,6 +73,59 @@ test("the root is read-only and no browser bundle is served", async () => {
   }
 });
 
+test("explicit editor preparation initializes only the selected session as work", async () => {
+  await using f = await fixture();
+  const app = await createServer(f.service);
+  const host = "127.0.0.1:8080";
+  try {
+    const auth = await app.inject({ url: "/api/session", headers: { host } });
+    const headers = {
+      host,
+      origin: "http://" + host,
+      cookie: auth.headers["set-cookie"]!.toString().split(";")[0]!,
+      "x-csrf-token": auth.json().csrf,
+    };
+    const prepare = (id: string, payload = {}, csrf = true) =>
+      app.inject({
+        method: "POST",
+        url: `/api/conversations/${id}/workspace`,
+        payload,
+        headers: csrf ? headers : { ...headers, "x-csrf-token": "invalid" },
+      });
+    const { id } = await f.service.sessions.create(randomUUID(), "Edit");
+    const other = await f.service.sessions.create(randomUUID(), "Other");
+    assert.equal((await prepare(id, {}, false)).statusCode, 403);
+    assert.equal((await prepare(id, { path: "/etc" })).statusCode, 400);
+    assert.equal((await prepare(randomUUID())).statusCode, 404);
+    await f.service.sessions.update(other.id, { archived: true });
+    assert.equal((await prepare(other.id)).statusCode, 409);
+    assert.equal(
+      (await f.service.sessions.conversation(id)).workspaceCreated,
+      false,
+    );
+    assert.deepEqual((await prepare(id)).json(), { id });
+    const file = join(
+      f.config.dataRoot,
+      "work/conversations",
+      id,
+      "outputs",
+      "edit.txt",
+    );
+    await writeFile(file, "remote edit");
+    assert.deepEqual((await prepare(id)).json(), { id });
+    assert.equal(
+      (await f.service.files.download(id, "outputs/edit.txt")).toString(),
+      "remote edit",
+    );
+    assert.equal(
+      (await f.service.sessions.conversation(other.id)).workspaceCreated,
+      false,
+    );
+  } finally {
+    await app.close();
+  }
+});
+
 test("local automatic session, Host/Origin/CSRF, idempotent requests, attachments, output downloads and bounded pagination", async () => {
   const f = await fixture([
       call("write", { path: "outputs/file.txt", content: "result" }),

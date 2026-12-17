@@ -45,6 +45,18 @@ export async function registerFiles(
     const { path } = fileQuery.parse(request.query);
     return sendImage(reply, await service.files.fileImage(id, path));
   });
+  app.post("/api/conversations/:id/workspace", async (request) => {
+    const { id } = identifier.parse(request.params);
+    z.object({}).strict().parse(request.body);
+    return service.exclusive(async () => {
+      service.assertHealthy();
+      const conversation = await service.sessions.conversation(id);
+      if (conversation.archived)
+        throw new AppError(409, "セッションを一覧に戻してから開いてください");
+      await service.files.workspace(id);
+      return { id };
+    });
+  });
   app.get("/api/conversations/:id/files", async (request) => {
     const { id } = identifier.parse(request.params);
     return service.files.list(id);

@@ -77,61 +77,6 @@ fn save_copy(dest: &std::path::Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(windows, target_os = "macos", test))]
-fn editor_command(
-    program: &std::path::Path,
-    dest: &std::path::Path,
-) -> Result<std::process::Command> {
-    ensure!(
-        dest.is_absolute()
-            && !matches!(
-                dest.extension()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default()
-                    .to_ascii_lowercase()
-                    .as_str(),
-                "code-workspace" | "vsix"
-            ),
-        "通常のファイル名を指定してください。"
-    );
-    let mut cmd = std::process::Command::new(program);
-    #[cfg(target_os = "macos")]
-    cmd.args(["-b", "com.microsoft.VSCode"]);
-    cmd.arg(dest);
-    Ok(cmd)
-}
-
-#[cfg(any(windows, target_os = "macos"))]
-fn open_in_code(dest: &std::path::Path, text: &str) -> Result<()> {
-    #[cfg(windows)]
-    let program = [
-        ("LOCALAPPDATA", "Programs/Microsoft VS Code/Code.exe"),
-        ("ProgramFiles", "Microsoft VS Code/Code.exe"),
-    ]
-    .into_iter()
-    .filter_map(|(key, suffix)| std::env::var_os(key).map(|dir| PathBuf::from(dir).join(suffix)))
-    .find(|exe| exe.is_absolute() && exe.is_file())
-    .context("VS Code が見つかりません。")?;
-    #[cfg(target_os = "macos")]
-    let program = PathBuf::from("/usr/bin/open");
-    let mut command = editor_command(&program, dest)?;
-    // Keep the exact preview, even if the VM has already written a newer version.
-    save_copy(dest, text.as_bytes())?;
-    let mut child = command
-        .spawn()
-        .context("保存しましたが、VS Code を開けません。")?;
-    #[cfg(target_os = "macos")]
-    ensure!(
-        child.wait()?.success(),
-        "保存しましたが、VS Code を開けません。"
-    );
-    #[cfg(windows)]
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
-}
-
 fn display_name(path: &str) -> &str {
     let base = path.rsplit('/').next().unwrap_or_default();
     if path.starts_with("attachments/")
@@ -359,23 +304,6 @@ impl Files {
                 close = theme::icon(ui, theme::Icon::Close, "ファイルを閉じる").clicked();
                 if let Some(path) = &self.path {
                     op = save(ui, path, free);
-                    if let Some(Preview::Text(text, _)) = &self.preview {
-                        let open = ui
-                            .add_enabled(free, theme::quiet("VS Code"))
-                            .on_hover_text("PC にコピーを保存して VS Code で開く");
-                        #[cfg(any(windows, target_os = "macos"))]
-                        if open.clicked()
-                            && let Some(dest) = rfd::FileDialog::new()
-                                .set_title("PC に保存して VS Code で開く")
-                                .set_file_name(display_name(path))
-                                .save_file()
-                        {
-                            self.error = open_in_code(&dest, text).err().map(|e| e.to_string());
-                            self.saved = self.error.is_none();
-                        }
-                        #[cfg(not(any(windows, target_os = "macos")))]
-                        let _ = (open, text);
-                    }
                 } else if !archived {
                     let add = ui
                         .add_enabled_ui(free, |ui| {
@@ -541,20 +469,9 @@ mod tests {
     }
 
     #[test]
-    fn editor_uses_one_absolute_file_argument_and_never_overwrites_edits() {
+    fn downloads_never_overwrite_local_edits() {
         let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("editor");
         let file = dir.path().join("あ & b.txt");
-        let cmd = editor_command(&program, &file).unwrap();
-        assert_eq!(cmd.get_program(), program);
-        assert_eq!(cmd.get_args().last().unwrap(), file);
-        for bad in [
-            PathBuf::from("--version"),
-            dir.path().join("x.CODE-WORKSPACE"),
-            dir.path().join("x.vsix"),
-        ] {
-            assert!(editor_command(&program, &bad).is_err());
-        }
         save_copy(&file, b"draft").unwrap();
         assert!(save_copy(&file, b"new").is_err());
         assert_eq!(std::fs::read(file).unwrap(), b"draft");

@@ -184,6 +184,7 @@ pub enum Operation {
     Refresh,
     Files,
     Terminal,
+    Editor,
     Preview(String),
     Transfer(super::files::Transfer),
     Older(String),
@@ -203,6 +204,7 @@ pub enum Reply {
     Files(super::files::Listing),
     Preview(super::files::Preview),
     Downloaded,
+    Workspace(Uuid),
     List(Vec<Summary>),
     Snapshot(Vec<Summary>, Option<Box<View>>),
     Older(Page),
@@ -467,6 +469,11 @@ impl Client {
                 self.credentials = None;
                 continue;
             }
+            if status == 404 && path.ends_with("/workspace") {
+                bail!(
+                    "セッションが見つからないか、VM の更新が必要です。「仮想マシン」で通常の更新を実行してください。"
+                );
+            }
             let message = failure["error"].as_str().unwrap_or("操作に失敗しました。");
             bail!(
                 "{}（{}）",
@@ -504,6 +511,20 @@ impl Client {
     pub fn execute(&mut self, selected: Option<Uuid>, op: &Operation) -> Result<Reply> {
         const LIST: &str = "conversations";
         match op {
+            Operation::Editor => {
+                #[derive(Deserialize)]
+                struct Workspace {
+                    id: Uuid,
+                }
+                let id = selected.context("セッションを選択してください。")?;
+                let workspace: Workspace = self.send(
+                    Method::POST,
+                    &format!("{LIST}/{id}/workspace"),
+                    Some(json!({})),
+                )?;
+                ensure!(workspace.id == id, "セッションが一致しません。");
+                Ok(Reply::Workspace(id))
+            }
             Operation::Preview(path) => {
                 let id = selected.context("セッションを選択してください。")?;
                 let bytes = super::files::read(self, &format!("{LIST}/{id}"), path)?;
@@ -751,6 +772,25 @@ mod tests {
         assert!(download.execute(&mut client, &session).is_err());
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "edited");
         task.join().unwrap();
+    }
+
+    #[test]
+    fn editor_preparation_is_bound_to_the_selected_session() {
+        let id = Uuid::new_v4();
+        let (mut client, task) = exchange(vec![
+            (200, json!({"csrf":"b".repeat(64)})),
+            (200, json!({"id":id})),
+            (200, json!({"id":Uuid::new_v4()})),
+            (404, json!({})),
+        ]);
+        assert!(client.execute(None, &Operation::Editor).is_err());
+        assert!(
+            matches!(client.execute(Some(id),&Operation::Editor),Ok(Reply::Workspace(found)) if id==found)
+        );
+        assert!(client.execute(Some(id), &Operation::Editor).is_err());
+        let error = client.execute(Some(id), &Operation::Editor).err().unwrap();
+        assert!(error.to_string().contains("通常の更新"));
+        assert_eq!(task.join().unwrap(), [json!({}), json!({}), json!({})]);
     }
 
     #[test]

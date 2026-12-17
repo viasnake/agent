@@ -1,4 +1,5 @@
 mod control;
+mod editor;
 mod host;
 mod image;
 mod machine;
@@ -43,6 +44,7 @@ pub enum Action {
 pub struct Overview {
     pub config: Option<Config>,
     pub running: bool,
+    pub ssh_port: Option<u16>,
     pub backups: Vec<Backup>,
     pub invalid_backups: usize,
     pub disk_bytes: u64,
@@ -143,6 +145,11 @@ impl Launcher {
         Ok(Overview {
             config,
             running,
+            ssh_port: if running {
+                editor::port(&self.dir()).ok()
+            } else {
+                None
+            },
             backups,
             invalid_backups,
             disk_bytes,

@@ -354,15 +354,21 @@ impl App {
                 cols[2].weak("接続先");
                 let url = egui::Label::new(RichText::new(config.url()).color(theme::STRONG))
                     .selectable(true);
-                if cols[2].available_width() >= 230. {
+                let target = match (vm.running, vm.ssh_port) {
+                    (true, Some(port)) => format!("SSH 127.0.0.1:{port}"),
+                    (true, None) => "SSH 要再起動".into(),
+                    (false, _) => "SSH 停止中".into(),
+                };
+                let ssh = egui::Label::new(RichText::new(target).weak()).selectable(true);
+                if cols[2].available_width() >= 320. {
                     cols[2].spacing_mut().interact_size.y = 18.;
                     cols[2].horizontal(|ui| {
                         ui.add(url);
-                        ui.weak("SSH 無効");
+                        ui.add(ssh);
                     });
                 } else {
                     cols[2].add(url);
-                    cols[2].weak("SSH 無効");
+                    cols[2].add(ssh);
                 }
             });
         } else if creating {
@@ -665,6 +671,7 @@ mod tests {
             ),
             backups: vec![],
             invalid_backups: 0,
+            ssh_port: Some(2222),
             disk_bytes: 42,
         };
         let labels = |app: &mut App| {
@@ -700,7 +707,7 @@ mod tests {
             "ポート",
             "ディスクファイル",
             "停止中のみ変更可",
-            "SSH 無効",
+            "SSH 127.0.0.1:2222",
         ] {
             assert!(running.contains(field), "{running}");
         }

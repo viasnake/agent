@@ -544,6 +544,7 @@ mod shutdown_tests {
                 running,
                 backups: vec![],
                 invalid_backups: 0,
+                ssh_port: Some(2222),
                 disk_bytes: 0,
             });
             app.failed = failed;

@@ -30,7 +30,10 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
   architecture. Keep guest initialization in `launcher/guest/`.
   Only format a new, signature-free data disk matching both the expected virtio
   serial and VM marker. Never adopt unrelated disks or overwrite an existing VM.
-- Expose one loopback HTTP port. Manage the VM through virtio-serial.
+- Expose one loopback HTTP port and one loopback SSH forward for the editor.
+  Start editor access on demand with a per-VM key, pin the host key over
+  virtio-serial and run editor commands only as work. Keep ordinary sshd masked.
+  Manage the VM through virtio-serial.
   Keep VM files, backups and the virtio-serial control socket private. Validate
   instance identity, commands, lengths and checksums. Confirm shutdown before
   backup or deletion. Restore only a complete verified backup of the same architecture.
