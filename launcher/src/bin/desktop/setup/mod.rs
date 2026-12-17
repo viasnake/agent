@@ -498,7 +498,6 @@ impl Setup {
             ))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.set_max_width((ui.available_width() - 12.).max(1.));
                 ui.spacing_mut().item_spacing.y = 20.;
                 if let Some(err) = &self.editor.error {
                     ui.colored_label(ui.visuals().error_fg_color, err);

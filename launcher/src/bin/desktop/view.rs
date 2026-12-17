@@ -97,7 +97,7 @@ impl App {
             .frame(
                 Frame::NONE
                     .fill(theme::SIDEBAR)
-                    .inner_margin(Margin::symmetric(12, 16)),
+                    .inner_margin(Margin::symmetric(12, theme::TOP)),
             )
     }
 
@@ -154,7 +154,7 @@ impl App {
                             .shrink2(vec2(theme::GUTTER as f32, 0.));
                         ui.scope_builder(egui::UiBuilder::new().max_rect(bounds), |ui| {
                             theme::form(ui);
-                            ui.add_space(theme::GUTTER as f32);
+                            ui.add_space(theme::TOP as f32);
                             if self.result_tab == current && self.failed {
                                 ui.colored_label(ui.visuals().error_fg_color, &self.output);
                             }
@@ -535,10 +535,9 @@ impl App {
         egui::CentralPanel::default()
             .frame(Frame::NONE)
             .show(ui, |ui| {
-                let mut bounds = ui
+                let bounds = ui
                     .available_rect_before_wrap()
-                    .shrink2(vec2(pad, theme::GUTTER as f32));
-                bounds.max.y += 8.;
+                    .shrink2(vec2(pad, theme::TOP as f32));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(bounds), |ui| {
                     theme::form(ui);
                     if self.sessions.setup_section().is_some() {

@@ -85,11 +85,18 @@ pub(super) fn show(
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if let Some(expand) = expand {
-                    // Keep the toggle at the sidebar's original position on wide windows.
+                    // The toggle occupies the sidebar's inset without widening the conversation.
+                    let origin =
+                        egui::pos2(ui.ctx().content_rect().left() + 12., ui.max_rect().top());
+                    let rect =
+                        egui::Rect::from_min_size(origin, vec2(theme::CONTROL, theme::CONTROL));
+                    let mut toggle = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    *expand =
+                        theme::icon(&mut toggle, theme::Icon::Sidebar, "一覧を開く").clicked();
                     ui.add_space(
-                        ui.ctx().content_rect().left() + 12. - ui.next_widget_position().x,
+                        (rect.right() - ui.next_widget_position().x).max(0.)
+                            + ui.spacing().item_spacing.x,
                     );
-                    *expand = theme::icon(ui, theme::Icon::Sidebar, "一覧を開く").clicked();
                 }
                 ui.add(
                     egui::Label::new(

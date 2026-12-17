@@ -686,7 +686,7 @@ impl Sessions {
             };
             let frame = Frame::NONE
                 .fill(theme::SIDEBAR)
-                .inner_margin(Margin::symmetric(16, 16));
+                .inner_margin(Margin::symmetric(16, theme::TOP));
             if only_files {
                 egui::CentralPanel::default()
                     .frame(frame)
@@ -709,7 +709,7 @@ impl Sessions {
             let margin = theme::GUTTER as f32;
             let narrow = ui.ctx().content_rect().width() < 800.;
             egui::CentralPanel::default()
-                .frame(Frame::NONE.inner_margin(Margin::symmetric(0, 16)))
+                .frame(Frame::NONE.inner_margin(Margin::symmetric(0, theme::TOP)))
                 .show(ui, |ui| {
                     let mut bounds = ui.available_rect_before_wrap();
                     bounds = bounds.shrink2(vec2(margin, 0.));
@@ -1003,6 +1003,28 @@ mod tests {
             );
         }
         assert!(rects.iter().all(|pos| *pos == rects[0]));
+        app.sessions.collapsed = true;
+        app.sessions.view.as_mut().unwrap().transcript.push(serde_json::from_value(serde_json::json!({
+            "id":1,"messages":[{"role":"assistant","visibleInTranscript":true,"content":"LeftEdge"}]
+        })).unwrap());
+        for width in [680., 1298.] {
+            let mut frame = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(width, 624.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.render(ui),
+            );
+            frame.textures_delta.clear();
+            let left = frame.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == "LeftEdge" => Some(t.pos.x),
+                _ => None,
+            });
+            assert_eq!(left, Some(theme::GUTTER as f32));
+        }
     }
 
     #[test]

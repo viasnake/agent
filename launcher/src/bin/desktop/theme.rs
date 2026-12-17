@@ -22,6 +22,7 @@ const SELECTED: Color32 = rgb(0x2c313a);
 
 pub const CONTROL: f32 = 36.;
 pub const GUTTER: i8 = 24;
+pub const TOP: i8 = 16;
 pub const TITLE: f32 = 18.;
 
 // Use the same local UI face for Japanese and Latin text. Keep eframe's
