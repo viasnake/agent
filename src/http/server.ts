@@ -126,7 +126,7 @@ export async function createServer(
     // Count handler completion, not socket lifetime: a client disconnect does
     // not necessarily cancel a settings write or a worker operation.
     if (
-      !(route.url.startsWith("/api/") || route.url === "/oauth/callback") ||
+      !(route.url.startsWith("/api/") || route.url.startsWith("/oauth/")) ||
       [
         "/api/session",
         "/api/terminal",

@@ -5,6 +5,7 @@ import { rm } from "node:fs/promises";
 import { test } from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { questionInput } from "../../src/sessions/choices.js";
+import { setupInput } from "../../src/sessions/setup.js";
 import { answer, call, fixture, until } from "../fixtures/support.js";
 
 const question = {
@@ -13,6 +14,47 @@ const question = {
 };
 const messages = (view: View) =>
   view.transcript.flatMap((entry) => entry.messages);
+
+test("setup suggestions only stage bounded choices in the requesting turn", async (t) => {
+  for (const bad of [
+    { target: "openai", key: "secret" },
+    { target: "mcp", command: "/bin/sh" },
+    { target: "git", runSeconds: 2 },
+    { target: "agent", runSeconds: 3601 },
+  ])
+    assert.equal(setupInput.safeParse(bad).success, false);
+  const draft = { target: "agent", runSeconds: 90 };
+  const f = await fixture([call("propose_setup", draft), answer("review")]);
+  t.after(async () => {
+    await f.service.close();
+    await rm(f.root, { recursive: true, force: true });
+  });
+  const before = f.service.settings.snapshot();
+  const { id } = await f.service.sessions.create(randomUUID(), "setup");
+  await f.service.admission.send(id, randomUUID(), "change timeout");
+  await until(
+    async () => (await f.service.sessions.conversation(id)).status === "idle",
+  );
+  assert.deepEqual((await f.service.history.view(id)).setup, {
+    ...draft,
+    revision: before.revision,
+  });
+  assert.deepEqual(f.service.settings.snapshot(), before);
+  await f.service.saveSettings({
+    revision: before.revision,
+    instructions: before.instructions,
+    models: [],
+    mcp: [],
+    limits: { ...before.limits, runSeconds: 90 },
+  });
+  assert.equal((await f.service.history.view(id)).setup, undefined);
+  f.faux.setResponses([answer("next")]);
+  await f.service.admission.send(id, randomUUID(), "next");
+  await until(
+    async () => (await f.service.sessions.conversation(id)).status === "idle",
+  );
+  assert.equal((await f.service.history.view(id)).setup, undefined);
+});
 
 test("a choice ends the response and is validated, deduplicated, and recorded as user input", async (t) => {
   const f = await fixture([call("request_user_input", question)]);

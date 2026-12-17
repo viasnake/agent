@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { AgentService } from "../../app.js";
@@ -109,24 +109,43 @@ export function registerSettings(app: FastifyInstance, service: AgentService) {
     z.object({}).strict().parse(request.body);
     return service.mcp.disconnect(id);
   });
-  app.post("/api/settings/mcp/:id/oauth", async (request, reply) => {
-    const { id } = identifier.parse(request.params);
-    z.object({}).strict().parse(request.body);
-    const binding = randomBytes(32).toString("hex");
-    const url = await service.remote.begin(
-      service.mcp.server(id),
-      request.headers.origin!,
-      binding,
-    );
+  function bind(reply: FastifyReply, binding: string) {
     // Only this short-lived callback cookie is Lax. The API session stays Strict.
     reply.setCookie("agent_oauth", binding, {
       path: "/oauth/callback",
       httpOnly: true,
       sameSite: "lax",
-      secure: request.protocol === "https",
+      secure: reply.request.protocol === "https",
       maxAge: 600,
     });
+  }
+  app.post("/api/settings/mcp/:id/oauth", async (request, reply) => {
+    const { id } = identifier.parse(request.params);
+    const { desktop } = z
+      .object({ desktop: z.literal(true).optional() })
+      .strict()
+      .parse(request.body);
+    const binding = randomBytes(32).toString("hex");
+    const url = await service.remote.begin(
+      service.mcp.server(id),
+      request.headers.origin!,
+      binding,
+      desktop,
+    );
+    if (desktop) return { ticket: url };
+    bind(reply, binding);
     return { url };
+  });
+  app.get("/oauth/desktop/:ticket", async (request, reply) => {
+    const { ticket } = z
+      .object({ ticket: z.string().regex(/^[a-f0-9]{64}$/) })
+      .parse(request.params);
+    const { binding, url } = service.remote.handoff(
+      ticket,
+      request.headers.host ?? "",
+    );
+    bind(reply, binding);
+    return reply.redirect(url);
   });
   app.get("/oauth/callback", async (request, reply) => {
     const query = z
@@ -135,13 +154,19 @@ export function registerSettings(app: FastifyInstance, service: AgentService) {
         code: z.string().min(1).max(4096),
       })
       .parse(request.query);
-    await service.remote.finish(
+    const desktop = await service.remote.finish(
       query.state,
       query.code,
       request.cookies.agent_oauth ?? "",
       request.headers.host ?? "",
     );
     reply.clearCookie("agent_oauth", { path: "/oauth/callback" });
+    if (desktop)
+      return reply
+        .type("text/plain; charset=utf-8")
+        .send(
+          "認証が完了しました。管理アプリに戻り、設定を再読み込みしてください。",
+        );
     return reply.redirect("/?settings=mcp&authorized=1");
   });
 }

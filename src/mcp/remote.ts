@@ -29,6 +29,7 @@ type Login = {
   binding: string;
   origin: string;
   url?: string;
+  desktop?: { ticket?: string; expires: number };
 };
 export class RemoteMcp {
   private pending = new Map<string, Login>();
@@ -145,6 +146,7 @@ export class RemoteMcp {
     server: McpConfig,
     origin: string,
     binding: string,
+    desktop = false,
   ): Promise<string> {
     if (server.transport !== "http" || server.auth !== "oauth")
       throw new AppError(400, "OAuth 対応の HTTP MCP を選択してください");
@@ -176,7 +178,10 @@ export class RemoteMcp {
       });
       if (result !== "REDIRECT" || !login.url)
         throw new Error("Authorization redirect missing");
-      return login.url;
+      if (!desktop) return login.url;
+      const ticket = randomBytes(32).toString("hex");
+      login.desktop = { ticket, expires: Date.now() + 60_000 };
+      return ticket;
     } catch {
       this.pending.delete(state);
       throw new AppError(
@@ -185,12 +190,27 @@ export class RemoteMcp {
       );
     }
   }
-  async finish(
-    state: string,
-    code: string,
-    binding: string,
-    host: string,
-  ): Promise<void> {
+  // The native client and system browser have separate cookie jars. Hand off
+  // only this authorization, never the authenticated API session.
+  handoff(ticket: string, host: string) {
+    for (const login of this.pending.values()) {
+      if (
+        login.desktop?.ticket === ticket &&
+        login.desktop.expires > Date.now() &&
+        login.expires > Date.now() &&
+        new URL(login.origin).host === host &&
+        login.url
+      ) {
+        delete login.desktop.ticket;
+        return { binding: login.binding, url: login.url };
+      }
+    }
+    throw new AppError(
+      400,
+      "認証リンクが無効です。管理アプリでやり直してください",
+    );
+  }
+  async finish(state: string, code: string, binding: string, host: string) {
     const login = this.pending.get(state);
     if (
       !login ||
@@ -210,6 +230,7 @@ export class RemoteMcp {
         fetchFn: this.fetch(login.server),
       });
       if (result !== "AUTHORIZED") throw new Error();
+      return !!login.desktop;
     } catch {
       throw new AppError(
         400,

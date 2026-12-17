@@ -466,20 +466,33 @@ test("OAuth uses PKCE and browser-bound one-time state, refreshes, reauthenticat
       server = remoteConfig(`${remote.origin}/oauth`, "oauth");
     s.mcp = [server];
     await f.service.saveSettings(s);
-    async function login() {
+    async function login(desktop = false) {
       const start = await app.inject({
         method: "POST",
         url: `/api/settings/mcp/${server.id}/oauth`,
         headers,
-        payload: {},
+        payload: desktop ? { desktop } : {},
       });
       assert.equal(start.statusCode, 200, start.body);
-      const url = new URL(start.json().url);
+      const handoff = () =>
+        app.inject({
+          url: `/oauth/desktop/${start.json().ticket}`,
+          headers: { host: headers.host! },
+        });
+      const browser = desktop ? await handoff() : start;
+      if (desktop) {
+        assert.equal(start.headers["set-cookie"], undefined);
+        assert.equal(browser.statusCode, 302);
+        assert.equal((await handoff()).statusCode, 400);
+      }
+      const url = new URL(
+        desktop ? browser.headers.location! : start.json().url,
+      );
       assert.equal(url.searchParams.get("code_challenge_method"), "S256");
       const redirect = await remote.fetch(url);
       assert.equal(redirect.status, 302);
       const callback = new URL(redirect.headers.get("location")!);
-      const cookie = start.headers["set-cookie"]!.toString().split(";")[0]!;
+      const cookie = browser.headers["set-cookie"]!.toString().split(";")[0]!;
       const denied = await app.inject({
         url: callback.pathname + callback.search,
         headers: { host: headers.host! },
@@ -493,7 +506,7 @@ test("OAuth uses PKCE and browser-bound one-time state, refreshes, reauthenticat
           "sec-fetch-site": "cross-site",
         },
       });
-      assert.equal(result.statusCode, 302, result.body);
+      assert.equal(result.statusCode, desktop ? 200 : 302, result.body);
       assert.equal(
         (
           await app.inject({
@@ -504,7 +517,7 @@ test("OAuth uses PKCE and browser-bound one-time state, refreshes, reauthenticat
         400,
       );
     }
-    await login();
+    await login(true);
     assert.equal(f.service.management().mcp[0]!.authorized, true);
     const tested = await f.service.mcp.test(server.id);
     assert.equal(tested.mcp[0]!.status.state, "ready");

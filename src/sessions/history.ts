@@ -4,6 +4,7 @@ import { ProjectEvidenceDoc, projectRow } from "../projects/state.js";
 import { WorkDoc, workView } from "../parallel/state.js";
 import { autoModelId } from "../models/routing.js";
 import { pendingQuestion } from "./choices.js";
+import { proposedSetup } from "./setup.js";
 
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import type { Context } from "@earendil-works/chord/context";
@@ -176,6 +177,14 @@ export class SessionHistory {
     return {
       transcript: transcriptEntries(conversation.id, entries.items, this.app),
       cursor: encodeCursor(entries.next),
+      setup:
+        cursor === undefined && conversation.status === "idle"
+          ? proposedSetup(
+              entries.items,
+              conversation.piId,
+              this.app.settings.revision,
+            )
+          : undefined,
       question:
         cursor === undefined && conversation.status === "idle"
           ? this.app.sanitize(pendingQuestion(entries.items, conversation.piId))

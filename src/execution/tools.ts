@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { setupInput, setupTool } from "../sessions/setup.js";
 import {
   presentQuestion,
   questionDetails,
@@ -122,6 +123,28 @@ export function agentTools(service: AgentService) {
               context.abortSignal,
             ),
           );
+        },
+      },
+      {
+        name: setupTool,
+        description:
+          "When the user asks to set up Agent itself, offer a settings draft in the desktop session. Choose a model provider to prepare a connection, agent for instructions or user-requested numeric limits, or another settings section. No secrets or arbitrary values. Only the user can approve and save changes. Never request credentials in chat.",
+        parameters: z.toJSONSchema(setupInput),
+        replay: "unsafe",
+        execute: async (value, api) => {
+          await service.toolConversation(api.conversationId);
+          return {
+            details: {
+              revision: service.settings.revision,
+              proposal: setupInput.parse(value),
+            },
+            output: [
+              {
+                type: "text" as const,
+                text: "管理アプリのセッションに設定案を表示します。ユーザーの確認と保存が必要です。認証情報は設定画面でのみ入力してください。",
+              },
+            ],
+          };
         },
       },
       {
