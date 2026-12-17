@@ -7,7 +7,7 @@ const config = await loadConfig(process.argv[2]!);
 await checkDataRoot(config);
 const service = await AgentService.open(config);
 const gate = new DeploymentGate();
-const server = await createServer(service, undefined, gate);
+const server = await createServer(service, gate);
 let closeDeployment: (() => void) | undefined;
 let stopping = false;
 async function stop(): Promise<void> {

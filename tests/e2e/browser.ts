@@ -7,9 +7,19 @@ import type { AgentService } from "../../src/app.js";
 
 export async function testClient(service: AgentService) {
   const root = resolve(".test-dist/client") + "/";
-  const app = await createServer(service, root);
-  for (const name of ["terminal.js", "terminal.css", "bootstrap.css"]) {
-    app.get("/" + name, async (_, reply) => reply.sendFile(name, root));
+  const app = await createServer(service);
+  for (const name of [
+    "app.js",
+    "style.css",
+    "terminal.js",
+    "terminal.css",
+    "bootstrap.css",
+  ]) {
+    app.get("/" + name, async (_, reply) =>
+      reply
+        .type(name.endsWith(".js") ? "text/javascript" : "text/css")
+        .send(await readFile(root + name)),
+    );
   }
   app.get("/terminal", async (_, reply) =>
     reply
@@ -21,11 +31,15 @@ export async function testClient(service: AgentService) {
       .send(await readFile(root + "terminal.html")),
   );
   app.addHook("onSend", async (request, reply, payload) => {
-    if (request.url.split("?", 1)[0] === "/")
-      reply.header(
-        "Content-Security-Policy",
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
-      );
+    if (request.url.split("?", 1)[0] === "/") {
+      reply
+        .type("text/html; charset=utf-8")
+        .header(
+          "Content-Security-Policy",
+          "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'",
+        );
+      return readFile(root + "index.html");
+    }
     return payload;
   });
   return app;
@@ -39,7 +53,7 @@ async function listen(service: AgentService, diagnostics: boolean) {
     const origin = `http://${host}:${port}`;
     service.config.server = { host, port, origins: [origin] };
     const app = diagnostics
-      ? await createServer(service, resolve("dist/web") + "/")
+      ? await createServer(service)
       : await testClient(service);
     try {
       await app.listen({ host, port });

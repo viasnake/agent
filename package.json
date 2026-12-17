@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "private": true,
   "agentHotDeployEpoch": 5,
-  "description": "A web-accessible Pi Durable agent for Fedora Cloud Base",
+  "description": "A desktop-managed Pi Durable agent for Fedora Cloud Base",
   "type": "module",
   "engines": {
     "node": "26.15.x"
@@ -28,7 +28,6 @@
     "@earendil-works/pi-durable": "1.10.0",
     "@fastify/cookie": "11.1.5",
     "@fastify/rate-limit": "11.3.0",
-    "@fastify/static": "11.0.0",
     "@fastify/websocket": "11.3.8",
     "@img/sharp-wasm32": "0.35.6",
     "@modelcontextprotocol/sdk": "1.32.2",

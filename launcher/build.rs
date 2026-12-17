@@ -52,6 +52,5 @@ fn main() {
         "src",
         "tsconfig.json",
         "tsconfig.build.json",
-        "web",
     ]);
 }

@@ -3,10 +3,7 @@ import type { FastifyInstance } from "fastify";
 import cookie from "@fastify/cookie";
 import rateLimit from "@fastify/rate-limit";
 import websocket from "@fastify/websocket";
-import fastifyStatic from "@fastify/static";
-import { readFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
-import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type { AgentService } from "../app.js";
 import { AppError } from "../security.js";
@@ -94,7 +91,6 @@ function inputError(error: z.ZodError): string {
 }
 export async function createServer(
   service: AgentService,
-  webRoot = fileURLToPath(new URL("../../web/", import.meta.url)),
   deployment = new DeploymentGate(),
 ): Promise<FastifyInstance> {
   if (!service.config.server.origins.every(isLocalOrigin))
@@ -295,23 +291,16 @@ export async function createServer(
     (token) => (sessions.get(token)?.expires ?? 0) > Date.now(),
     () => closing,
   );
-  // Use explicit routes so the build directory is never exposed.
-  await app.register(fastifyStatic, {
-    serve: false,
-    preCompressed: true,
-    cacheControl: false,
+  app.get("/", async (_request, reply) => {
+    const ok = service.healthy();
+    return reply
+      .code(ok ? 200 : 503)
+      .type("text/plain; charset=utf-8")
+      .header(
+        "Content-Security-Policy",
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+      )
+      .send(ok ? "Agent は正常に応答しています。" : "Agent に異常があります。");
   });
-  for (const name of ["app.js", "style.css"]) {
-    app.get("/" + name, async (_request, reply) =>
-      reply
-        .header("Cache-Control", "private, no-cache")
-        .sendFile(name, webRoot),
-    );
-  }
-  app.get("/", async (_request, reply) =>
-    reply
-      .type("text/html; charset=utf-8")
-      .send(await readFile(webRoot + "index.html")),
-  );
   return app;
 }

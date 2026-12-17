@@ -16,35 +16,21 @@ test("the deployed page shows only diagnostics without opening a management sess
       const requests = new Set<string>();
       page.on("request", (req) => requests.add(new URL(req.url()).pathname));
       await page.goto(origin + "/?settings=mcp");
-      await page
-        .getByText("サービスは正常に応答しています")
-        .waitFor({ timeout: 5000 });
-      assert.equal(await page.getByRole("heading").innerText(), "接続診断");
       assert.equal(
-        await page.locator("input, textarea, button, a, iframe").count(),
+        (await page.locator("body").innerText()).trim(),
+        "Agent は正常に応答しています。",
+      );
+      assert.equal(
+        await page
+          .locator("script, link, input, textarea, button, a, iframe")
+          .count(),
         0,
       );
-      assert.doesNotMatch(
-        await page.locator("body").innerText(),
-        /Private conversation|設定|セッション/,
-      );
       assert.deepEqual(await page.context().cookies(), []);
-      assert.deepEqual([...requests].sort(), [
-        "/",
-        "/app.js",
-        "/healthz",
-        "/style.css",
-      ]);
-      await page.setViewportSize({ width: 340, height: 480 });
-      await page.route("**/healthz", (route) => route.abort());
-      await page.reload();
-      await page
-        .getByText("サービスに接続できません")
-        .waitFor({ timeout: 5000 });
-      assert.ok(
-        await page.evaluate(() => document.body.scrollWidth <= innerWidth),
-      );
+      assert.deepEqual([...requests], ["/"]);
       for (const path of [
+        "/app.js",
+        "/style.css",
         "/terminal",
         "/terminal.js",
         "/settings",

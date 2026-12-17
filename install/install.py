@@ -251,7 +251,7 @@ def check_hot_compatibility(current, staged):
 
     if locked_sdk(current) != locked_sdk(staged):
         raise RuntimeError("Pi Durable changed; use a stopped update")
-    for name in ["dist/src/main.js", "dist/src/deploy.js", "dist/web/app.js"]:
+    for name in ["dist/src/main.js", "dist/src/deploy.js"]:
         path = staged / name
         if not path.is_file() or path.is_symlink():
             raise RuntimeError("Build the application first: " + name)
@@ -389,7 +389,6 @@ def install(args):
         raise RuntimeError("Provide the extracted standalone Python 3.14.11 directory")
     for name in [
         "dist/src/main.js",
-        "dist/web/app.js",
         "node_modules",
         "install/system.py",
         "dist/src/execution/terminal-pty.py",

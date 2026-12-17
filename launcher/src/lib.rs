@@ -86,7 +86,7 @@ impl Launcher {
         let config = self.config()?.context("VM が作成されていません。")?;
         self.check_guest(&config, true)?;
         ensure!(machine::web(&config), "診断ページに接続できません。");
-        host::browse(&config.url()).context("ブラウザーを開けません。")
+        host::browse(&format!("{}/healthz", config.url())).context("ブラウザーを開けません。")
     }
 
     pub fn open() -> Result<Self> {
@@ -263,7 +263,8 @@ impl Launcher {
                 }
                 report(&config.url());
                 if open && mode == control::Command::Start {
-                    host::browse(&config.url()).context("Open the URL manually")?;
+                    host::browse(&format!("{}/healthz", config.url()))
+                        .context("Open the URL manually")?;
                 }
             }
             Action::Restore(_) | Action::DeleteBackup(_) => unreachable!(),
@@ -539,9 +540,6 @@ mod tests {
             "install/policy/agent.sudoers",
             "src/main.ts",
             "src/execution/terminal-pty.py",
-            "web/app.ts",
-            "web/index.html",
-            "web/style.css",
             "tsconfig.json",
             "tsconfig.build.json",
             "package-lock.json",
@@ -551,21 +549,11 @@ mod tests {
             assert!(paths.lines().any(|p| p == name), "{name}");
         }
         for name in paths.lines() {
-            if name.starts_with("web/") {
-                assert!(
-                    matches!(
-                        name,
-                        "web/" | "web/app.ts" | "web/index.html" | "web/style.css"
-                    ),
-                    "{name}"
-                );
-            }
             assert!(
                 matches!(
                     name.split('/').next().unwrap(),
                     "install"
                         | "src"
-                        | "web"
                         | "package.json"
                         | "package-lock.json"
                         | "tsconfig.json"
