@@ -165,7 +165,6 @@ fn profile(root: &Path, alias: &str, port: u16, public: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "desktop")]
 fn code_path() -> Result<PathBuf> {
     let windows = [
         ("LOCALAPPDATA", "Programs/Microsoft VS Code/Code.exe"),
@@ -189,7 +188,6 @@ fn code_path() -> Result<PathBuf> {
     code.context("VS Code が見つかりません。VS Code と Remote - SSH をインストールしてください。")
 }
 
-#[cfg(feature = "desktop")]
 impl Launcher {
     pub fn open_workspace(&self, config: &Config, id: uuid::Uuid) -> Result<()> {
         let code = code_path()?;
@@ -218,7 +216,6 @@ impl Launcher {
     }
 }
 
-#[cfg(feature = "desktop")]
 fn verify_workspace(root: &Path, alias: &str, folder: &str) -> Result<()> {
     use std::{
         process::Stdio,
@@ -252,7 +249,6 @@ fn verify_workspace(root: &Path, alias: &str, folder: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "desktop")]
 fn editor_command(code: &Path, root: &Path, alias: &str, folder: &str) -> std::process::Command {
     let mut cmd = host::command(code);
     let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
@@ -270,7 +266,7 @@ fn editor_command(code: &Path, root: &Path, alias: &str, folder: &str) -> std::p
     cmd
 }
 
-#[cfg(all(feature = "desktop", test))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
