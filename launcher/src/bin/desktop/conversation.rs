@@ -12,6 +12,7 @@ pub(super) fn show(
     attachments: &[String],
     ready: bool,
     writing: bool,
+    toggle_list: &mut bool,
 ) -> Option<Operation> {
     let c = &view.conversation;
     let mut op = None;
@@ -22,43 +23,51 @@ pub(super) fn show(
         vec2(width, 30.),
         Layout::right_to_left(Align::Center),
         |ui| {
+            let menu = theme::icon(ui, theme::Icon::More, "セッションの操作");
+            egui::Popup::menu(&menu).show(|ui| {
+                ui.set_min_width(176.);
+                ui.add_enabled_ui(ready, |ui| {
+                    if ui.button("モデル接続・作業設定").clicked() {
+                        op = Some(Operation::Configure(None));
+                        ui.close();
+                    }
+                    if !archived && ui.button("ターミナル").clicked() {
+                        op = Some(Operation::Terminal);
+                        ui.close();
+                    }
+                    if !archived && !c.status.active() {
+                        ui.separator();
+                        if ui.button("アーカイブ").clicked() {
+                            op = Some(Operation::Archive(true));
+                            ui.close();
+                        }
+                    }
+                });
+            });
             if c.status == Status::Running {
                 if theme::danger(ui, ready, "応答を停止").clicked() {
                     op = Some(Operation::Stop);
                 }
-            } else if !c.status.active() {
-                if ui
-                    .add_enabled(
-                        ready,
-                        Button::new(if archived {
-                            "一覧に戻す"
-                        } else {
-                            "アーカイブ"
-                        })
-                        .frame_when_inactive(archived),
-                    )
-                    .clicked()
-                {
-                    op = Some(Operation::Archive(!archived));
+            } else if archived && !c.status.active() {
+                if ui.add_enabled(ready, Button::new("一覧に戻す")).clicked() {
+                    op = Some(Operation::Archive(false));
                 }
-                if !archived
-                    && c.status == Status::Interrupted
-                    && theme::primary(ui, ready && view.model_configured, "再開").clicked()
-                {
-                    op = Some(Operation::Resume);
-                }
+            } else if c.status == Status::Interrupted
+                && theme::primary(ui, ready && view.model_configured, "再開").clicked()
+            {
+                op = Some(Operation::Resume);
             }
-            let (label, color) = status(ui, c.status, Some(view));
-            ui.colored_label(color, RichText::new(label).size(13.));
+            if c.status != Status::Idle || view.question().is_some() {
+                let (label, color) = status(ui, c.status, Some(view));
+                ui.colored_label(color, RichText::new(label).size(13.));
+            }
             if view.pending_inputs > 0 {
                 ui.weak(RichText::new(format!("未処理 {} 件", view.pending_inputs)).size(13.));
-            } else if let Some(p) = view.current_work()
-                && p.revision > 1
-                && !compact
-            {
-                ui.weak(RichText::new(format!("依頼 第{}版", p.revision)).size(13.));
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                *toggle_list =
+                    theme::icon(ui, theme::Icon::Sidebar, "セッション一覧の表示を切り替え")
+                        .clicked();
                 ui.add(
                     egui::Label::new(
                         RichText::new(c.title.replace(['\r', '\n'], " "))
@@ -75,7 +84,7 @@ pub(super) fn show(
         ui.add(egui::Label::new(RichText::new(&c.detail).weak().size(13.)).truncate())
             .on_hover_text(&c.detail);
     }
-    ui.separator();
+    ui.add_space(if compact { 6. } else { 16. });
     if !archived {
         egui::Panel::bottom("input")
             .resizable(false)
@@ -102,7 +111,6 @@ pub(super) fn show(
             {
                 op = Some(Operation::Older(cursor.clone()));
             }
-            let mut empty = true;
             for msg in view
                 .transcript
                 .iter()
@@ -115,17 +123,9 @@ pub(super) fn show(
                     "assistant" => message(ui, false, false, &msg.content, compact),
                     _ => continue,
                 }
-                empty = false;
             }
             if !view.progress.partial.is_empty() {
                 message(ui, false, true, &view.progress.partial, compact);
-            } else if empty
-                && view.question().is_none()
-                && c.status == Status::Idle
-                && !archived
-                && view.model_configured
-            {
-                ui.weak("下の入力欄から最初の指示を送信できます。");
             }
             if let Some(p) = view.current_work() {
                 if let Some(result) = view.delivery() {
@@ -152,14 +152,11 @@ pub(super) fn show(
             }
             if let Some(setup) = &view.setup
                 && !archived
+                && ui
+                    .add_enabled(ready, Button::new("設定案を確認").min_size(vec2(120., 36.)))
+                    .clicked()
             {
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong("Agent からの設定案");
-                    if theme::primary(ui, ready, "内容を確認").clicked() {
-                        op = Some(Operation::Configure(Some(setup.clone())));
-                    }
-                });
+                op = Some(Operation::Configure(Some(setup.clone())));
             }
             if let Some(q) = view.question() {
                 ui.add_space(4.);
@@ -209,30 +206,30 @@ fn result_body(ui: &mut Ui, result: &super::api::Post, compact: bool) {
 
 fn body(content: &str, compact: bool) -> egui::Label {
     let text = RichText::new(content)
-        .size(if compact { 14. } else { 15. })
-        .line_height(Some(if compact { 20. } else { 22. }));
+        .size(if compact { 15. } else { 16. })
+        .line_height(Some(if compact { 23. } else { 26. }));
     egui::Label::new(text).wrap().selectable(true)
 }
 
 fn message(ui: &mut Ui, user: bool, partial: bool, content: &str, compact: bool) {
-    ui.horizontal_top(|ui| {
-        let author = if user {
-            RichText::new("自分").weak()
-        } else if partial {
-            RichText::new("応答中").color(ui.visuals().hyperlink_color)
-        } else {
-            RichText::new("Agent").color(ui.visuals().hyperlink_color)
-        };
-        ui.allocate_ui_with_layout(vec2(46., 0.), Layout::top_down(Align::Min), |ui| {
-            ui.set_min_width(46.);
-            ui.label(
-                author
-                    .size(13.)
-                    .line_height(Some(if compact { 20. } else { 22. })),
-            );
+    ui.add_space(if compact { 6. } else { 12. });
+    if user {
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            Frame::NONE
+                .fill(theme::REQUEST)
+                .corner_radius(16)
+                .inner_margin(Margin::symmetric(16, 10))
+                .show(ui, |ui| {
+                    ui.set_max_width(ui.available_width() * 0.85);
+                    ui.add(body(content, compact).halign(Align::Min));
+                });
         });
+    } else {
+        if partial {
+            ui.weak("応答中");
+        }
         ui.add(body(content, compact));
-    });
+    }
 }
 
 fn composer(
@@ -245,14 +242,6 @@ fn composer(
 ) -> Option<Operation> {
     let c = &view.conversation;
     let mut op = None;
-    if !view.model_configured {
-        ui.horizontal_wrapped(|ui| {
-            ui.strong("モデルが未設定です");
-            if theme::primary(ui, ready, "接続を設定").clicked() {
-                op = Some(Operation::Configure(None));
-            }
-        });
-    }
     let question = view.question();
     let model = if c.model_config_id.as_deref() == Some("auto") {
         "Auto"
@@ -260,7 +249,7 @@ fn composer(
         c.model.as_deref().unwrap_or(if view.model_configured {
             "既定"
         } else {
-            "選択"
+            "モデルを選ぶ"
         })
     };
     let answer = question.is_some();
@@ -280,9 +269,9 @@ fn composer(
     };
     Frame::NONE
         .fill(ui.visuals().text_edit_bg_color())
-        .inner_margin(10)
+        .inner_margin(Margin::symmetric(14, 12))
         .stroke(border)
-        .corner_radius(8)
+        .corner_radius(16)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ScrollArea::vertical()
@@ -295,6 +284,7 @@ fn composer(
                         TextEdit::multiline(draft)
                             .id(id)
                             .frame(Frame::NONE)
+                            .font(egui::FontId::proportional(16.))
                             .desired_rows(if compact { 1 } else { 2 })
                             .desired_width(f32::INFINITY)
                             .hint_text(if answer {
@@ -311,72 +301,53 @@ fn composer(
                 } else {
                     "Ctrl + Enter"
                 };
-                let width = ui.available_width();
-                let model_button = match &c.effort {
-                    Some(effort) => format!("モデル   {model}  /  {effort}  ▾"),
-                    None => format!("モデル   {model}  ▾"),
-                };
-                ui.allocate_ui_with_layout(
-                    vec2((width - if compact { 160. } else { 330. }).max(76.), 30.),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
+                let file_label = "ファイル・添付";
+                ui.add_enabled_ui(ready, |ui| {
+                    let files = if attachments.is_empty() {
+                        theme::icon(ui, theme::Icon::Add, file_label)
+                    } else {
+                        ui.add(theme::quiet(format!("添付 {}", attachments.len())))
+                    };
+                    if files.clicked() {
+                        op = Some(Operation::Files);
+                    }
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let valid = can_send && !draft.trim().is_empty();
+                    if !view.model_configured {
+                        if theme::primary(ui, ready, "接続を設定").clicked() {
+                            op = Some(Operation::Configure(None));
+                        }
+                    } else {
+                        let send = theme::primary(ui, valid, if answer { "回答" } else { "送信" })
+                            .on_hover_text(shortcut);
+                        if send.clicked() || (valid && shortcut_pressed) {
+                            op = Some(if let Some(q) = question {
+                                Operation::Answer(
+                                    json!({"entryId":q.entry_id, "answer": draft.trim()}),
+                                )
+                            } else {
+                                Operation::Message(json!({"text":draft,"attachments":attachments}))
+                            });
+                        }
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        let label = match &c.effort {
+                            Some(effort) => format!("{model}  /  {effort}  ▾"),
+                            None => format!("{model}  ▾"),
+                        };
                         if ui
                             .add_enabled(
                                 ready && !c.status.active(),
-                                Button::new(RichText::new(&model_button).size(13.)).truncate(),
+                                theme::quiet(&label).truncate(),
                             )
-                            .on_hover_text(&model_button)
+                            .on_hover_text(format!("モデルを変更  {model}"))
                             .on_disabled_hover_text("応答の終了後に変更できます。")
                             .clicked()
                         {
                             op = Some(Operation::Models);
                         }
-                    },
-                );
-                let menu = if attachments.is_empty() {
-                    "操作 ▾".into()
-                } else {
-                    format!("添付 {} ▾", attachments.len())
-                };
-                ui.add_enabled_ui(ready, |ui| {
-                    ui.menu_button(menu, |ui| {
-                        for (label, action) in [
-                            ("ファイル・添付", Operation::Files),
-                            ("ターミナル", Operation::Terminal),
-                            ("モデル接続・作業設定", Operation::Configure(None)),
-                        ] {
-                            if !compact && matches!(action, Operation::Configure(_)) {
-                                continue;
-                            }
-                            if ui.button(label).clicked() {
-                                op = Some(action);
-                                ui.close();
-                            }
-                        }
                     });
-                    if !compact
-                        && ui
-                            .button("設定")
-                            .on_hover_text("モデル接続・作業設定")
-                            .clicked()
-                    {
-                        op = Some(Operation::Configure(None));
-                    }
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let valid = can_send && !draft.trim().is_empty();
-                    let send = theme::primary(ui, valid, if answer { "回答" } else { "送信" })
-                        .on_hover_text(shortcut);
-                    if !compact {
-                        ui.weak(RichText::new(shortcut).size(12.));
-                    }
-                    if send.clicked() || (valid && shortcut_pressed) {
-                        op = Some(if let Some(q) = question {
-                            Operation::Answer(json!({"entryId":q.entry_id, "answer": draft.trim()}))
-                        } else {
-                            Operation::Message(json!({"text":draft,"attachments":attachments}))
-                        });
-                    }
                 });
             });
         });
@@ -397,14 +368,14 @@ pub(super) fn status(
         }
         if let Some(project) = view.current_work() {
             match project.status.as_str() {
-                "delivered" => return ("完了", theme::running(ui)),
+                "delivered" => return ("完了", theme::GREEN),
                 "waiting" => return ("指示待ち", v.weak_text_color()),
                 _ => {}
             }
         }
     }
     let color = match status {
-        Status::Running => theme::running(ui),
+        Status::Running => theme::GREEN,
         Status::Interrupted | Status::Stopping => ui.visuals().warn_fg_color,
         Status::Idle => ui.visuals().weak_text_color(),
     };

@@ -1,6 +1,6 @@
 use super::api::{Models, Operation, Summary};
 use super::theme;
-use eframe::egui::{Context, ScrollArea, TextEdit};
+use eframe::egui::{self, Align, Context, Layout, ScrollArea, TextEdit};
 use serde_json::json;
 
 #[derive(Default)]
@@ -58,18 +58,27 @@ impl ModelPicker {
         let mut close = false;
         let mut op = None;
         let dialog = theme::modal(ctx, "model").show(ctx, |ui| {
-            ui.set_width(410.);
-            ui.heading("モデルを変更");
+            ui.set_width(440.);
+            ui.spacing_mut().item_spacing.y = 12.;
+            ui.horizontal(|ui| {
+                ui.heading("モデルを変更");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close = theme::icon(ui, theme::Icon::Close, "閉じる").clicked();
+                });
+            });
             ui.add(
                 TextEdit::singleline(&mut self.filter)
                     .hint_text("接続名・モデル名で検索")
+                    .margin(egui::Margin::symmetric(10, 8))
                     .desired_width(f32::INFINITY),
             );
             let filter = self.filter.to_lowercase();
             let mut visible_selection = false;
             ScrollArea::vertical()
-                .max_height((ctx.content_rect().height() - 300.).clamp(100., 280.))
+                .auto_shrink([false, false])
+                .max_height((ctx.content_rect().height() - 302.).clamp(100., 244.))
                 .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.;
                     let mut found = false;
                     let mut item =
                         |ui: &mut eframe::egui::Ui, id: &str, model: &str, label: String| {
@@ -78,7 +87,16 @@ impl ModelPicker {
                             }
                             found = true;
                             let selected = self.connection == id && self.model == model;
-                            if ui.selectable_label(selected, label).clicked() && !selected {
+                            if ui
+                                .add(
+                                    egui::Button::selectable(selected, &label)
+                                        .min_size(egui::vec2(ui.available_width(), 36.))
+                                        .truncate(),
+                                )
+                                .on_hover_text(&label)
+                                .clicked()
+                                && !selected
+                            {
                                 self.connection = id.to_owned();
                                 self.model = model.to_owned();
                                 self.effort = None;
@@ -121,19 +139,18 @@ impl ModelPicker {
                 });
             }
             ui.horizontal(|ui| {
-                if ui.button("接続を設定").clicked() {
+                if ui.add(theme::quiet("接続を設定")).clicked() {
                     op = Some(Operation::Configure(None));
                 }
-                if ui.button("キャンセル").clicked() {
-                    close = true;
-                }
-                if theme::primary(ui, visible_selection, "変更").clicked() {
-                    let mut body = json!({"modelId":self.connection,"model":self.model});
-                    if let Some(e) = &self.effort {
-                        body["effort"] = json!(e);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::primary(ui, visible_selection, "変更").clicked() {
+                        let mut body = json!({"modelId":self.connection,"model":self.model});
+                        if let Some(e) = &self.effort {
+                            body["effort"] = json!(e);
+                        }
+                        op = Some(Operation::Model(body));
                     }
-                    op = Some(Operation::Model(body));
-                }
+                });
             });
         });
         if close || op.is_some() || dialog.should_close() {

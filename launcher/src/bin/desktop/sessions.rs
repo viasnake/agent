@@ -61,6 +61,10 @@ pub struct Sessions {
     view: Option<Box<View>>,
     older_loaded: bool,
     drafts: HashMap<Uuid, Draft>,
+    collapsed: bool,
+    narrow_list: bool,
+    searching: bool,
+    focus_search: bool,
     filter: String,
     archived: bool,
     create: bool,
@@ -91,6 +95,7 @@ impl Sessions {
     }
     fn clear_filters(&mut self) {
         self.filter.clear();
+        self.searching = false;
         self.archived = false;
     }
 
@@ -98,6 +103,7 @@ impl Sessions {
         self.queued = None;
         self.older_loaded = false;
         self.selected = id;
+        self.narrow_list = false;
         self.view = None;
         self.refresh_now();
     }
@@ -154,9 +160,7 @@ impl Sessions {
     fn failed(&mut self, message: String) {
         self.queued = None;
         self.stale = true;
-        self.error = Some(format!(
-            "{message}  「一覧を更新」で結果を確認してください。"
-        ));
+        self.error = Some(message);
         if self.create {
             // Make refresh reachable and show any session the server already created.
             self.create = false;
@@ -272,79 +276,128 @@ impl Sessions {
         }
     }
 
-    fn sidebar(&mut self, ui: &mut Ui, free: bool) -> (bool, bool) {
-        let shortcuts = !self.modal();
-        let ctx = ui.ctx().clone();
-        let key =
-            |key| shortcuts && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
+    fn free(&self) -> bool {
+        (self.pending.is_none() || self.refreshing) && self.queued.is_none() && !self.modal()
+    }
+
+    pub fn list_visible(&mut self, ui: &Ui) -> bool {
+        let narrow = ui.available_width() < 800.;
+        if !self.modal() {
+            if self.free()
+                && !self.stale
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N))
+            {
+                self.create = true;
+            }
+            if !self.writing
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
+            {
+                self.focus_search = true;
+                self.searching = true;
+                self.collapsed = false;
+                self.narrow_list = narrow;
+            }
+        }
+        self.selected.is_none()
+            || (self.view.is_none() && self.error.is_some())
+            || if narrow {
+                self.narrow_list
+            } else {
+                !self.collapsed
+            }
+    }
+
+    pub fn sidebar(&mut self, ui: &mut Ui) {
+        let free = self.free();
         let mut refresh = false;
-        let search = ui
-            .horizontal(|ui| {
+        let mut archived = self.archived;
+        let mut reset_scroll = false;
+        ui.horizontal(|ui| {
+            if self.searching {
                 let search = ui.add_enabled(
                     !self.writing,
                     TextEdit::singleline(&mut self.filter)
                         .hint_text("セッションを検索")
-                        .margin(Margin::symmetric(8, 7))
-                        .desired_width(ui.available_width() - 66. - ui.spacing().item_spacing.x),
+                        .margin(Margin::symmetric(8, 9))
+                        .desired_width(ui.available_width() - 44.),
                 );
-                let enabled = free && !self.stale;
-                let create = theme::primary(ui, enabled, "＋ 新規").on_hover_text(
-                    if cfg!(target_os = "macos") {
-                        "新しいセッションを作成  Command + N"
-                    } else {
-                        "新しいセッションを作成  Ctrl + N"
-                    },
-                );
-                if create.clicked() || (enabled && key(egui::Key::N)) {
-                    self.create = true;
+                if std::mem::take(&mut self.focus_search) {
+                    search.request_focus();
                 }
-                search
-            })
-            .inner
-            .on_hover_text(if cfg!(target_os = "macos") {
-                "Command + F"
+                if theme::icon(ui, theme::Icon::Close, "検索を閉じる").clicked()
+                    || (search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)))
+                {
+                    self.filter.clear();
+                    self.searching = false;
+                }
+                reset_scroll = search.changed();
+                return;
+            }
+            let title = if self.archived {
+                "アーカイブ ▾"
             } else {
-                "Ctrl + F"
-            });
-        if !self.writing && key(egui::Key::F) {
-            search.request_focus();
-        }
-        if shortcuts && search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.filter.clear();
-        }
-        egui::Panel::bottom("list-tools")
-            .resizable(false)
-            .frame(Frame::NONE.inner_margin(Margin {
-                top: 10,
-                ..Default::default()
-            }))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
-                            !self.writing,
-                            egui::Checkbox::new(&mut self.archived, "アーカイブ"),
-                        )
-                        .changed()
-                    {
-                        self.select(None);
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().button_padding.x = 6.;
-                        let button =
-                            theme::refresh(ui, free, Button::new("一覧を更新")).on_hover_text("F5");
-                        if self.writing {
-                            ui.add(egui::Spinner::new().size(14.));
+                "セッション ▾"
+            };
+            egui::containers::menu::MenuButton::from_button(theme::quiet(
+                egui::RichText::new(title).size(15.).strong(),
+            ))
+            .ui(ui, |ui| {
+                ui.add_enabled_ui(!self.writing, |ui| {
+                    for (value, label) in [(false, "セッション"), (true, "アーカイブ")] {
+                        if ui.selectable_label(self.archived == value, label).clicked() {
+                            archived = value;
+                            ui.close();
                         }
-                        refresh = button.clicked()
-                            || (shortcuts
-                                && free
-                                && ui.input_mut(|i| {
-                                    i.consume_key(egui::Modifiers::NONE, egui::Key::F5)
-                                }));
-                    });
+                    }
                 });
+                ui.separator();
+                refresh = theme::refresh(ui, free, Button::new("一覧を更新").shortcut_text("F5"))
+                    .clicked();
+                if refresh {
+                    ui.close();
+                }
             });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
+                ui.add_enabled_ui(free && !self.stale, |ui| {
+                    if theme::icon(
+                        ui,
+                        theme::Icon::Add,
+                        if cfg!(target_os = "macos") {
+                            "新しいセッション  Command + N"
+                        } else {
+                            "新しいセッション  Ctrl + N"
+                        },
+                    )
+                    .clicked()
+                    {
+                        self.create = true;
+                    }
+                });
+                if theme::icon(
+                    ui,
+                    theme::Icon::Search,
+                    if cfg!(target_os = "macos") {
+                        "検索  Command + F"
+                    } else {
+                        "検索  Ctrl + F"
+                    },
+                )
+                .clicked()
+                {
+                    self.searching = true;
+                    self.focus_search = true;
+                }
+            });
+        });
+        if archived != self.archived {
+            self.archived = archived;
+            self.select(None);
+        }
+        if refresh {
+            self.refresh_now();
+        }
+        ui.add_space(8.);
         let needle = self.filter.trim().to_lowercase();
         let mut select = None;
         let rows = self
@@ -360,11 +413,11 @@ impl Sessions {
             ui.weak("一致するセッションがありません");
         }
         ui.spacing_mut().item_spacing.y = 3.;
-        let height = 34.;
+        let height = 41.;
         let mut list = ScrollArea::vertical()
             .id_salt(("list", self.archived))
             .auto_shrink([false, false]);
-        if search.changed() {
+        if reset_scroll {
             list = list.vertical_scroll_offset(0.);
         }
         list.show_rows(ui, height, rows.len(), |ui, visible| {
@@ -374,7 +427,15 @@ impl Sessions {
                 let view = self.view.as_deref().filter(|_| selected);
                 if ui
                     .push_id(row.id, |ui| {
-                        session_row(ui, row, selected, view, draft, !self.writing, height)
+                        session_row(
+                            ui,
+                            row,
+                            selected,
+                            view,
+                            draft && !selected,
+                            !self.writing,
+                            height,
+                        )
                     })
                     .inner
                 {
@@ -382,12 +443,12 @@ impl Sessions {
                 }
             }
         });
-        if let Some(id) = select
-            && self.selected != Some(id)
-        {
-            self.select(Some(id));
+        if let Some(id) = select {
+            self.narrow_list = false;
+            if self.selected != Some(id) {
+                self.select(Some(id));
+            }
         }
-        (refresh, empty)
     }
 
     fn can_pick(&self) -> bool {
@@ -427,6 +488,12 @@ impl Sessions {
     }
 
     pub fn show(&mut self, ui: &mut Ui, config: &Config, interactive: bool) {
+        if self.free()
+            && interactive
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F5))
+        {
+            self.refresh_now();
+        }
         if self.pending.is_none()
             && let Some(op) = self.queued.take()
         {
@@ -445,9 +512,7 @@ impl Sessions {
         let free = (self.pending.is_none() || self.refreshing)
             && self.queued.is_none()
             && interactive
-            && self.setup.is_none()
-            && self.files.is_none()
-            && self.terminal.is_none();
+            && (!self.modal() || self.create);
         let mut op = None;
         if !self.create
             && let Some(err) = &self.error
@@ -455,75 +520,73 @@ impl Sessions {
             Frame::NONE
                 .inner_margin(Margin::symmetric(16, 8))
                 .show(ui, |ui| {
-                    ui.colored_label(ui.visuals().error_fg_color, err);
+                    ui.horizontal_wrapped(|ui| {
+                        if theme::refresh(ui, free, Button::new("一覧を更新")).clicked() {
+                            op = Some(Operation::Refresh);
+                        }
+                        ui.colored_label(ui.visuals().error_fg_color, err);
+                    });
                 });
         }
         let width = ui.available_width();
-        let compact = width < 800.;
-        let sidebar = egui::Panel::left("sessions")
-            .default_size(if compact { 240. } else { 278. })
-            .size_range(230.0..=(width * 0.42).min(400.))
-            .frame(
-                Frame::NONE
-                    .fill(ui.visuals().faint_bg_color)
-                    .inner_margin(Margin::symmetric(12, 12)),
-            );
-        let (refresh, empty) = sidebar.show(ui, |ui| self.sidebar(ui, free)).inner;
-        if refresh {
-            op = Some(Operation::Refresh);
-        }
-        let margin = if compact { 12 } else { 18 };
+        let margin = ((width - 760.) * 0.5).max(if width < 530. { 16. } else { 32. });
+        let narrow = ui.ctx().content_rect().width() < 800.;
         egui::CentralPanel::default()
-            .frame(Frame::NONE.inner_margin(Margin::symmetric(margin, 12)))
+            .frame(Frame::NONE.inner_margin(Margin::symmetric(0, 16)))
             .show(ui, |ui| {
-                if let Some(view) = self.view.as_deref() {
-                    let id = view.conversation.id;
-                    ui.push_id(id, |ui| {
-                        let draft = self.drafts.entry(id).or_default();
-                        let attachments = draft.attachments.clone();
-                        let draft = draft.input(view.question().map(|q| q.entry_id));
-                        if let Some(action) = conversation::show(
-                            ui,
-                            view,
-                            draft,
-                            &attachments,
-                            free && !self.stale,
-                            self.writing || self.queued.is_some(),
-                        ) {
-                            op = Some(action);
-                        }
-                    });
-                } else if self.error.is_none() {
-                    ui.add_space((ui.available_height() * 0.38).max(0.));
-                    ui.vertical_centered(|ui| {
-                        if self.selected.is_some() || !self.loaded {
-                            ui.spinner();
-                            ui.label("読み込み中…");
-                        } else if empty && (self.archived || !self.filter.is_empty()) {
-                            ui.heading("一致するセッションがありません");
-                            if ui.button("絞り込みを解除").clicked() {
-                                self.clear_filters();
+                let mut bounds = ui.available_rect_before_wrap();
+                bounds = bounds.shrink2(vec2(margin, 0.));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(bounds), |ui| {
+                    if let Some(view) = self.view.as_deref() {
+                        let id = view.conversation.id;
+                        ui.push_id(id, |ui| {
+                            let draft = self.drafts.entry(id).or_default();
+                            let attachments = draft.attachments.clone();
+                            let draft = draft.input(view.question().map(|q| q.entry_id));
+                            let mut toggle = false;
+                            if let Some(action) = conversation::show(
+                                ui,
+                                view,
+                                draft,
+                                &attachments,
+                                free && !self.stale,
+                                self.writing || self.queued.is_some(),
+                                &mut toggle,
+                            ) {
+                                op = Some(action);
                             }
-                        } else if empty && !self.rows.is_empty() {
-                            ui.heading("すべてアーカイブ済みです");
-                            if ui.button("アーカイブを表示").clicked() {
-                                self.archived = true;
+                            if toggle {
+                                if narrow {
+                                    self.narrow_list = !self.narrow_list;
+                                } else {
+                                    self.collapsed = !self.collapsed;
+                                }
                             }
-                        } else if empty {
-                            ui.heading("最初のセッションを作成");
-                            ui.weak("モデルの接続は作成後にも設定できます。");
-                            if theme::primary(ui, !self.stale, "＋ 新規").clicked() {
-                                self.create = true;
+                        });
+                    } else if self.error.is_none() {
+                        ui.add_space((ui.available_height() * 0.38).max(0.));
+                        ui.vertical_centered(|ui| {
+                            if self.selected.is_some() || !self.loaded {
+                                ui.spinner();
+                                ui.label("読み込み中…");
+                            } else if self.rows.is_empty() {
+                                if theme::primary(ui, !self.stale, "セッションを作成").clicked()
+                                {
+                                    self.create = true;
+                                }
+                                if ui.add(theme::quiet("モデル接続を設定")).clicked() {
+                                    op = Some(Operation::Configure(None));
+                                }
+                            } else if self.rows.iter().all(|row| row.archived) && !self.archived {
+                                if ui.button("アーカイブを表示").clicked() {
+                                    self.archived = true;
+                                }
+                            } else {
+                                ui.weak("セッションを選択してください");
                             }
-                            if ui.button("モデル接続を設定").clicked() {
-                                op = Some(Operation::Configure(None));
-                            }
-                        } else {
-                            ui.heading("セッションを選択");
-                            ui.weak("左の一覧から会話を開けます。");
-                        }
-                    });
-                }
+                        });
+                    }
+                });
             });
         if self.create {
             let dialog = theme::modal(ui.ctx(), "new").show(ui.ctx(), |ui| {
@@ -724,8 +787,10 @@ mod tests {
         app.sessions.refresh = Some(Instant::now() + Duration::from_secs(60));
         let ctx = Context::default();
         let mut rects = Vec::new();
-        for checking in [false, true, false] {
+        app.sessions.searching = true;
+        for (checking, failure) in [(false, false), (true, false), (false, true), (false, false)] {
             app.checking = checking;
+            app.check_error = failure.then(|| "offline".into());
             app.sessions.view=Some(serde_json::from_value(serde_json::json!({
                 "conversation":{"id":id,"title":"Reader","detail":"","status":"idle"},
                 "transcript":[],"modelConfigured":false,"pendingInputs":0,"progress":{"partial":""}
@@ -747,8 +812,27 @@ mod tests {
                     .expect("conversation title remains visible"),
             );
         }
-        assert_eq!(rects[0], rects[1]);
-        assert_eq!(rects[1], rects[2]);
+        assert!(rects.iter().all(|pos| *pos == rects[0]));
+    }
+
+    #[test]
+    fn selecting_on_a_narrow_window_returns_to_the_conversation() {
+        let mut sessions = Sessions::default();
+        let ctx = Context::default();
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(680.);
+            assert!(sessions.list_visible(ui));
+            sessions.narrow_list = true;
+            sessions.select(Some(Uuid::new_v4()));
+            assert!(!sessions.list_visible(ui));
+            ui.set_width(952.);
+            assert!(sessions.list_visible(ui));
+            sessions.collapsed = true;
+            assert!(!sessions.list_visible(ui));
+            sessions.select(None);
+            assert!(sessions.list_visible(ui));
+        });
+        output.textures_delta.clear();
     }
 
     #[test]

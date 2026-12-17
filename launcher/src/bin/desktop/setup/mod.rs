@@ -2,7 +2,7 @@ mod fields;
 mod request;
 
 use crate::theme;
-use eframe::egui::{self, Align, Button, Context, Layout, RichText, ScrollArea, Ui, vec2};
+use eframe::egui::{self, Align, Button, Context, Layout, RichText, ScrollArea, Ui};
 pub use request::Request;
 use request::Task;
 use serde_json::{Value, json};
@@ -67,7 +67,7 @@ struct Editor {
     selected: Option<String>,
     error: Option<String>,
     notice: String,
-    proposed: bool,
+    proposed: Option<Section>,
 }
 
 impl Editor {
@@ -80,7 +80,7 @@ impl Editor {
         self.draft = data;
         self.item = Value::Null;
         self.error = None;
-        self.proposed = false;
+        self.proposed = None;
     }
 }
 
@@ -102,6 +102,7 @@ pub struct Setup {
     callback: String,
     poll: Option<Instant>,
     reload: bool,
+    reviewed: bool,
 }
 
 impl Setup {
@@ -125,6 +126,7 @@ impl Setup {
             callback: String::new(),
             poll: None,
             reload: true,
+            reviewed: false,
         }
     }
 
@@ -178,6 +180,9 @@ impl Setup {
             Task::Handoff => self.login = json!({"desktop":data}),
             Task::Skill => self.editor.item = data,
             Task::Load | Task::Save | Task::Memory | Task::Inspect => {
+                self.reviewed = req.task == Task::Save
+                    && self.section == Section::Agent
+                    && self.editor.proposed == Some(Section::Agent);
                 self.editor.replace(data);
                 if req.task == Task::Save || req.task == Task::Memory {
                     self.editor.notice = "保存しました。".into();
@@ -218,7 +223,7 @@ impl Setup {
             }
         }
         if self.editor.dirty() {
-            self.editor.proposed = true;
+            self.editor.proposed = Some(self.section);
         }
     }
 
@@ -312,128 +317,164 @@ impl Setup {
     }
 
     pub fn show(&mut self, ctx: &Context, free: bool) -> Option<Action> {
+        if self.reviewed && !self.dirty() {
+            return Some(Action::Close);
+        }
         let mut action = None;
         let mut close = false;
         let active = !self.login.is_null();
         let allowed = free && !active && self.confirm.is_none() && !self.reload;
         let bounds = ctx.content_rect().size();
-        let width = (bounds.x - 72.).min(800.);
-        let height = (bounds.y - 100.).min(510.);
+        let review = self.section == Section::Agent
+            && (self.editor.proposed == Some(Section::Agent)
+                || self
+                    .proposal
+                    .as_ref()
+                    .is_some_and(|p| fields::LIMITS.iter().any(|(key, _, _)| p[*key].is_u64())));
+        let choose = self.section == Section::Models
+            && self.proposal.is_none()
+            && !self.dirty()
+            && self.editor.draft["models"]
+                .as_array()
+                .is_none_or(Vec::is_empty);
+        let width = (bounds.x - 96.).min(if review { 404. } else { 520. });
+        let height = (bounds.y - 88.).min(if review {
+            242.
+        } else if choose {
+            254.
+        } else {
+            412.
+        });
         let dialog = theme::modal(ctx, "agent-settings").show(ctx, |ui| {
             ui.set_width(width);
             ui.set_height(height);
             ui.horizontal(|ui| {
-                ui.heading("Agent の設定");
+                if review {
+                    ui.heading("設定案を確認");
+                } else {
+                    let title = SECTIONS.iter().find(|s| s.0 == self.section).unwrap().2;
+                    ui.add_enabled_ui(allowed, |ui| {
+                        egui::containers::menu::MenuButton::from_button(theme::quiet(
+                            RichText::new(format!("{title}  ▾")).size(18.).strong(),
+                        ))
+                        .ui(ui, |ui| {
+                            ui.set_min_width(172.);
+                            ScrollArea::vertical()
+                                .id_salt("sections")
+                                .max_height((bounds.y - 160.).min(420.))
+                                .show(ui, |ui| {
+                                    for (section, _, name) in SECTIONS {
+                                        if ui
+                                            .selectable_label(section == self.section, name)
+                                            .clicked()
+                                        {
+                                            self.switch(section);
+                                            ui.close();
+                                        }
+                                    }
+                                    ui.separator();
+                                    if ui.button("再読み込み").clicked() {
+                                        if self.editor.dirty() {
+                                            self.confirm = Some(Confirm::Reload);
+                                        } else {
+                                            self.reload = true;
+                                        }
+                                        ui.close();
+                                    }
+                                });
+                        })
+                        .0
+                        .on_hover_text("設定項目を切り替え");
+                    });
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add_enabled(allowed, Button::new("閉じる")).clicked() {
-                        close = true;
-                    }
+                    ui.add_enabled_ui(allowed, |ui| {
+                        close = theme::icon(ui, theme::Icon::Close, "閉じる").clicked();
+                    });
                     if !free || self.reload {
                         ui.spinner();
-                    } else if self.dirty() {
+                    } else if self.dirty() && !review {
                         ui.weak("未保存");
                     } else if !self.editor.notice.is_empty() {
                         ui.weak(&self.editor.notice);
                     }
                 });
             });
-            ui.separator();
-            ui.horizontal_top(|ui| {
-                ui.set_height(height - 52.);
-                ui.allocate_ui_with_layout(
-                    vec2(132., height - 46.),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.set_width(132.);
-                        let compact = height < 380.;
-                        ui.spacing_mut().item_spacing.y = if compact { 2. } else { 3. };
-                        ScrollArea::vertical()
-                            .id_salt("sections")
-                            .max_height(height - 46.)
-                            .show(ui, |ui| {
-                                for (section, _, name) in SECTIONS {
-                                    let button = Button::selectable(section == self.section, name)
-                                        .min_size(vec2(126., if compact { 28. } else { 32. }));
-                                    if ui.add_enabled(allowed, button).clicked() {
-                                        self.switch(section);
+            ui.add_space(8.);
+            let body = height - if choose { 56. } else { 104. };
+            ScrollArea::vertical()
+                .id_salt(("setup", self.section, review))
+                .auto_shrink([false, false])
+                .max_height(body)
+                .show(ui, |ui| {
+                    ui.set_min_height(body);
+                    ui.spacing_mut().item_spacing.y = 12.;
+                    if let Some(err) = &self.editor.error {
+                        ui.colored_label(ui.visuals().error_fg_color, err);
+                    }
+                    if active {
+                        action = self.login_ui(ui, free).map(Action::Send);
+                    } else if !self.editor.draft.is_null() && !self.reload {
+                        ui.add_enabled_ui(allowed, |ui| {
+                            if self.editor.proposed == Some(self.section) {
+                                ui.weak("全セッションに適用されます。");
+                                if self.section == Section::Agent {
+                                    for (key, label, _) in fields::LIMITS {
+                                        let old = &self.editor.saved["limits"][key];
+                                        let new = &self.editor.draft["limits"][key];
+                                        if old != new {
+                                            ui.horizontal(|ui| {
+                                                ui.label(label);
+                                                ui.weak(format!("{old}  →"));
+                                                ui.strong(RichText::new(new.to_string()).size(18.));
+                                            });
+                                        }
                                     }
+                                    return;
                                 }
-                            });
-                    },
-                );
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.set_width(ui.available_width());
-                    let body = height - 108.;
-                    ScrollArea::vertical()
-                        .id_salt(("setup", self.section))
-                        .auto_shrink([false, false])
-                        .max_height(body)
-                        .show(ui, |ui| {
-                            ui.set_min_height(body);
-                            if let Some(err) = &self.editor.error {
-                                ui.colored_label(ui.visuals().error_fg_color, err);
-                            } else if self.editor.proposed {
-                                ui.colored_label(
-                                    ui.visuals().hyperlink_color,
-                                    "Agent の提案です。内容を確認して保存してください。",
-                                );
                             }
-                            if active {
-                                action = self.login_ui(ui, free).map(Action::Send);
-                            } else if !self.editor.draft.is_null() {
-                                ui.add_enabled_ui(allowed, |ui| {
-                                    action = fields::show(
-                                        ui,
-                                        self.section,
-                                        &mut self.editor,
-                                        &mut self.confirm,
-                                    )
+                            action =
+                                fields::show(ui, self.section, &mut self.editor, &mut self.confirm)
                                     .map(Action::Send);
-                                });
-                            }
-                        });
-                    ui.separator();
-                    if !active {
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.add_enabled(allowed, Button::new("再読み込み")).clicked() {
-                                if self.editor.dirty() {
-                                    self.confirm = Some(Confirm::Reload);
-                                } else {
-                                    self.reload = true;
-                                }
-                            }
-                            if matches!(self.section, Section::Models | Section::Auto)
-                                && self.pick
-                                && ui
-                                    .add_enabled(
-                                        allowed && !self.dirty(),
-                                        Button::new("モデルを選ぶ"),
-                                    )
-                                    .clicked()
-                            {
-                                action = Some(Action::Pick);
-                            }
-                            if !matches!(self.section, Section::Memory | Section::Skills)
-                                && theme::primary(ui, allowed && self.editor.dirty(), "変更を保存")
-                                    .clicked()
-                            {
-                                match request::payload(&self.editor.draft, self.section) {
-                                    Ok(body) => {
-                                        action = Some(Action::Send(Request::write(
-                                            Task::Save,
-                                            Method::PUT,
-                                            self.section.path(),
-                                            body,
-                                        )))
-                                    }
-                                    Err(err) => self.editor.error = Some(err.to_string()),
-                                }
-                            }
                         });
                     }
                 });
-            });
+            if !active && !self.reload && !choose {
+                ui.add_space(4.);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !matches!(self.section, Section::Memory | Section::Skills)
+                        && self.editor.dirty()
+                    {
+                        if theme::primary(ui, allowed, "変更を保存").clicked() {
+                            match request::payload(&self.editor.draft, self.section) {
+                                Ok(body) => {
+                                    action = Some(Action::Send(Request::write(
+                                        Task::Save,
+                                        Method::PUT,
+                                        self.section.path(),
+                                        body,
+                                    )))
+                                }
+                                Err(err) => self.editor.error = Some(err.to_string()),
+                            }
+                        }
+                        if review && ui.add_enabled(allowed, theme::quiet("編集")).clicked() {
+                            self.editor.proposed = None;
+                        }
+                    } else if matches!(self.section, Section::Models | Section::Auto)
+                        && self.pick
+                        && !self.dirty()
+                        && self.editor.draft["models"]
+                            .as_array()
+                            .is_some_and(|list| !list.is_empty())
+                        && ui
+                            .add_enabled(allowed, Button::new("モデルを選ぶ"))
+                            .clicked()
+                    {
+                        action = Some(Action::Pick);
+                    }
+                });
+            }
         });
         if self.confirm.is_some() {
             return self.confirmation(ctx);
@@ -517,6 +558,30 @@ mod tests {
         let stale = model_draft(3);
         assert!(!stale.dirty());
         assert!(stale.editor.error.is_some());
+    }
+
+    #[test]
+    fn review_is_dismissed_only_after_the_change_is_saved() {
+        let mut s = Setup::new(
+            true,
+            Some(json!({"target":"agent","runSeconds":90,"revision":3})),
+        );
+        let original = json!({"revision":3,"limits":{"runSeconds":120,"modelRequests":10}});
+        s.complete(Request::read(Task::Load, "settings"), Ok(original.clone()));
+        assert_eq!(s.editor.proposed, Some(Section::Agent));
+        assert_eq!(s.editor.saved, original);
+        assert_eq!(
+            s.editor.draft["limits"],
+            json!({"runSeconds":90,"modelRequests":10})
+        );
+        let save = || Request::write(Task::Save, Method::PUT, "settings", Value::Null);
+        s.complete(save(), Err(anyhow::anyhow!("conflict")));
+        assert!(s.editor.dirty() && !s.reviewed);
+        s.complete(save(), Ok(s.editor.draft.clone()));
+        assert!(matches!(
+            s.show(&Context::default(), true),
+            Some(Action::Close)
+        ));
     }
 
     #[test]

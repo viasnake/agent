@@ -39,9 +39,8 @@ fn field(
     lines: usize,
 ) {
     ui.push_id(key, |ui| {
-        if !label.is_empty() {
-            ui.label(label);
-        }
+        ui.spacing_mut().item_spacing.y = 6.;
+        let caption = (!label.is_empty()).then(|| ui.label(label));
         let mut s = text(row, key).to_owned();
         let input = if lines > 1 {
             TextEdit::multiline(&mut s).desired_rows(lines)
@@ -64,6 +63,9 @@ fn field(
             } else {
                 row[key] = json!(s);
             }
+        }
+        if let Some(caption) = caption {
+            response.labelled_by(caption.id);
         }
     });
 }
@@ -130,64 +132,92 @@ pub(super) fn add_model(editor: &mut Editor, provider: &str, auth: &str) {
 }
 
 fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Option<Request> {
-    let empty = editor.draft["models"].as_array()?.is_empty();
-    if empty {
-        ui.strong("モデル接続を追加");
-        ui.weak("接続は全セッションで共有します。認証情報は会話に送信されません。");
-        for (label, indices) in [
-            ("アカウントでログイン", &[1, 2][..]),
-            ("API キー", &[0, 3, 4, 7][..]),
-            ("VM 内の認証情報", &[5, 6][..]),
-        ] {
-            ui.add_space(4.);
-            ui.label(label);
-            for pair in indices.chunks(2) {
-                ui.columns(2, |cols| {
-                    for (col, &index) in cols.iter_mut().zip(pair) {
+    let rows = editor.draft["models"].as_array()?;
+    if rows.is_empty() {
+        ui.label("接続方法を選択");
+        ui.add_space(4.);
+        ui.columns(2, |cols| {
+            for (col, (name, p, a)) in cols.iter_mut().zip([PROVIDERS[1], PROVIDERS[2]]) {
+                if col
+                    .add(Button::new(name).min_size(egui::vec2(col.available_width(), 46.)))
+                    .clicked()
+                {
+                    add_model(editor, p, a);
+                }
+            }
+        });
+        ui.columns(2, |cols| {
+            for (col, (title, indices)) in cols.iter_mut().zip([
+                ("API キー  ▾", &[0, 3, 4, 7][..]),
+                ("VM 内の認証情報  ▾", &[5, 6][..]),
+            ]) {
+                egui::containers::menu::MenuButton::from_button(
+                    Button::new(title).min_size(egui::vec2(col.available_width(), 46.)),
+                )
+                .ui(col, |ui| {
+                    for &index in indices {
                         let (name, p, a) = PROVIDERS[index];
-                        if col
-                            .add_sized([col.available_width(), 36.], Button::new(name))
-                            .clicked()
-                        {
-                            add_model(editor, p, a);
-                        }
-                    }
-                });
-            }
-        }
-        return None;
-    }
-    ui.horizontal(|ui| {
-        ui.strong("モデル接続");
-        ui.weak("全セッションで共有");
-    });
-    let clean = !editor.dirty();
-    let mut add = None;
-    ui.horizontal_wrapped(|ui| {
-        for row in editor.draft["models"].as_array().unwrap() {
-            let id = text(row, "id");
-            let name = text(row, "name");
-            let label = if name.is_empty() { provider(row) } else { name };
-            if ui
-                .selectable_label(editor.selected.as_deref() == Some(id), label)
-                .clicked()
-            {
-                editor.selected = Some(id.into());
-            }
-        }
-        ui.add_enabled_ui(
-            editor.draft["models"].as_array().unwrap().len() < 10,
-            |ui| {
-                ui.menu_button("＋ 接続を追加", |ui| {
-                    for (name, p, a) in PROVIDERS {
                         if ui.button(name).clicked() {
-                            add = Some((p, a));
+                            add_model(editor, p, a);
                             ui.close();
                         }
                     }
                 });
-            },
-        );
+            }
+        });
+        ui.add_space(4.);
+        ui.weak("全セッションで共有します。認証情報は会話に送信されません。");
+        return None;
+    }
+    let clean = !editor.dirty();
+    let mut add = None;
+    let current = rows
+        .iter()
+        .find(|r| Some(text(r, "id")) == editor.selected.as_deref())
+        .unwrap_or(&rows[0]);
+    let name = |row| {
+        let label = text(row, "name");
+        if label.is_empty() {
+            provider(row).to_owned()
+        } else {
+            label.to_owned()
+        }
+    };
+    ui.horizontal(|ui| {
+        if rows.len() == 1 {
+            ui.strong(provider(current));
+        } else {
+            egui::ComboBox::from_id_salt("connection")
+                .selected_text(name(current))
+                .width(ui.available_width() * 0.55)
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for row in rows {
+                        let id = text(row, "id");
+                        if ui
+                            .selectable_label(id == text(current, "id"), name(row))
+                            .clicked()
+                        {
+                            editor.selected = Some(id.into());
+                        }
+                    }
+                });
+        }
+        if rows.len() < 10 {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                egui::containers::menu::MenuButton::from_button(theme::quiet("＋ 接続を追加")).ui(
+                    ui,
+                    |ui| {
+                        for (name, p, a) in PROVIDERS {
+                            if ui.button(name).clicked() {
+                                add = Some((p, a));
+                                ui.close();
+                            }
+                        }
+                    },
+                );
+            });
+        }
     });
     if let Some((p, a)) = add {
         add_model(editor, p, a);
@@ -201,13 +231,10 @@ fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Op
     let id = text(row, "id").to_owned();
     editor.selected = Some(id.clone());
     let mut request = None;
-    ui.separator();
+    let new = row.get("status").is_none();
+    let mut cancel = false;
     ui.push_id(&id, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(provider(row));
-            ui.weak(row["status"].as_str().unwrap_or("未保存"));
-        });
-        field(ui, row, "name", "接続名", provider(row), false, 1);
+        field(ui, row, "name", "接続名（任意）", provider(row), false, 1);
         if row["provider"] == "amazon-bedrock" {
             line(ui, row, "region", "リージョン");
             if row["auth"] == "aws" {
@@ -220,7 +247,7 @@ fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Op
         }
         let oauth = row["auth"] == "oauth";
         if oauth {
-            if row.get("status").is_none() {
+            if new {
                 ui.weak("保存後に「ログイン」から認証を開始できます。");
             }
         } else if row["auth"] == "aws" || row["auth"] == "adc" {
@@ -228,7 +255,14 @@ fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Op
         } else {
             secret(ui, row, "key", "API キー", row["hasKey"] == true);
         }
+        if new {
+            cancel = ui.add(theme::quiet("この追加を取り消す")).clicked();
+            return;
+        }
         ui.horizontal_wrapped(|ui| {
+            if let Some(status) = row["status"].as_str() {
+                ui.weak(status);
+            }
             let post = |action: &str, body: Value| {
                 Request::write(
                     if action == "oauth" {
@@ -268,11 +302,17 @@ fn models(ui: &mut Ui, editor: &mut Editor, confirm: &mut Option<Confirm>) -> Op
             }
         });
     });
+    if cancel {
+        rows.remove(i);
+        editor.selected = None;
+        if editor.proposed == Some(Section::Models) {
+            editor.proposed = None;
+        }
+    }
     request
 }
 
 fn auto(ui: &mut Ui, d: &mut Value) {
-    ui.strong("Auto");
     ui.label("短い依頼文と条件を Cloudflare Workers AI に送り、モデルを選びます。");
     let mut enabled = !d["autoModel"].is_null();
     if ui.checkbox(&mut enabled, "Auto を使う").changed() {
@@ -397,10 +437,8 @@ fn connections(
     let rows = editor.draft[key].as_array_mut()?;
     let mut request = None;
     if mcp {
-        ui.strong("MCP サーバー");
-        ui.weak("接続すると、すべてのセッションが有効なツールを利用できます。");
+        ui.weak("有効なツールは全セッションで利用できます。");
     } else {
-        ui.strong("作業用の認証情報");
         ui.weak("全セッションのコマンドで利用できます。作業コードから環境変数を読み取れます。");
     }
     let choices = if mcp {

@@ -85,7 +85,7 @@ impl Terminal {
             });
             ui.weak(format!("作業ユーザーのホーム  ·  {}", self.status));
             egui::Frame::NONE
-                .fill(ui.visuals().extreme_bg_color)
+                .fill(theme::BACKGROUND)
                 .inner_margin(8)
                 .show(ui, |ui| {
                     let line = ((bounds.y - 175.) / f32::from(ROWS)).clamp(10., 20.);

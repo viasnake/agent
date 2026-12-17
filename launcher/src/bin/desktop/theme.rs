@@ -5,83 +5,92 @@ const fn rgb(value: u32) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+// One Dark Pro: https://github.com/Binaryify/OneDark-Pro/blob/master/themes/OneDark-Pro.json
 pub const BLUE: Color32 = rgb(0x61afef);
+pub const GREEN: Color32 = rgb(0x98c379);
 pub const SIDEBAR: Color32 = rgb(0x21252b);
-
-pub fn running(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        rgb(0x98c379)
-    } else {
-        rgb(0x3b6925)
-    }
-}
+pub const BACKGROUND: Color32 = rgb(0x282c34);
+pub const REQUEST: Color32 = rgb(0x2c313c);
+const INPUT: Color32 = rgb(0x1d1f23);
+const TEXT: Color32 = rgb(0xabb2bf);
+const STRONG: Color32 = rgb(0xd7dae0);
+const MUTED: Color32 = rgb(0x9da5b4);
+const BORDER: Color32 = rgb(0x3e4452);
+const BUTTON: Color32 = rgb(0x30333d);
+const HOVER: Color32 = rgb(0x404754);
+const SELECTED: Color32 = rgb(0x2c313a);
 
 pub fn style(ctx: &egui::Context) {
-    for theme in [egui::Theme::Dark, egui::Theme::Light] {
-        ctx.style_mut_of(theme, |style| {
-            let v = &mut style.visuals;
-            let color = |light, dark| {
-                if theme == egui::Theme::Dark {
-                    dark
-                } else {
-                    light
-                }
-            };
-            let fg = color(rgb(0x383a42), rgb(0xabb2bf));
-            let strong = color(rgb(0x21252b), rgb(0xd7dae0));
-            let muted = color(rgb(0x565e6d), rgb(0x9da6b5));
-            let edge = color(rgb(0xccd2dc), rgb(0x454c59));
-            let accent = color(rgb(0x145fa7), BLUE);
-            let button = color(rgb(0xf1f3f7), rgb(0x323842));
-            let hover = color(rgb(0xe1e8f3), rgb(0x343a45));
-            let base = color(rgb(0xfafafa), rgb(0x282c34));
-            v.panel_fill = base;
-            v.window_fill = base;
-            v.window_stroke = Stroke::new(1., edge);
-            v.faint_bg_color = color(rgb(0xeff1f5), SIDEBAR);
-            v.extreme_bg_color = color(Color32::WHITE, rgb(0x1d1f23));
-            v.text_edit_bg_color = Some(v.extreme_bg_color);
-            v.text_cursor.stroke.color = accent;
-            v.weak_text_color = Some(muted);
-            v.selection.bg_fill = color(rgb(0xdbe8fa), rgb(0x313a4b));
-            v.selection.stroke = Stroke::new(1.5, accent);
-            v.hyperlink_color = accent;
-            v.warn_fg_color = color(rgb(0x855a12), rgb(0xe5c07b));
-            v.error_fg_color = color(rgb(0xb32e3a), rgb(0xf0848d));
-            let w = &mut v.widgets;
-            w.noninteractive.fg_stroke = Stroke::new(1., fg);
-            w.noninteractive.bg_stroke = Stroke::new(1., edge);
-            w.noninteractive.bg_fill = base;
-            for (widget, fill, border) in [
-                (&mut w.inactive, button, edge),
-                (&mut w.hovered, hover, accent),
-                (&mut w.active, hover, accent),
-                (&mut w.open, hover, accent),
-            ] {
-                widget.fg_stroke = Stroke::new(1.4, strong);
-                widget.bg_fill = fill;
-                widget.weak_bg_fill = fill;
-                widget.bg_stroke = Stroke::new(1., border);
-                widget.corner_radius = 5.into();
-                widget.expansion = 0.;
-            }
-            style.spacing.item_spacing = vec2(8., 8.);
-            style.spacing.button_padding = vec2(10., 6.);
-            style.spacing.interact_size.y = 28.;
-            style.spacing.window_margin = egui::Margin::same(18);
-            style.animation_time = 0.1;
-            for (key, size) in [
-                (egui::TextStyle::Body, 14.),
-                (egui::TextStyle::Button, 14.),
-                (egui::TextStyle::Small, 12.),
-                (egui::TextStyle::Heading, 20.),
-            ] {
-                style
-                    .text_styles
-                    .insert(key, egui::FontId::proportional(size));
-            }
-        });
-    }
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.global_style_mut(|style| {
+        let v = &mut style.visuals;
+        v.panel_fill = BACKGROUND;
+        v.window_fill = SIDEBAR;
+        v.window_stroke = Stroke::new(1., BORDER);
+        v.faint_bg_color = SIDEBAR;
+        v.extreme_bg_color = INPUT;
+        v.text_edit_bg_color = Some(INPUT);
+        v.text_cursor.stroke.color = BLUE;
+        v.weak_text_color = Some(MUTED);
+        v.selection.bg_fill = SELECTED;
+        v.selection.stroke = Stroke::new(1.5, BLUE);
+        v.hyperlink_color = BLUE;
+        v.warn_fg_color = rgb(0xe5c07b);
+        v.error_fg_color = rgb(0xff616e);
+        let w = &mut v.widgets;
+        w.noninteractive.fg_stroke = Stroke::new(1., TEXT);
+        w.noninteractive.bg_stroke = Stroke::new(1., BORDER);
+        w.noninteractive.bg_fill = BACKGROUND;
+        for (widget, fill, border) in [
+            (&mut w.inactive, BUTTON, BORDER),
+            (&mut w.hovered, HOVER, BLUE),
+            (&mut w.active, SELECTED, BLUE),
+            (&mut w.open, SELECTED, BLUE),
+        ] {
+            widget.fg_stroke = Stroke::new(1.4, STRONG);
+            widget.bg_fill = fill;
+            widget.weak_bg_fill = fill;
+            widget.bg_stroke = Stroke::new(1., border);
+            widget.corner_radius = 8.into();
+            widget.expansion = 0.;
+        }
+        style.spacing.item_spacing = vec2(8., 8.);
+        style.spacing.button_padding = vec2(10., 6.);
+        style.spacing.interact_size.y = 28.;
+        style.spacing.window_margin = egui::Margin::same(18);
+        style.animation_time = 0.1;
+        style.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
+        for (key, size) in [
+            (egui::TextStyle::Body, 14.),
+            (egui::TextStyle::Button, 14.),
+            (egui::TextStyle::Small, 12.),
+            (egui::TextStyle::Heading, 20.),
+        ] {
+            style
+                .text_styles
+                .insert(key, egui::FontId::proportional(size));
+        }
+    });
+}
+
+#[test]
+fn desktop_keeps_one_dark_pro_when_the_system_uses_light_mode() {
+    let ctx = egui::Context::default();
+    style(&ctx);
+    let mut frame = ctx.run_ui(
+        egui::RawInput {
+            system_theme: Some(egui::Theme::Light),
+            ..Default::default()
+        },
+        |ui| {
+            assert_eq!(ui.ctx().theme(), egui::Theme::Dark);
+            assert_eq!(ui.visuals().panel_fill, BACKGROUND);
+            assert_eq!(ui.visuals().text_color(), TEXT);
+            assert_eq!(ui.visuals().text_edit_bg_color(), INPUT);
+            assert_eq!(ui.visuals().hyperlink_color, BLUE);
+        },
+    );
+    frame.textures_delta.clear();
 }
 
 pub fn modal(ctx: &egui::Context, id: &'static str) -> egui::Modal {
@@ -95,14 +104,62 @@ pub fn primary(ui: &mut Ui, enabled: bool, label: &str) -> egui::Response {
     } else {
         Button::new(label)
     };
-    ui.add_enabled(enabled, button.min_size(vec2(66., 30.)))
+    ui.add_enabled(enabled, button.min_size(vec2(72., 36.)))
 }
 
 pub fn danger(ui: &mut Ui, enabled: bool, label: &str) -> egui::Response {
     ui.add_enabled(
         enabled,
-        Button::new(RichText::new(label).color(ui.visuals().error_fg_color)),
+        Button::new(RichText::new(label).color(ui.visuals().error_fg_color)).fill(SIDEBAR),
     )
+}
+
+pub fn quiet(label: impl Into<egui::WidgetText>) -> Button<'static> {
+    Button::new(label.into())
+        .frame_when_inactive(false)
+        .min_size(vec2(0., 36.))
+}
+
+pub enum Icon {
+    Sidebar,
+    Search,
+    Add,
+    Close,
+    More,
+}
+
+pub fn icon(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
+    let response = ui.add(quiet("").min_size(vec2(36., 36.)));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    let center = response.rect.center();
+    let paint = ui.painter();
+    let stroke = Stroke::new(1.6, ui.style().interact(&response).fg_stroke.color);
+    let line = |a, b| paint.line_segment([center + a, center + b], stroke);
+    match icon {
+        Icon::Sidebar => {
+            let rect = egui::Rect::from_center_size(center, vec2(18., 16.));
+            paint.rect_stroke(rect, 3, stroke, egui::StrokeKind::Inside);
+            line(vec2(-3., -7.), vec2(-3., 7.));
+        }
+        Icon::Search => {
+            paint.circle_stroke(center - vec2(1.5, 1.5), 6., stroke);
+            line(vec2(3., 3.), vec2(8., 8.));
+        }
+        Icon::Add => {
+            line(vec2(0., -7.), vec2(0., 7.));
+            line(vec2(-7., 0.), vec2(7., 0.));
+        }
+        Icon::Close => {
+            line(vec2(-5., -5.), vec2(5., 5.));
+            line(vec2(-5., 5.), vec2(5., -5.));
+        }
+        Icon::More => {
+            for x in [-6., 0., 6.] {
+                paint.circle_filled(center + vec2(x, 0.), 1.65, stroke.color);
+            }
+        }
+    }
+    response.on_hover_text(label)
 }
 
 pub fn dot(ui: &mut Ui, color: Color32) {
