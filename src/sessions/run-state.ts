@@ -20,6 +20,7 @@ export type Active = {
     provider: string;
     model: string;
     configId?: string;
+    contextWindow: number;
     acceptsImages: boolean;
     draft: (
       prompt: string,

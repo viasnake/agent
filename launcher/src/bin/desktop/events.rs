@@ -91,7 +91,7 @@ mod tests {
     fn snapshots_are_scoped_and_only_complete_events_are_visible() {
         let id = Uuid::new_v4();
         let data = serde_json::json!({"conversation":{"id":id,"status":"running","title":"Test","detail":""},
-            "transcript":[],"modelConfigured":true,"progress":{"partial":"生成中"},"pendingInputs":0});
+            "transcript":[],"modelConfigured":true,"progress":{"compacting":false,"partial":"生成中"},"pendingInputs":[]});
         let body = format!("event: snapshot\r\ndata: {data}\r\n\r\n");
         let wire = format!(": keep-alive\n\n{body}");
         let mut stream = wire.as_bytes();

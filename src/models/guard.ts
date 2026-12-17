@@ -1,6 +1,10 @@
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type {
   Provider,
+  Api,
+  Model,
+  StreamOptions,
+  TranscriptContext,
   AssistantMessage,
   AssistantMessageEventStream,
   ModelThinkingLevel,
@@ -12,18 +16,32 @@ export function guardedProvider(
   reserve: (sessionId: string | undefined, modelId: string) => Promise<void>,
   effort?: ModelThinkingLevel,
 ): Provider {
-  // Provider threads can outlive the credential bound to a conversation run.
-  const dispatchOptions = {
-    disableContinuation: true,
-    maxRetries: 0,
-    maxTokens: 8192,
-  };
-  // Specialists, file assignments and web search use this same admitted provider
-  // directly, outside the durable conversation's generation loop.
-  const simpleOptions = {
-    ...dispatchOptions,
-    ...(effort ? { reasoning: effort === "off" ? undefined : effort } : {}),
-  };
+  function limits(
+    model: Model<Api>,
+    context: TranscriptContext,
+    options?: StreamOptions,
+  ) {
+    if (
+      !model.input.includes("image") &&
+      context.messages.some(
+        (message) =>
+          Array.isArray(message.content) &&
+          message.content.some((block) => block.type === "image"),
+      )
+    )
+      throw new Error("Image input is not supported");
+    return {
+      // Provider threads can outlive the credential bound to a conversation run.
+      disableContinuation: true,
+      maxRetries: 0,
+      // Keep Pi's smaller summary budget when it supplies one.
+      maxTokens: Math.min(
+        8192,
+        model.maxTokens > 0 ? model.maxTokens : 8192,
+        options?.maxTokens ?? 8192,
+      ),
+    };
+  }
   function guarded(
     start: () => AssistantMessageEventStream,
     sessionId: string | undefined,
@@ -74,43 +92,25 @@ export function guardedProvider(
     ...provider,
     stream: (model, context, options) =>
       guarded(
-        () => {
-          if (
-            !model.input.includes("image") &&
-            context.messages.some(
-              (message) =>
-                Array.isArray(message.content) &&
-                message.content.some((block) => block.type === "image"),
-            )
-          )
-            throw new Error("Image input is not supported");
-          return provider.stream(
+        () =>
+          provider.stream(
             model,
             context,
-            Object.assign({}, options, dispatchOptions),
-          );
-        },
+            Object.assign({}, options, limits(model, context, options)),
+          ),
         options?.sessionId,
         model.id,
       ),
     streamSimple: (model, context, options) =>
       guarded(
-        () => {
-          if (
-            !model.input.includes("image") &&
-            context.messages.some(
-              (message) =>
-                Array.isArray(message.content) &&
-                message.content.some((block) => block.type === "image"),
-            )
-          )
-            throw new Error("Image input is not supported");
-          return provider.streamSimple(
-            model,
-            context,
-            Object.assign({}, options, simpleOptions),
-          );
-        },
+        () =>
+          provider.streamSimple(model, context, {
+            ...options,
+            ...limits(model, context, options),
+            ...(effort
+              ? { reasoning: effort === "off" ? undefined : effort }
+              : {}),
+          }),
         options?.sessionId,
         model.id,
       ),

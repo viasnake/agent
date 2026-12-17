@@ -154,7 +154,7 @@ export async function createServer(
       .header("Cache-Control", "no-store")
       .header(
         "Content-Security-Policy",
-        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
       );
     if (request.url === "/healthz") return;
     if (
@@ -168,16 +168,14 @@ export async function createServer(
       !allowedOrigins.has(request.headers.origin ?? "")
     )
       throw new AppError(403, "Origin の確認が必要です");
-    const site = request.headers["sec-fetch-site"];
+    const route = request.routeOptions.url;
+    if (!route?.startsWith("/api/")) return;
     if (
-      request.url.startsWith("/api/") &&
-      site &&
-      site !== "same-origin" &&
-      site !== "none"
+      request.headers["sec-fetch-site"] !== undefined ||
+      request.headers["sec-fetch-dest"] !== undefined
     )
-      throw new AppError(403, "同じ画面から操作してください");
-    if (!request.url.startsWith("/api/") || request.url === "/api/session")
-      return;
+      throw new AppError(403, "管理アプリから操作してください");
+    if (route === "/api/session") return;
     const session = sessions.get(request.cookies.agent_session ?? "");
     if (!session || session.expires < Date.now())
       return reply.code(401).send({
@@ -212,9 +210,10 @@ export async function createServer(
               : "処理を完了できません。入力・容量・サービスの状態を確認してください",
     });
   });
-  app.get("/healthz", async (_request, reply) =>
-    reply.code(service.healthy() ? 200 : 503).send({ ok: service.healthy() }),
-  );
+  app.get("/healthz", async (_request, reply) => {
+    const ok = service.healthy();
+    return reply.code(ok ? 200 : 503).send({ ok });
+  });
   // The native client establishes a CSRF session without user credentials.
   app.get("/api/session", async (request, reply) => {
     for (const [token, session] of sessions)
@@ -291,16 +290,6 @@ export async function createServer(
     (token) => (sessions.get(token)?.expires ?? 0) > Date.now(),
     () => closing,
   );
-  app.get("/", async (_request, reply) => {
-    const ok = service.healthy();
-    return reply
-      .code(ok ? 200 : 503)
-      .type("text/plain; charset=utf-8")
-      .header(
-        "Content-Security-Policy",
-        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
-      )
-      .send(ok ? "Agent は正常に応答しています。" : "Agent に異常があります。");
-  });
+  app.get("/", async (_request, reply) => reply.redirect("/healthz"));
   return app;
 }

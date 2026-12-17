@@ -12,6 +12,5 @@ coverage/
 .codex-attachments/
 .aws/
 test-results/
-playwright-report/
 __pycache__/
 /launcher/target/

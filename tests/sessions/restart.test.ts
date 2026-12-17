@@ -57,10 +57,10 @@ test("actual SIGKILL retains interrupted Pi history and files without replaying 
         (await f.service.sessions.conversation(id)).status,
         "interrupted",
       );
-      assert.match(
-        JSON.stringify(await f.service.history.view(id)),
-        /追加した指示も保持してください/,
-      );
+      const note = "追加した指示も保持してください";
+      assert.deepEqual((await f.service.history.view(id)).pendingInputs, [
+        note,
+      ]);
       const requests = (await f.service.sessions.conversation(id)).requests;
       await new Promise((resolve) => setTimeout(resolve, 150));
       assert.equal(
@@ -80,10 +80,15 @@ test("actual SIGKILL retains interrupted Pi history and files without replaying 
         (await f.service.files.download(id, "outputs/effects.txt")).toString(),
         "effect",
       );
-      assert.match(
-        JSON.stringify(await f.service.history.view(id)),
-        /更新は繰り返していません/,
+      const resumed = await f.service.history.view(id);
+      assert.deepEqual(resumed.pendingInputs, []);
+      assert.equal(
+        resumed.transcript
+          .flatMap((e) => e.messages)
+          .filter((m) => m.content === note).length,
+        1,
       );
+      assert.match(JSON.stringify(resumed), /更新は繰り返していません/);
     } finally {
       await f.service.close();
     }

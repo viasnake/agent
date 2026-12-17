@@ -1,7 +1,13 @@
 import { z } from "zod";
 import { AppError } from "../security.js";
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
-import type { Cursor, EntryRecord } from "@earendil-works/pi-durable";
+import {
+  CompactionEntry,
+  ResetEntry,
+  type Cursor,
+  type EntryRecord,
+  type InboxState,
+} from "@earendil-works/pi-durable";
 
 export const resumePrompt =
   "実行を中断しました。Shell・CLI・外部更新は完了した可能性があります。履歴と作業ファイルを確認し、通常の CLI/API で状態を調べてから続けてください。判断できない場合は利用者に確認し、同じ更新を無条件に再送しないでください。\n\n状態を確認して、前の依頼を続けてください。";
@@ -11,8 +17,8 @@ export function recordedMessages(entry: EntryRecord) {
     if (message.role === "user") {
       if (
         entry.kind === "agent.project-followup" ||
-        entry.kind === "pi.compaction" ||
-        entry.kind === "pi.reset"
+        CompactionEntry.is(entry) ||
+        ResetEntry.is(entry)
       )
         return [];
       if (entry.kind === "agent.resume") {
@@ -28,6 +34,21 @@ export function recordedMessages(entry: EntryRecord) {
   });
 }
 
+export function recordedInput(entry: EntryRecord) {
+  return recordedMessages(entry).find(({ message }) => message.role === "user")
+    ?.message;
+}
+
+export function queuedInputs(inbox: InboxState | undefined) {
+  return (
+    inbox?.items.flatMap((item) =>
+      "content" in item && item.entry?.kind === "agent.user-input"
+        ? [messageText(item)]
+        : [],
+    ) ?? []
+  );
+}
+
 export function isConversationMessage(message: Message): boolean {
   if (message.role === "user") return true;
   if (message.role !== "assistant") return false;
@@ -40,7 +61,7 @@ export function isConversationMessage(message: Message): boolean {
   );
 }
 
-export function messageText(message: Message): string {
+export function messageText(message: Pick<Message, "content">): string {
   return typeof message.content === "string"
     ? message.content
     : message.content

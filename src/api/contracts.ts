@@ -2,7 +2,6 @@ import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { SettingsStore, ModelConfig } from "../config/settings.js";
 import type { McpStatus } from "../mcp/remote.js";
 import type { WorkFile } from "../execution/protocol.js";
-import type { GitIdentity } from "../execution/git-identity.js";
 import type { Memory } from "../memory/store.js";
 import type { ModelSelection, conversationView } from "../sessions/state.js";
 import type { transcriptEntries } from "../sessions/transcript.js";
@@ -13,43 +12,6 @@ import type { ConversationUsage } from "../sessions/usage.js";
 import type { PendingQuestion } from "../sessions/choices.js";
 import type { proposedSetup } from "../sessions/setup.js";
 import type { CommandState } from "../execution/long-command.js";
-
-export type {
-  GitIdentity,
-  ProjectRow,
-  TimelinePage,
-  WorkView,
-  ConversationUsage,
-  PendingQuestion,
-};
-export type { ModelLogin } from "../models/auth.js";
-export type { SettingsInput } from "../config/settings.js";
-export type {
-  Destination,
-  DestinationSettings,
-} from "../config/destinations.js";
-export type {
-  WorkCredentialInput,
-  WorkCredential,
-} from "../credentials/work.js";
-export type { GitReviewResult } from "../storage/git-review.js";
-export type {
-  SkillDetail,
-  SkillImport,
-  SkillsManagement,
-} from "../skills/loader.js";
-export type {
-  ActivityRow,
-  RecordedUsage,
-  UsageTotals,
-} from "../sessions/usage.js";
-export type { DashboardRow, ResultFile } from "../projects/state.js";
-export type {
-  ProjectPost,
-  DeliveryPage,
-  PortfolioPost,
-} from "../projects/timeline.js";
-export type { Interruption } from "../sessions/state.js";
 
 type SettingsView = ReturnType<SettingsStore["public"]>;
 export type PublicSettings = Omit<SettingsView, "models" | "mcp"> & {
@@ -100,7 +62,7 @@ export type View = HistoryPage & {
   work: WorkView[];
   usage: ConversationUsage;
   modelConfigured: boolean;
-  pendingInputs: number;
+  pendingInputs: string[];
   question?: PendingQuestion;
   setup?: ReturnType<typeof proposedSetup>;
   command?: {
@@ -111,6 +73,7 @@ export type View = HistoryPage & {
   };
   progress: {
     generating: boolean;
+    compacting: boolean;
     reasoning: string;
     partial: string;
     tools: { callId: string; name: string; status: string; output: string }[];

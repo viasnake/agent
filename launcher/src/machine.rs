@@ -311,7 +311,7 @@ pub fn web(config: &Config) -> bool {
         .timeout_global(Some(Duration::from_secs(4)))
         .build()
         .new_agent();
-    let Ok(mut response) = client.get(format!("{}/api/session", config.url())).call() else {
+    let Ok(mut response) = client.get(format!("{}/healthz", config.url())).call() else {
         return false;
     };
     if response.status() != 200
@@ -332,8 +332,7 @@ pub fn web(config: &Config) -> bool {
     let Ok(bytes) = response.body_mut().with_config().limit(4096).read_to_vec() else {
         return false;
     };
-    serde_json::from_slice::<Value>(&bytes)
-        .is_ok_and(|v| v["csrf"].as_str().is_some_and(|s| !s.is_empty()))
+    serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v["ok"] == true)
 }
 
 pub fn start(dir: &Path, config: &Config, mut cmd: Command, report: &dyn Fn(&str)) -> Result<()> {

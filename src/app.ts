@@ -184,7 +184,7 @@ export class AgentService {
           stream: { maxRetries: 0, timeoutMs: 120000 },
           compaction: { enabled: true, backgroundTokens: 0 },
           restartLimit: 1,
-          afterFailedRun: "keep",
+          steeringMode: "all",
         },
         onReport: (report) => {
           if (report.kind === "storage_failed") this.fail();
@@ -234,10 +234,10 @@ export class AgentService {
     const state = (await this.harness.snapshot(ConversationsDoc, ctx))!;
     const live = state.conversations.filter((c) => !c.deletedAt);
     for (const conversation of live)
-      if (conversation.status === "interrupted")
-        await this.lifecycle.abortRetainingInput(
-          await this.sessions.pi(conversation),
-        );
+      if (conversation.status === "interrupted") {
+        const pi = await this.sessions.pi(conversation);
+        await pi.abort(ctx, { background: true });
+      }
     for (const session of live) await this.work.recover(session);
     const harness = this.harness;
     void harness.closed.then(() => {

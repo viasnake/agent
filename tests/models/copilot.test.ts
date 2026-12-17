@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { githubCopilotProvider } from "@earendil-works/pi-ai/providers/github-copilot";
 import { fixture, until } from "../fixtures/support.js";
 import { settingsInput } from "../../src/config/settings.js";
-import { modelChoices } from "../client/api/model-choices.js";
 import { createServer } from "../../src/http/server.js";
 
 const chatModels = githubCopilotProvider()
@@ -215,10 +214,7 @@ test("Copilot SDK device login, account models, rotation, restart and ordinary t
     // Expired access token is refreshed by Pi before the account-filtered list is read.
     const options = await f.service.catalog.options();
     assert.equal(tokens, 2);
-    assert.deepEqual(
-      modelChoices(options).map((m) => m.model),
-      [first, second],
-    );
+    assert.deepEqual(options.models[0]!.catalog, [first, second]);
     await f.service.catalog.options();
     const catalogReads = catalogs;
     await f.service.catalog.options();
@@ -229,10 +225,10 @@ test("Copilot SDK device login, account models, rotation, restart and ordinary t
     assert.match(await readFile(saved, "utf8"), /private-copilot-secret-2/);
     await f.service.close();
     f = await fixture([], { root, noModel: true, modelCatalog: undefined });
-    assert.deepEqual(
-      modelChoices(await f.service.catalog.options()).map((m) => m.model),
-      [first, second],
-    );
+    assert.deepEqual((await f.service.catalog.options()).models[0]!.catalog, [
+      first,
+      second,
+    ]);
     const conversation = await f.service.sessions.create(
       randomUUID(),
       "Copilot",

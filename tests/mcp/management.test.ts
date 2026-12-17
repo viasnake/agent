@@ -68,7 +68,7 @@ async function http(service: Awaited<ReturnType<typeof fixture>>["service"]) {
   headers["x-csrf-token"] = session.json().csrf;
   return { app, headers };
 }
-test("Web settings display registered credentials, require CSRF, preserve history, persist restart and apply only at the next run", async () => {
+test("Desktop settings display registered credentials, require CSRF, preserve history, persist restart and apply only at the next run", async () => {
   let tested = 0;
   let release!: () => void;
   const pending = new Promise<void>((resolve) => {
@@ -466,12 +466,12 @@ test("OAuth uses PKCE and browser-bound one-time state, refreshes, reauthenticat
       server = remoteConfig(`${remote.origin}/oauth`, "oauth");
     s.mcp = [server];
     await f.service.saveSettings(s);
-    async function login(desktop = false) {
+    async function login() {
       const start = await app.inject({
         method: "POST",
         url: `/api/settings/mcp/${server.id}/oauth`,
         headers,
-        payload: desktop ? { desktop } : {},
+        payload: {},
       });
       assert.equal(start.statusCode, 200, start.body);
       const handoff = () =>
@@ -479,15 +479,12 @@ test("OAuth uses PKCE and browser-bound one-time state, refreshes, reauthenticat
           url: `/oauth/desktop/${start.json().ticket}`,
           headers: { host: headers.host! },
         });
-      const browser = desktop ? await handoff() : start;
-      if (desktop) {
-        assert.equal(start.headers["set-cookie"], undefined);
-        assert.equal(browser.statusCode, 302);
-        assert.equal((await handoff()).statusCode, 400);
-      }
-      const url = new URL(
-        desktop ? browser.headers.location! : start.json().url,
-      );
+      assert.deepEqual(Object.keys(start.json()), ["ticket"]);
+      assert.equal(start.headers["set-cookie"], undefined);
+      const browser = await handoff();
+      assert.equal(browser.statusCode, 302);
+      assert.equal((await handoff()).statusCode, 400);
+      const url = new URL(browser.headers.location!);
       assert.equal(url.searchParams.get("code_challenge_method"), "S256");
       const redirect = await remote.fetch(url);
       assert.equal(redirect.status, 302);
@@ -522,7 +519,7 @@ test("OAuth uses PKCE and browser-bound one-time state, refreshes, reauthenticat
         400,
       );
     }
-    await login(true);
+    await login();
     assert.equal(f.service.management().mcp[0]!.authorized, true);
     const tested = await f.service.mcp.test(server.id);
     assert.equal(tested.mcp[0]!.status.state, "ready");

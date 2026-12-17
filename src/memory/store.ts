@@ -11,6 +11,7 @@ import {
   encodeCursor,
   isConversationMessage,
   messageText,
+  recordedInput,
   recordedMessages,
 } from "../sessions/transcript.js";
 
@@ -167,9 +168,7 @@ export class SessionMemory {
     // Provenance depends on entry metadata, not the text budget of a prior tool result.
     for (let count = 0; count < 4; count++) {
       const page = await pi.entries({ order: "descending" }, 20, cursor, ctx);
-      const input = page.items.find((entry) =>
-        recordedMessages(entry).some(({ message }) => message.role === "user"),
-      );
+      const input = page.items.find(recordedInput);
       if (input) return { sessionId, entryId: input.id };
       if (!page.next) break;
       cursor = page.next;

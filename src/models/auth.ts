@@ -22,7 +22,7 @@ type Pending = {
   done: Promise<void>;
 };
 
-// Adapt Pi's public interactive OAuth API to the local browser session. The SDK
+// Adapt Pi's public interactive OAuth API to the desktop session. The SDK
 // owns device polling or PKCE, code exchange and the loopback callback listener.
 export class ModelAuth {
   private pending?: Pending;

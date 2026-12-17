@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { fixture } from "../fixtures/support.js";
 import { settingsInput } from "../../src/config/settings.js";
-import { modelChoices } from "../client/api/model-choices.js";
 
 test("conversation models are account-specific, cached, secret-free and never require inference", async (t) => {
   const f = await fixture([], { modelCatalog: undefined, noModel: true });
@@ -104,7 +103,9 @@ test("conversation models are account-specific, cached, secret-free and never re
       "concurrent reads share one request per connection",
     );
     assert.deepEqual(
-      modelChoices(first).map((m) => [m.group, m.model]),
+      first.models
+        .filter((m) => m.available)
+        .flatMap((m) => m.catalog.map((id) => [m.name, id])),
       [
         ["ChatGPT", "gpt-6.1-sol"],
         ["ChatGPT", "gpt-6.2-sol"],
@@ -147,7 +148,7 @@ test("conversation models are account-specific, cached, secret-free and never re
     const failedOptions = await f.service.catalog.options();
     assert.equal(failedOptions.models[0]!.error, "接続失敗（HTTP 403）");
     assert.deepEqual(
-      modelChoices(failedOptions).map((m) => m.model),
+      failedOptions.models.flatMap((m) => m.catalog),
       ["gpt-4.1-mini", "gpt-6.2-astra"],
     );
     assert.equal(

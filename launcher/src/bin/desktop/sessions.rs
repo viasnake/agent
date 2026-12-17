@@ -1000,7 +1000,7 @@ mod tests {
             app.check_error = failure.then(|| "offline".into());
             app.sessions.view=Some(serde_json::from_value(serde_json::json!({
                 "conversation":{"id":id,"title":"Reader","detail":"","status":"idle"},
-                "transcript":[],"modelConfigured":false,"pendingInputs":0,"progress":{"partial":""}
+                "transcript":[],"modelConfigured":false,"pendingInputs":[],"progress":{"compacting":false,"partial":""}
             })).unwrap());
             let mut output = ctx.run_ui(Default::default(), |ui| {
                 app.render(ui);
@@ -1083,7 +1083,7 @@ mod tests {
             serde_json::from_value(serde_json::json!({
                 "conversation":{"id":id,"title":"Reader","detail":"","status":status},
                 "transcript":[{"id":2,"messages":[]}],"modelConfigured":true,
-                "pendingInputs":0,"progress":{"partial":partial}
+                "pendingInputs":[],"progress":{"compacting":false,"partial":partial}
             }))
             .unwrap()
         };

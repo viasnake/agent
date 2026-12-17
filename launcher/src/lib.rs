@@ -156,7 +156,7 @@ impl Launcher {
         })
     }
 
-    pub fn run(&self, action: Action, open: bool, report: &dyn Fn(&str)) -> Result<()> {
+    pub fn run(&self, action: Action, report: &dyn Fn(&str)) -> Result<()> {
         let dir = self.dir();
         match &action {
             Action::Doctor => {
@@ -269,10 +269,6 @@ impl Launcher {
                     storage::save(&dir.join("config.json"), &config)?;
                 }
                 report(&config.url());
-                if open && mode == control::Command::Start {
-                    host::browse(&format!("{}/healthz", config.url()))
-                        .context("Open the URL manually")?;
-                }
             }
             Action::Restore(_) | Action::DeleteBackup(_) => unreachable!(),
         }
@@ -344,7 +340,6 @@ mod tests {
                     memory: 4096,
                     port,
                 },
-                false,
                 &|_| {},
             )
         };
@@ -385,13 +380,13 @@ mod tests {
                     port: None,
                 },
             ] {
-                assert!(l.run(action, false, &|_| {}).is_err());
+                assert!(l.run(action, &|_| {}).is_err());
             }
         }
         fs::remove_file(marker)?;
         let unknown = l.dir().join("unknown");
         fs::write(&unknown, "preserve")?;
-        assert!(l.run(Action::Destroy, false, &|_| {}).is_err());
+        assert!(l.run(Action::Destroy, &|_| {}).is_err());
         assert_eq!(fs::read_to_string(&unknown)?, "preserve");
         #[cfg(unix)]
         {
@@ -404,7 +399,7 @@ mod tests {
     #[test]
     fn backup_and_verified_restore() -> Result<()> {
         let (home, mut l) = fixture()?;
-        let run = |l: &Launcher, a| l.run(a, false, &|_| {});
+        let run = |l: &Launcher, a| l.run(a, &|_| {});
         run(
             &l,
             Action::Resize {
@@ -452,7 +447,7 @@ mod tests {
     #[test]
     fn delete_only_the_reviewed_backup_after_shutdown() -> Result<()> {
         let (home, l) = fixture()?;
-        let run = |a| l.run(a, false, &|_| {});
+        let run = |a| l.run(a, &|_| {});
         run(Action::Backup)?;
         let mut info = l.overview()?.backups.pop().unwrap();
         let remove = Action::DeleteBackup(info.clone());
@@ -506,13 +501,13 @@ mod tests {
     }
 
     #[test]
-    fn web_session_requires_valid_json_and_csrf() -> Result<()> {
+    fn health_probe_requires_positive_json_status() -> Result<()> {
         let mut c = Config::new("x86_64", Default::default())?;
-        let body = r#"{"csrf":"token"}"#;
-        for (status, mime, session, ok) in [
+        let body = r#"{"ok":true}"#;
+        for (status, mime, response, ok) in [
             (200, "application/json; charset=utf-8", body, true),
             (200, "application/json", "{}", false),
-            (200, "application/json", r#"{"csrf":""}"#, false),
+            (200, "application/json", r#"{"ok":false}"#, false),
             (200, "application/json", &format!("{body}!"), false),
             (
                 200,
@@ -525,11 +520,11 @@ mod tests {
             (302, "application/json", body, false),
         ] {
             let (url, request) = server(&format!(
-                "{status} Test\r\nContent-Type: {mime}\r\nLocation: /elsewhere\r\n\r\n{session}"
+                "{status} Test\r\nContent-Type: {mime}\r\nLocation: /elsewhere\r\n\r\n{response}"
             ));
             c.resources.port = url.rsplit_once(':').unwrap().1.parse()?;
             assert_eq!(machine::web(&c), ok);
-            assert!(request.join().unwrap().starts_with("GET /api/session "));
+            assert!(request.join().unwrap().starts_with("GET /healthz "));
         }
         Ok(())
     }

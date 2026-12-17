@@ -23,6 +23,7 @@ import {
   isConversationMessage,
   messageText,
   recordedMessages,
+  queuedInputs,
 } from "./transcript.js";
 import type { AgentService } from "../app.js";
 
@@ -100,13 +101,7 @@ export class SessionHistory {
             message.role !== "toolResult"
           )
             continue;
-          const text =
-            typeof message.content === "string"
-              ? message.content
-              : message.content
-                  .filter((part) => part.type === "text")
-                  .map((part) => part.text)
-                  .join("\n");
+          const text = messageText(message);
           const images =
             typeof message.content === "string"
               ? []
@@ -251,11 +246,13 @@ export class SessionHistory {
           ? this.app.settings.autoModelAvailable()
           : !!this.app.options.provider ||
             this.app.settings.modelAvailable(conversation.modelConfigId),
-      pendingInputs:
-        inbox?.items.filter((item) => "content" in item).length ?? 0,
+      pendingInputs: queuedInputs(inbox).map((text) =>
+        this.app.redact(text).slice(0, 2000),
+      ),
       command: this.app.runs.get(id)?.command?.snapshot(),
       progress: {
         generating: !!live?.generation,
+        compacting: !!live?.compactions?.length,
         reasoning: this.app
           .redact(reasoningText(generatingParts))
           .slice(-16000),

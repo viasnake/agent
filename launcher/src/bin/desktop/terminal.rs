@@ -210,7 +210,6 @@ fn connect(
             .into_client_request()?;
         let headers = request.headers_mut();
         headers.insert("Origin", config.url().parse()?);
-        headers.insert("Sec-Fetch-Site", "same-origin".parse()?);
         headers.insert("Cookie", format!("agent_session={cookie}").parse()?);
         headers.insert(
             "Sec-WebSocket-Protocol",

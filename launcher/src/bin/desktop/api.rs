@@ -129,6 +129,7 @@ pub struct Question {
 #[derive(Deserialize)]
 pub struct Progress {
     pub partial: String,
+    pub compacting: bool,
 }
 
 #[derive(Deserialize)]
@@ -140,7 +141,7 @@ pub struct View {
     pub cursor: Option<String>,
     pub progress: Progress,
     pub model_configured: bool,
-    pub pending_inputs: u32,
+    pub pending_inputs: Vec<String>,
     pub question: Option<Question>,
     pub project: Option<Project>,
     timeline: Option<Timeline>,
@@ -271,7 +272,6 @@ impl Client {
             .uri(format!("{}/api/{path}", self.origin))
             .method(method)
             .header("Origin", &self.origin)
-            .header("Sec-Fetch-Site", "same-origin")
             .header(
                 "Accept",
                 match format {
@@ -682,7 +682,7 @@ mod tests {
                     headers.push_str(&line.to_lowercase());
                 }
                 assert!(headers.contains(&format!("origin: {origin}\r\n")));
-                assert!(headers.contains("sec-fetch-site: same-origin"));
+                assert!(!headers.contains("sec-fetch-site:"));
                 if headers.starts_with("post ") || headers.starts_with("put ") {
                     assert!(headers.contains(&format!("cookie: agent_session={}", "a".repeat(64))));
                     assert!(headers.contains(&format!("x-csrf-token: {}", "b".repeat(64))));

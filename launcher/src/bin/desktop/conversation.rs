@@ -93,8 +93,15 @@ pub(super) fn show(
                 let (label, color) = status(ui, c.status, Some(view));
                 ui.colored_label(color, RichText::new(label).size(13.));
             }
-            if view.pending_inputs > 0 {
-                ui.weak(RichText::new(format!("未処理 {} 件", view.pending_inputs)).size(13.));
+            if !view.pending_inputs.is_empty() {
+                ui.weak(
+                    RichText::new(format!("未処理 {} 件", view.pending_inputs.len())).size(13.),
+                )
+                .on_hover_ui(|ui| {
+                    for message in &view.pending_inputs {
+                        ui.label(message);
+                    }
+                });
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if let Some(expand) = expand {
@@ -301,7 +308,7 @@ fn composer(
     let answer = question.is_some();
     let can_send = ready
         && view.model_configured
-        && !c.status.active()
+        && c.status != Status::Stopping
         && (!answer || c.status == Status::Idle);
     let compact = ui.available_width() < 500.;
     let id = ui.make_persistent_id(("instruction", c.id, question.map(|q| q.entry_id)));
@@ -395,6 +402,9 @@ pub(super) fn status(
     view: Option<&View>,
 ) -> (&'static str, egui::Color32) {
     let v = ui.visuals();
+    if status == Status::Running && view.is_some_and(|v| v.progress.compacting) {
+        return ("履歴を要約中", theme::GREEN);
+    }
     if status == Status::Idle
         && let Some(view) = view
     {
@@ -415,4 +425,46 @@ pub(super) fn status(
         Status::Idle => ui.visuals().weak_text_color(),
     };
     (status.label(), color)
+}
+
+#[test]
+fn additional_input_is_available_during_compaction_but_not_while_stopping() {
+    let id = uuid::Uuid::new_v4();
+    let mut view: View = serde_json::from_value(json!({
+        "conversation":{"id":id,"title":"Test","detail":"","status":"running"},
+        "transcript":[],"modelConfigured":true,"pendingInputs":["first"],
+        "progress":{"compacting":true,"partial":""}
+    }))
+    .unwrap();
+    let ctx = egui::Context::default();
+    for (state, label, send) in [
+        (Status::Running, "履歴を要約中", true),
+        (Status::Stopping, "停止処理中", false),
+    ] {
+        view.conversation.status = state;
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        });
+        let mut output = ctx.run_ui(input, |ui| {
+            assert_eq!(status(ui, state, Some(&view)).0, label);
+            let focus = ui.make_persistent_id(("instruction", id, None::<u64>));
+            ui.memory_mut(|m| m.request_focus(focus));
+            let op = composer(
+                ui,
+                &view,
+                &mut "second".to_owned(),
+                &[],
+                true,
+                false,
+                &mut Default::default(),
+            );
+            assert_eq!(matches!(op, Some(Operation::Message(_))), send);
+        });
+        output.textures_delta.clear();
+    }
 }

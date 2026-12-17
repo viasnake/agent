@@ -632,11 +632,7 @@ fn connections(
                 if login { Task::Handoff } else { Task::Inspect },
                 Method::POST,
                 format!("settings/mcp/{id}/{action}"),
-                if login {
-                    json!({"desktop":true})
-                } else {
-                    json!({})
-                },
+                json!({}),
             )
         };
         ui.horizontal_wrapped(|ui| {

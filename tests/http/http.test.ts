@@ -39,34 +39,38 @@ test("local endpoint configuration rejects public origins and work preview ports
     await rm(directory, { recursive: true });
   }
 });
-test("the root is read-only and no browser bundle is served", async () => {
+test("browsers see only service health and cannot open an API session", async (t) => {
   await using f = await fixture();
   const app = await createServer(f.service);
   const get = (url: string) =>
     app.inject({ url, headers: { host: "127.0.0.1:8080" } });
   try {
-    for (const url of [
-      "/app.js",
-      "/style.css",
-      "/bootstrap.css",
-      "/terminal",
-      "/terminal.js",
-      "/terminal.css",
-      "/app.js.br",
-      "/chunks/ABCD1234.js.gz",
-      "/chunks/..%2Fapp.js",
-    ]) {
+    for (const url of ["/settings", "/sessions", "/terminal", "/app.js"])
       assert.equal((await get(url)).statusCode, 404);
-    }
-    for (const url of ["/", "/healthz", "/api/session"]) {
-      const res = await get(url);
-      assert.equal(res.statusCode, 200);
-      assert.equal(res.headers["cache-control"], "no-store");
-      assert.equal(res.headers["content-encoding"], undefined);
-      if (url !== "/api/session")
-        assert.equal(res.headers["set-cookie"], undefined);
-      if (url === "/")
-        assert.match(res.headers["content-type"]!, /^text\/plain/);
+    const root = await get("/");
+    assert.equal(root.statusCode, 302);
+    assert.equal(root.headers.location, "/healthz");
+    assert.equal(root.headers["set-cookie"], undefined);
+    const health = await get("/healthz");
+    assert.equal(health.statusCode, 200);
+    assert.deepEqual(health.json(), { ok: true });
+    assert.equal(health.headers["set-cookie"], undefined);
+    assert.equal(health.headers["cache-control"], "no-store");
+    assert.match(
+      health.headers["content-security-policy"]!,
+      /default-src 'none'/,
+    );
+    t.mock.method(f.service, "healthy", () => false);
+    const offline = await get("/healthz");
+    assert.equal(offline.statusCode, 503);
+    assert.deepEqual(offline.json(), { ok: false });
+    for (const site of ["cross-site", "same-site", "same-origin", "none"]) {
+      const blocked = await app.inject({
+        url: "/api/session",
+        headers: { host: "127.0.0.1:8080", "sec-fetch-site": site },
+      });
+      assert.equal(blocked.statusCode, 403);
+      assert.equal(blocked.headers["set-cookie"], undefined);
     }
   } finally {
     await app.close();
@@ -150,18 +154,6 @@ test("local automatic session, Host/Origin/CSRF, idempotent requests, attachment
       ).statusCode,
       403,
     );
-    for (const site of ["cross-site", "same-site"]) {
-      assert.equal(
-        (
-          await app.inject({
-            method: "GET",
-            url: "/api/session",
-            headers: { ...headers, "sec-fetch-site": site },
-          })
-        ).statusCode,
-        403,
-      );
-    }
     const session = await app.inject({
       method: "GET",
       url: "/api/session",
@@ -175,6 +167,13 @@ test("local automatic session, Host/Origin/CSRF, idempotent requests, attachment
       session.headers["set-cookie"]!.toString(),
       /HttpOnly.*SameSite=Strict/i,
     );
+    const browser = await app.inject({
+      method: "POST",
+      url: "/api/conversations",
+      headers: { ...headers, "sec-fetch-site": "same-origin" },
+      payload: { requestId: randomUUID(), title: "blocked" },
+    });
+    assert.equal(browser.statusCode, 403);
     const again = await app.inject({
       method: "GET",
       url: "/api/session",

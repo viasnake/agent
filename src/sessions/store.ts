@@ -17,7 +17,7 @@ import {
 import type { Conversation, ModelSelection } from "./state.js";
 import { AppError, hash } from "../security.js";
 import { skillVersions, type SkillVersions } from "../skills/loader.js";
-import { recordedMessages } from "./transcript.js";
+import { recordedInput, recordedMessages } from "./transcript.js";
 import type { AgentService } from "../app.js";
 
 export class SessionStore {
@@ -224,7 +224,7 @@ export class SessionStore {
       let anchor: EntryId | undefined = target.id;
       let branchSkills: SkillVersions | undefined;
       if (mode === "edit") {
-        if (!target.model?.some((message) => message.role === "user"))
+        if (!recordedInput(target))
           throw new AppError(400, "利用者のメッセージを選んでください");
         const prior = (
           await pi.entries(
@@ -248,9 +248,7 @@ export class SessionStore {
             cursor,
             ctx,
           );
-          const input = page.items.find((entry) =>
-            entry.model?.some((message) => message.role === "user"),
-          );
+          const input = page.items.find(recordedInput);
           if (input) {
             if (
               input.data &&
