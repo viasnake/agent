@@ -140,7 +140,7 @@ impl Launcher {
         let dir = self.dir();
         match &action {
             Action::Doctor => {
-                let qemu = Qemu::find(self.arch)?;
+                let qemu = Qemu::find(&self.home, self.arch, report)?;
                 report(&format!(
                     "QEMU {} ({}, {})\nStorage {}",
                     qemu.bin.display(),
@@ -163,7 +163,7 @@ impl Launcher {
             Action::Init(resources) => {
                 ensure!(storage::absent(&dir)?, "VM already exists. Run agent start");
                 let config = Config::new(self.arch, *resources)?;
-                let qemu = Qemu::find(self.arch)?;
+                let qemu = Qemu::find(&self.home, self.arch, report)?;
                 qemu.create(&self.home, &config, report)?;
             }
             _ => {}

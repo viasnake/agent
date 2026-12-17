@@ -1,12 +1,12 @@
 # Agent
 
-[初回セットアップ](#初回セットアップ) · [更新](#更新) · [バックアップと復元](#バックアップと復元) · [トラブル対応](#トラブル対応)
+[ダウンロード](https://github.com/viasnake/agent/releases/latest) · [初回セットアップ](#初回セットアップ) · [更新](#更新) · [バックアップと復元](#バックアップと復元) · [トラブル対応](#トラブル対応)
 
 ## 起動と停止
 
 ### 管理アプリ
 
-Windows は `agent-gui.exe`、macOS は `agent-gui` を開きます。
+Windows は `agent-gui.exe`、macOS は `Agent.app` を開きます。
 
 - 「仮想マシン」→「起動」を選びます。VM が稼働中なら、管理アプリを開くと「セッション」が表示されます。
 - VM を停止するときは、作業を保存して「仮想マシン」→「停止…」→「VM を停止」を選び、「停止中」を確認します。「状態を確認」で VM と Web UI の状態を再取得できます。
@@ -31,7 +31,7 @@ Windows は `agent-gui.exe`、macOS は `agent-gui` を開きます。
 
 ### コマンドライン
 
-以下のコマンドは `agent/launcher/target/release` で実行します。
+以下のコマンドは ZIP を展開したフォルダーで実行します。
 
 **停止するときは、作業を保存して `stop` を実行し、`status` で `Stopped` を確認します。**
 
@@ -49,19 +49,16 @@ Windows は `agent-gui.exe`、macOS は `agent-gui` を開きます。
 
 ## 初回セットアップ
 
-Git、Rust 1.96 以上（Cargo を含む）、インターネット接続を用意します。QEMU のインストール先を PATH に追加し、`qemu-img` と `qemu-system-x86_64`（Apple Silicon では `qemu-system-aarch64`）を使えるようにします。
+[GitHub Releases](https://github.com/viasnake/agent/releases/latest) から ZIP をダウンロードして展開します。初回はインターネット接続が必要です。
 
-- **Windows x64** では「Windows ハイパーバイザー プラットフォーム」を有効にして再起動し、`winget install --id SoftwareFreedomConservancy.QEMU --exact` を実行します。標準のインストール先は `C:\Program Files\qemu` です。
-- **macOS（Apple Silicon / Intel）** では `brew install qemu` を実行します。
+- **[Windows x64](https://github.com/viasnake/agent/releases/latest/download/Agent-Windows-x64.zip)** では「Windows ハイパーバイザー プラットフォーム」を有効にします。変更した場合は再起動してから `agent-gui.exe` を開きます。
+- **[macOS 15 以降（Apple Silicon / Intel）](https://github.com/viasnake/agent/releases/latest/download/Agent-macOS-Universal.zip)** では `Agent.app` を「アプリケーション」に移して開きます。
 
-```sh
-git clone https://github.com/viasnake/agent.git
-cd agent/launcher
-cargo build --release --locked
-cd target/release
-```
+Windows 版は未署名、Mac 版はアドホック署名・未公証です。OS の設定によって起動が制限される場合があります。
 
-管理アプリでは「動作確認」を実行し、「VM を作成して起動」を選びます。すでに VM がある場合は「起動」を選びます。
+「仮想マシン」→「VM を作成して起動」を選びます。すでに VM がある場合は「起動」を選びます。
+
+動作確認・VM 作成・起動時に QEMU が見つからない場合、[qemu-portable](https://github.com/Giulio2002/qemu-portable-ts) 0.2.1（QEMU 11.0.2）を npm レジストリから取得し、サイズと SHA-256 を確認してユーザーの保存先に展開します。QEMU の展開には管理者権限、npm、Homebrew は不要です。既存の QEMU を使う場合は、`qemu-img` とホスト用の `qemu-system-x86_64` または `qemu-system-aarch64` を PATH か標準のインストール先に置きます。
 
 | 操作            | Windows（PowerShell） | macOS            |
 | --------------- | --------------------- | ---------------- |
@@ -82,8 +79,8 @@ Web UI は認証なしで開けます。個人端末のループバックでの�
 ## 更新
 
 1. VM を停止して[バックアップ](#バックアップと復元)を取ります。`--hot` の場合は起動したまま手順 2 に進みます。
-2. 管理アプリを終了します。`agent/launcher` で `git switch master` → `git pull --ff-only` → `cargo build --release --locked` の順に実行します。ビルドには Git の HEAD のアプリが含まれます。
-3. `target/release` の管理アプリで「保守」→「通常の更新…」または「アプリのみ更新…」を選びます。コマンドラインでは次のコマンドを使用します。
+2. 管理アプリを終了します。[最新版](https://github.com/viasnake/agent/releases/latest) を展開し、管理アプリを入れ替えます。
+3. 新しい管理アプリで「保守」→「通常の更新…」または「アプリのみ更新…」を選びます。コマンドラインでは次のコマンドを使用します。
 
 | 更新方法               | Windows（PowerShell）      | macOS                  |
 | ---------------------- | -------------------------- | ---------------------- |
@@ -120,6 +117,19 @@ Web UI は認証なしで開けます。個人端末のループバックでの�
 | VM は動いているが Web UI が開かない           | `logs` で直近のエラーを確認します。                                               |
 | QEMU が起動しない、または VM の応答がない     | `doctor` を実行し、保存先の `vm/qemu.log` と `vm/console.log` を確認します。      |
 | `shutdown not confirmed` と表示された         | `status` を再確認し、`Stopped` になるまでバックアップや削除を行わないでください。 |
+
+## ソースからビルドする場合
+
+Git と rustup を用意し、以下を実行します。Rust 1.96 以上が必要です。
+
+```sh
+git clone https://github.com/viasnake/agent.git
+cd agent/launcher
+rustup update stable
+rustup run stable cargo build --release --locked
+```
+
+`target/release` に CLI と管理アプリ（Windows は `agent-gui.exe`、macOS は `agent-gui`）が作成されます。アプリ本体には Git の HEAD の内容が組み込まれます。
 
 ## テスト
 

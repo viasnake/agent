@@ -23,13 +23,24 @@ pub struct Qemu {
     machine: &'static str,
     cpu: &'static str,
     img: PathBuf,
+    data: Option<PathBuf>,
     firmware: Option<(PathBuf, PathBuf)>,
 }
 
 impl Qemu {
-    pub fn find(arch: &str) -> Result<Self> {
-        let bin = host::executable(&format!("qemu-system-{arch}"))?;
-        let img = host::executable("qemu-img")?;
+    pub fn find(home: &Path, arch: &str, report: &dyn Fn(&str)) -> Result<Self> {
+        let system = format!("qemu-system-{arch}");
+        let (bin, img, data) = match (host::executable(&system), host::executable("qemu-img")) {
+            (Ok(bin), Ok(img)) => (bin, img, None),
+            _ => {
+                let root = image::qemu(home, arch, report)?;
+                let exe = |name: &str| {
+                    root.join("bin")
+                        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+                };
+                (exe(&system), exe("qemu-img"), Some(root.join("share/qemu")))
+            }
+        };
         let arm = arch == "aarch64";
         let firmware = if arm {
             let real = bin.canonicalize()?;
@@ -52,6 +63,7 @@ impl Qemu {
         Ok(Self {
             bin,
             img,
+            data,
             firmware,
             machine: if arm { "virt" } else { "q35" },
             accel: if cfg!(windows) { "whpx" } else { "hvf" },
@@ -61,6 +73,9 @@ impl Qemu {
 
     fn base(&self) -> std::process::Command {
         let mut cmd = host::command(&self.bin);
+        if let Some(data) = &self.data {
+            cmd.arg("-L").arg(data);
+        }
         cmd.args([
             "-machine",
             self.machine,
@@ -87,6 +102,10 @@ impl Qemu {
             .args([
                 "-S",
                 "-nodefaults",
+                "-netdev",
+                "user,id=probe,restrict=on",
+                "-device",
+                "virtio-net-pci,netdev=probe",
                 "-serial",
                 "none",
                 "-mon",
@@ -333,7 +352,12 @@ pub fn web(config: &Config) -> bool {
 
 pub fn start(dir: &Path, config: &Config, mut cmd: Command, report: &dyn Fn(&str)) -> Result<()> {
     if !running(dir)? {
-        Qemu::find(&config.arch)?.launch(dir, config)?;
+        Qemu::find(
+            dir.parent().context("missing VM home")?,
+            &config.arch,
+            report,
+        )?
+        .launch(dir, config)?;
     }
     report("Waiting for Fedora Cloud");
     let deadline = Instant::now() + Duration::from_secs(360);
@@ -399,6 +423,7 @@ mod tests {
             machine: "q35",
             cpu: "qemu64",
             img: PathBuf::new(),
+            data: None,
             firmware: None,
         };
         let dir = tempfile::tempdir()?;
@@ -425,6 +450,7 @@ mod tests {
                 machine,
                 cpu,
                 img: PathBuf::new(),
+                data: None,
                 firmware,
             };
             let dir = Path::new("path,with spaces");
