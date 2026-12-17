@@ -163,8 +163,6 @@ export function registerSettings(app: FastifyInstance, service: AgentService) {
     reply.clearCookie("agent_oauth", { path: "/oauth/callback" });
     return reply
       .type("text/plain; charset=utf-8")
-      .send(
-        "認証が完了しました。管理アプリに戻り、設定を再読み込みしてください。",
-      );
+      .send("認証が完了しました。管理アプリに戻ってください。");
   });
 }

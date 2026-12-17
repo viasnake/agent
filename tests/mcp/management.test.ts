@@ -507,7 +507,10 @@ test("OAuth uses PKCE and browser-bound one-time state, refreshes, reauthenticat
         },
       });
       assert.equal(result.statusCode, 200, result.body);
-      assert.match(result.body, /管理アプリに戻り/);
+      assert.equal(
+        result.body,
+        "認証が完了しました。管理アプリに戻ってください。",
+      );
       assert.equal(result.headers.location, undefined);
       assert.equal(
         (
