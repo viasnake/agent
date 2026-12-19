@@ -40,8 +40,6 @@ pub struct Summary {
     pub model_config_id: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
-    #[serde(default)]
-    pub archived: bool,
 }
 
 #[derive(Deserialize)]
@@ -129,6 +127,7 @@ pub struct Question {
 #[derive(Deserialize)]
 pub struct Progress {
     pub partial: String,
+    pub compacting: bool,
 }
 
 #[derive(Deserialize)]
@@ -140,7 +139,7 @@ pub struct View {
     pub cursor: Option<String>,
     pub progress: Progress,
     pub model_configured: bool,
-    pub pending_inputs: u32,
+    pub pending_inputs: Vec<String>,
     pub question: Option<Question>,
     pub project: Option<Project>,
     timeline: Option<Timeline>,
@@ -197,7 +196,6 @@ pub enum Operation {
     Stop,
     Resume,
     Model(Value),
-    Archive(bool),
 }
 
 pub enum Reply {
@@ -271,7 +269,6 @@ impl Client {
             .uri(format!("{}/api/{path}", self.origin))
             .method(method)
             .header("Origin", &self.origin)
-            .header("Sec-Fetch-Site", "same-origin")
             .header(
                 "Accept",
                 match format {
@@ -603,21 +600,19 @@ impl Client {
             }
             _ => {
                 let id = selected.context("セッションを選択してください。")?;
-                let (method, suffix, body) = match op {
-                    Operation::Message(input) => (Method::POST, "/messages", input.clone()),
-                    Operation::Answer(input) => (Method::POST, "/choices", json!({"choice":input})),
-                    Operation::Stop => (Method::POST, "/stop", json!({})),
-                    Operation::Resume => (Method::POST, "/resume", json!({})),
-                    Operation::Archive(value) => (Method::PATCH, "", json!({"archived":value})),
+                let (suffix, body) = match op {
+                    Operation::Message(input) => ("messages", input.clone()),
+                    Operation::Answer(input) => ("choices", json!({"choice":input})),
+                    Operation::Stop => ("stop", json!({})),
+                    Operation::Resume => ("resume", json!({})),
                     _ => unreachable!(),
                 };
-                let path = format!("{LIST}/{id}{suffix}");
-                let _: serde::de::IgnoredAny =
-                    if method == Method::POST && !matches!(op, Operation::Stop) {
-                        self.submit(&path, body)?
-                    } else {
-                        self.send(method, &path, Some(body))?
-                    };
+                let path = format!("{LIST}/{id}/{suffix}");
+                let _: serde::de::IgnoredAny = if matches!(op, Operation::Stop) {
+                    self.send(Method::POST, &path, Some(body))?
+                } else {
+                    self.submit(&path, body)?
+                };
                 Ok(Reply::Changed)
             }
         }
@@ -682,7 +677,7 @@ mod tests {
                     headers.push_str(&line.to_lowercase());
                 }
                 assert!(headers.contains(&format!("origin: {origin}\r\n")));
-                assert!(headers.contains("sec-fetch-site: same-origin"));
+                assert!(!headers.contains("sec-fetch-site:"));
                 if headers.starts_with("post ") || headers.starts_with("put ") {
                     assert!(headers.contains(&format!("cookie: agent_session={}", "a".repeat(64))));
                     assert!(headers.contains(&format!("x-csrf-token: {}", "b".repeat(64))));

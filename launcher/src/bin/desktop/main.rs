@@ -236,7 +236,7 @@ impl App {
             } else {
                 match Launcher::open() {
                     Ok(launcher) => {
-                        let result = launcher.run(Action::Status, false, &|_| {});
+                        let result = launcher.run(Action::Status, &|_| {});
                         Event::Checked(launcher.overview(), result)
                     }
                     Err(err) => Event::Checked(Err(err), Ok(())),
@@ -338,7 +338,7 @@ impl App {
                         action,
                         Action::Doctor | Action::Logs | Action::DeleteBackup(_)
                     );
-                    let run = launcher.run(action, false, &|text| {
+                    let run = launcher.run(action, &|text| {
                         if log {
                             messages.borrow_mut().push(text.to_owned());
                         } else {

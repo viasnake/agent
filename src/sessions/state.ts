@@ -25,7 +25,6 @@ export type Conversation = {
   forkEntry?: number;
   branchSource?: { entryId: number; mode: "fork" | "edit" | "regenerate" };
   pinned?: boolean;
-  archived?: boolean;
   workspaceCreated: boolean;
   modelConfigId?: string;
   model?: string;
@@ -36,7 +35,7 @@ export type Conversation = {
   requests: number;
   deadlineAt: number | null;
 };
-// Only expose fields used by the browser, independent of the stored record's shape.
+// Only expose fields used by the desktop, independent of the stored record's shape.
 export function conversationView(c: Conversation) {
   return {
     id: c.id,
@@ -54,7 +53,6 @@ export function conversationView(c: Conversation) {
     forkEntry: c.forkEntry,
     branchSource: c.branchSource,
     pinned: c.pinned,
-    archived: c.archived,
   };
 }
 

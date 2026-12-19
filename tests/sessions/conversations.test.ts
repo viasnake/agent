@@ -151,8 +151,10 @@ test("independent sessions execute bash concurrently; stopping one retains its i
         () => false,
       ),
     );
-    await service.admission.send(id, randomUUID(), "CSV の列名は変えないで");
-    assert.equal((await service.history.view(id)).pendingInputs, 1);
+    const notes = ["CSV の列名は変えないで", "日付は昇順で"];
+    for (const note of notes)
+      await service.admission.send(id, randomUUID(), note);
+    assert.deepEqual((await service.history.view(id)).pendingInputs, notes);
     const pid = Number(await readFile(join(base, "child.pid"), "utf8"));
     await service.lifecycle.stop(id);
     assert.equal(
@@ -160,8 +162,10 @@ test("independent sessions execute bash concurrently; stopping one retains its i
       "interrupted",
     );
     assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-    assert.match(
-      JSON.stringify(await service.history.view(id)),
+    const stopped = await service.history.view(id);
+    assert.deepEqual(stopped.pendingInputs, notes);
+    assert.doesNotMatch(
+      JSON.stringify(stopped.transcript),
       /CSV の列名は変えないで/,
     );
     assert.equal(
@@ -185,11 +189,18 @@ test("independent sessions execute bash concurrently; stopping one retains its i
     await until(
       async () => (await service.sessions.conversation(id)).status === "idle",
     );
-    assert.match(JSON.stringify(await service.history.view(id)), /resumed/);
-    assert.doesNotMatch(
-      JSON.stringify(await service.history.view(id)),
-      /外部更新は完了した可能性/,
+    const resumed = await service.history.view(id);
+    assert.deepEqual(resumed.pendingInputs, []);
+    assert.deepEqual(
+      resumed.transcript
+        .reverse()
+        .flatMap((e) =>
+          e.messages.filter((m) => m.role === "user").map((m) => m.content),
+        ),
+      ["待って", ...notes],
     );
+    assert.match(JSON.stringify(resumed), /resumed/);
+    assert.doesNotMatch(JSON.stringify(resumed), /外部更新は完了した可能性/);
     assert.equal(
       (await service.sessions.conversation(other.id)).status,
       "idle",

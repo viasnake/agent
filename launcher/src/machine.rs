@@ -304,36 +304,38 @@ pub fn running(dir: &Path) -> Result<bool> {
     Ok(false)
 }
 
-pub fn web(config: &Config) -> bool {
-    let client = ureq::Agent::config_builder()
+pub fn health(config: &Config) -> Option<bool> {
+    let mut response = ureq::Agent::config_builder()
         .max_redirects(0)
         .proxy(None)
+        .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(4)))
         .build()
-        .new_agent();
-    let Ok(mut response) = client.get(format!("{}/api/session", config.url())).call() else {
-        return false;
-    };
-    if response.status() != 200
-        || !response
-            .headers()
-            .get("Content-Type")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|s| {
-                s.split(';')
-                    .next()
-                    .unwrap()
-                    .trim()
-                    .eq_ignore_ascii_case("application/json")
-            })
+        .new_agent()
+        .get(format!("{}/healthz", config.url()))
+        .call()
+        .ok()?;
+    let status = response.status().as_u16();
+    let mime = response.headers().get("Content-Type")?.to_str().ok()?;
+    if !mime
+        .split(';')
+        .next()?
+        .trim()
+        .eq_ignore_ascii_case("application/json")
     {
-        return false;
+        return None;
     }
-    let Ok(bytes) = response.body_mut().with_config().limit(4096).read_to_vec() else {
-        return false;
-    };
-    serde_json::from_slice::<Value>(&bytes)
-        .is_ok_and(|v| v["csrf"].as_str().is_some_and(|s| !s.is_empty()))
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(4096)
+        .read_to_vec()
+        .ok()?;
+    let ok = serde_json::from_slice::<Value>(&bytes).ok()?["ok"].as_bool()?;
+    match (status, ok) {
+        (200, true) | (503, false) => Some(ok),
+        _ => None,
+    }
 }
 
 pub fn start(dir: &Path, config: &Config, mut cmd: Command, report: &dyn Fn(&str)) -> Result<()> {
@@ -371,7 +373,7 @@ pub fn start(dir: &Path, config: &Config, mut cmd: Command, report: &dyn Fn(&str
         control::request(dir, config, Command::Port(config.resources.port))?;
     }
     let deadline = Instant::now() + Duration::from_secs(120);
-    while !web(config) {
+    while health(config) != Some(true) {
         ensure!(
             Instant::now() < deadline && running(dir)?,
             "Agent did not become ready. Run agent logs"

@@ -154,32 +154,27 @@ export async function createServer(
       .header("Cache-Control", "no-store")
       .header(
         "Content-Security-Policy",
-        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
       );
     if (request.url === "/healthz") return;
+    const { host, origin } = request.headers;
     if (
-      !hosts.has(request.headers.host ?? "") ||
-      (request.headers.origin && !allowedOrigins.has(request.headers.origin))
+      !hosts.has(host ?? "") ||
+      (origin !== undefined &&
+        (!allowedOrigins.has(origin) || new URL(origin).host !== host))
     )
       throw new AppError(403, "接続先または Origin が許可されていません");
+    const route = request.routeOptions.url;
+    if (!route?.startsWith("/api/")) return;
+    if (!origin) throw new AppError(403, "Origin の確認が必要です");
     if (
-      request.method !== "GET" &&
-      request.method !== "HEAD" &&
-      !allowedOrigins.has(request.headers.origin ?? "")
+      request.headers["sec-fetch-site"] !== undefined ||
+      request.headers["sec-fetch-dest"] !== undefined
     )
-      throw new AppError(403, "Origin の確認が必要です");
-    const site = request.headers["sec-fetch-site"];
-    if (
-      request.url.startsWith("/api/") &&
-      site &&
-      site !== "same-origin" &&
-      site !== "none"
-    )
-      throw new AppError(403, "同じ画面から操作してください");
-    if (!request.url.startsWith("/api/") || request.url === "/api/session")
-      return;
+      throw new AppError(403, "管理アプリから操作してください");
+    if (route === "/api/session") return;
     const session = sessions.get(request.cookies.agent_session ?? "");
-    if (!session || session.expires < Date.now())
+    if (!session || session.expires <= Date.now())
       return reply.code(401).send({
         code: "session_expired",
         error: "接続が切れました。再接続してください",
@@ -212,9 +207,10 @@ export async function createServer(
               : "処理を完了できません。入力・容量・サービスの状態を確認してください",
     });
   });
-  app.get("/healthz", async (_request, reply) =>
-    reply.code(service.healthy() ? 200 : 503).send({ ok: service.healthy() }),
-  );
+  app.get("/healthz", async (_request, reply) => {
+    const ok = service.healthy();
+    return reply.code(ok ? 200 : 503).send({ ok });
+  });
   // The native client establishes a CSRF session without user credentials.
   app.get("/api/session", async (request, reply) => {
     for (const [token, session] of sessions)
@@ -242,7 +238,6 @@ export async function createServer(
     {
       websocket: true,
       preValidation: async (request) => {
-        const origin = request.headers.origin;
         const session = sessions.get(request.cookies.agent_session ?? "");
         const protocols = request.headers["sec-websocket-protocol"]
           ?.split(",")
@@ -250,9 +245,6 @@ export async function createServer(
         if (
           closing ||
           !request.ws ||
-          !origin ||
-          !allowedOrigins.has(origin) ||
-          new URL(origin).host !== request.headers.host ||
           !session ||
           session.expires <= Date.now() ||
           protocols?.length !== 2 ||
@@ -291,16 +283,6 @@ export async function createServer(
     (token) => (sessions.get(token)?.expires ?? 0) > Date.now(),
     () => closing,
   );
-  app.get("/", async (_request, reply) => {
-    const ok = service.healthy();
-    return reply
-      .code(ok ? 200 : 503)
-      .type("text/plain; charset=utf-8")
-      .header(
-        "Content-Security-Policy",
-        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
-      )
-      .send(ok ? "Agent は正常に応答しています。" : "Agent に異常があります。");
-  });
+  app.get("/", async (_request, reply) => reply.redirect("/healthz"));
   return app;
 }

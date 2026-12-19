@@ -23,7 +23,9 @@ if (!/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin))
 const text = await readFile(process.env.AGENT_LIVE_PROMPT_FILE, "utf8");
 if (!text.trim() || text.length > 64000)
   throw new Error("Review a bounded, nonempty prompt");
-const session = await fetch(`${origin}/api/session`);
+const session = await fetch(`${origin}/api/session`, {
+  headers: { Origin: origin },
+});
 if (!session.ok) throw new Error("Local session unavailable");
 const { csrf } = await session.json(),
   headers = {

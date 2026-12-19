@@ -3,7 +3,7 @@ use crate::{
     theme,
 };
 use eframe::egui::{self, FontId, Frame, Margin, Stroke, TextFormat, Ui, text::LayoutJob};
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::{ops::Range, sync::Arc};
 
 #[derive(Default)]
@@ -106,6 +106,7 @@ fn parse(source: &str, compact: bool, bold_face: bool) -> Vec<Block> {
     let mut lists = Vec::new();
     let mut cells = vec![];
     let mut rows = vec![];
+    let mut columns = vec![];
     let flush = |blocks: &mut Vec<Block>, line: &mut Line| {
         if !line.job.text.is_empty() {
             blocks.push(Block::Text(std::mem::take(line)));
@@ -193,8 +194,16 @@ fn parse(source: &str, compact: bool, bold_face: bool) -> Vec<Block> {
                 flush(&mut blocks, &mut line);
                 blocks.push(Block::Image(dest_url.into_string(), alt));
             }
+            Event::Start(Tag::Table(alignments)) => columns = alignments,
             Event::Start(Tag::TableHead) => style.header = true,
-            Event::End(TagEnd::TableCell) => cells.push(std::mem::take(&mut line)),
+            Event::End(TagEnd::TableCell) => {
+                line.job.halign = match columns.get(cells.len()) {
+                    Some(Alignment::Right) => egui::Align::RIGHT,
+                    Some(Alignment::Center) => egui::Align::Center,
+                    _ => egui::Align::LEFT,
+                };
+                cells.push(std::mem::take(&mut line));
+            }
             Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
                 rows.push(std::mem::take(&mut cells));
                 style.header = false;
@@ -249,7 +258,8 @@ impl<'a> Renderer<'a> {
             && response.hovered()
             && let Some(pos) = ui.ctx().pointer_hover_pos()
         {
-            let cursor = galley.cursor_from_pos(pos - response.rect.min);
+            let anchor = egui::Align2::LEFT_TOP.with_x(line.job.halign);
+            let cursor = galley.cursor_from_pos(pos - anchor.pos_in_rect(&response.rect));
             let ix = cursor
                 .index
                 .saturating_sub(usize::from(!cursor.prefer_next_row));
@@ -308,6 +318,8 @@ impl<'a> Renderer<'a> {
                             });
                     }
                     Block::Table(rows) => {
+                        let gap = if self.compact { 8. } else { 12. };
+                        ui.add_space(gap * 0.5);
                         let width = ui
                             .available_width()
                             .max(rows.first().map_or(0, Vec::len) as f32 * 112.);
@@ -315,17 +327,30 @@ impl<'a> Renderer<'a> {
                             .id_salt(ui.next_auto_id())
                             .show(ui, |ui| {
                                 ui.set_width(width);
+                                ui.spacing_mut().item_spacing.y = gap;
                                 for (index, cells) in rows.iter().enumerate() {
+                                    if index > 0 {
+                                        let mut rule = ui.visuals().window_stroke;
+                                        if index > 1 {
+                                            rule.color = rule.color.gamma_multiply(0.5);
+                                        }
+                                        ui.painter().hline(
+                                            ui.max_rect().x_range(),
+                                            ui.cursor().top() - gap * 0.5,
+                                            rule,
+                                        );
+                                    }
                                     ui.columns(cells.len(), |cols| {
                                         for (col, cell) in cols.iter_mut().zip(cells) {
-                                            self.line(col, cell);
+                                            col.with_layout(
+                                                egui::Layout::top_down(cell.job.halign),
+                                                |ui| self.line(ui, cell),
+                                            );
                                         }
                                     });
-                                    if index == 0 {
-                                        ui.separator();
-                                    }
                                 }
                             });
+                        ui.add_space(gap * 0.5);
                     }
                 }
             }
@@ -388,6 +413,51 @@ mod tests {
         ] {
             assert!(!external(bad));
         }
+    }
+
+    #[test]
+    fn table_cells_and_links_follow_their_column_alignment() {
+        let ctx = egui::Context::default();
+        let frame = |events| {
+            let mut open_file = None;
+            let mut output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                ui.set_width(480.);
+                let mut images = Images::default();
+                let mut renderer = Renderer::new(ui, &mut images, false);
+                renderer.show(ui, "| Name | Count | File |\n|:---|:---:|---:|\n| Tokyo | 2 | see [report](outputs/report.pdf) now |");
+                open_file = renderer.open_file;
+            });
+            output.textures_delta.clear();
+            (output.shapes, open_file)
+        };
+        let (shapes, _) = frame(vec![]);
+        let bounds = |name| {
+            shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == name => {
+                        Some(t.galley.rect.translate(t.pos.to_vec2()))
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let file = bounds("see report now");
+        assert!((bounds("Name").left() - bounds("Tokyo").left()).abs() < 1.);
+        assert!((bounds("Count").center().x - bounds("2").center().x).abs() < 1.);
+        assert!((bounds("File").right() - file.right()).abs() < 1.);
+        let pos = file.center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+        assert_eq!(
+            frame(vec![button(false)]).1.as_deref(),
+            Some("outputs/report.pdf")
+        );
     }
 
     #[test]

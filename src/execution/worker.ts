@@ -101,7 +101,7 @@ export class Worker {
     });
     process.stdin.pipe(child.stdin);
     child.stdout.pipe(process.stdout, { end: false });
-    // A shell can exit while the browser is still sending keystrokes.
+    // A shell can exit while the terminal is still sending keystrokes.
     child.stdin.on("error", () => {});
     child.once("error", () => process.exit(1));
     child.once("close", (code) => {

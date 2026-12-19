@@ -41,66 +41,51 @@ pub(super) fn show(
     let mut op = None;
     let width = ui.available_width();
     let compact = width < 500. || ui.available_height() < 445.;
-    let archived = c.archived;
+    let show_detail = !c.detail.is_empty() && c.status != Status::Idle;
+    let show_status = match c.status {
+        Status::Idle => view.question().is_some(),
+        Status::Running => {
+            view.progress.compacting || show_detail || !view.pending_inputs.is_empty()
+        }
+        Status::Stopping | Status::Interrupted => true,
+    };
+    let status_row = show_status || !view.pending_inputs.is_empty();
     ui.allocate_ui_with_layout(
         vec2(width, 30.),
         Layout::right_to_left(Align::Center),
         |ui| {
-            if !archived {
-                ui.add_enabled_ui(ready, |ui| {
-                    if !c.status.active()
-                        && theme::icon(ui, theme::Icon::Archive, "アーカイブ").clicked()
-                    {
-                        op = Some(Operation::Archive(true));
-                    }
-                    if theme::icon(ui, theme::Icon::Terminal, "ターミナル").clicked() {
-                        op = Some(Operation::Terminal);
-                    }
-                });
-            }
-            if ui
-                .add_enabled_ui(ready, |ui| theme::icon(ui, theme::Icon::Folder, "ファイル"))
-                .inner
-                .clicked()
-            {
-                op = Some(Operation::Files);
-            }
-            if !archived {
-                if opening_editor {
-                    ui.spinner().on_hover_text("Remote SSH に接続中");
-                } else if ui
-                    .add_enabled(ready, theme::quiet("VS Code"))
-                    .on_hover_text("Remote SSH でセッションの作業フォルダーを開く")
-                    .clicked()
-                {
-                    op = Some(Operation::Editor);
-                }
-            }
-            if c.status == Status::Running {
-                if theme::danger(ui, ready, "応答を停止").clicked() {
-                    op = Some(Operation::Stop);
-                }
-            } else if archived && !c.status.active() {
-                if ui.add_enabled(ready, Button::new("一覧に戻す")).clicked() {
-                    op = Some(Operation::Archive(false));
-                }
-            } else if c.status == Status::Interrupted
-                && theme::primary(ui, ready && view.model_configured, "再開").clicked()
-            {
-                op = Some(Operation::Resume);
-            }
-            if c.status != Status::Idle || view.question().is_some() {
-                let (label, color) = status(ui, c.status, Some(view));
-                ui.colored_label(color, RichText::new(label).size(13.));
-            }
-            if view.pending_inputs > 0 {
-                ui.weak(RichText::new(format!("未処理 {} 件", view.pending_inputs)).size(13.));
+            if opening_editor {
+                ui.spinner().on_hover_text("Remote SSH に接続中");
+            } else {
+                let more = ui
+                    .add_enabled_ui(ready, |ui| {
+                        theme::icon(ui, theme::Icon::More, "セッションの操作")
+                    })
+                    .inner;
+                egui::Popup::menu(&more)
+                    .align(egui::RectAlign::BOTTOM_END)
+                    .show(|ui| {
+                        theme::menu(ui);
+                        ui.set_min_width(156.);
+                        for (label, action) in [
+                            ("ファイル", Operation::Files),
+                            ("VS Code で開く", Operation::Editor),
+                            ("ターミナル", Operation::Terminal),
+                        ] {
+                            if ui.add_enabled(ready, Button::new(label)).clicked() {
+                                op = Some(action);
+                                ui.close();
+                            }
+                        }
+                    });
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if let Some(expand) = expand {
                     // The toggle occupies the sidebar's inset without widening the conversation.
-                    let origin =
-                        egui::pos2(ui.ctx().content_rect().left() + 12., ui.max_rect().top());
+                    let origin = egui::pos2(
+                        ui.max_rect().left() - theme::GUTTER as f32 + 12.,
+                        ui.max_rect().top(),
+                    );
                     let rect =
                         egui::Rect::from_min_size(origin, vec2(theme::CONTROL, theme::CONTROL));
                     let mut toggle = ui.new_child(egui::UiBuilder::new().max_rect(rect));
@@ -112,37 +97,62 @@ pub(super) fn show(
                     );
                 }
                 ui.add(
-                    egui::Label::new(
-                        RichText::new(c.title.replace(['\r', '\n'], " "))
-                            .strong()
-                            .size(if compact { 16. } else { 18. }),
-                    )
+                    egui::Label::new(theme::heading(
+                        ui,
+                        &c.title.replace(['\r', '\n'], " "),
+                        if compact { 16. } else { 17. },
+                    ))
                     .truncate(),
                 )
                 .on_hover_text(&c.title);
             });
         },
     );
-    if !c.detail.is_empty() && c.status != Status::Idle {
-        ui.add(egui::Label::new(RichText::new(&c.detail).weak().size(13.)).truncate())
-            .on_hover_text(&c.detail);
+    if status_row {
+        ui.horizontal(|ui| {
+            if show_status {
+                let (label, color) = status(ui, c.status, Some(view));
+                ui.colored_label(color, RichText::new(label).size(13.));
+            }
+            if !view.pending_inputs.is_empty() {
+                let label = format!("未処理 {} 件", view.pending_inputs.len());
+                let link = ui.link(RichText::new(label).size(13.));
+                egui::Popup::menu(&link)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        ui.set_width(320.);
+                        ScrollArea::vertical().max_height(180.).show(ui, |ui| {
+                            for (i, message) in view.pending_inputs.iter().enumerate() {
+                                if i > 0 {
+                                    ui.separator();
+                                }
+                                ui.add(egui::Label::new(message).wrap().selectable(true));
+                            }
+                        });
+                    });
+            }
+            if show_detail {
+                ui.add(egui::Label::new(RichText::new(&c.detail).weak().size(13.)).truncate())
+                    .on_hover_text(&c.detail);
+            }
+        });
     }
-    ui.add_space(if compact { 6. } else { 16. });
-    if !archived {
-        egui::Panel::bottom("input")
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(Frame::NONE.inner_margin(Margin {
-                top: 8,
-                ..Default::default()
-            }))
-            .show(ui, |ui| {
-                if let Some(input) = composer(ui, view, draft, attachments, ready, writing, picker)
-                {
-                    op = Some(input);
-                }
-            });
-    }
+    ui.add_space(if compact || status_row { 6. } else { 14. });
+    let inset = ((width - theme::READING_WIDTH) * 0.5).max(0.);
+    let column = ui.available_rect_before_wrap().shrink2(vec2(inset, 0.));
+    let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(column));
+    egui::Panel::bottom("input")
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(Frame::NONE.inner_margin(Margin {
+            top: 8,
+            ..Default::default()
+        }))
+        .show(ui, |ui| {
+            if let Some(input) = composer(ui, view, draft, attachments, ready, writing, picker) {
+                op = Some(input);
+            }
+        });
     ScrollArea::vertical()
         .id_salt(("history", c.id))
         .stick_to_bottom(true)
@@ -180,6 +190,8 @@ pub(super) fn show(
             if !view.progress.partial.is_empty() {
                 ui.weak("応答中");
                 markdown.show(ui, &view.progress.partial);
+            } else if c.status == Status::Running && !status_row {
+                ui.weak("実行中");
             }
             if let Some(p) = view.current_work() {
                 if let Some(result) = view.delivery() {
@@ -207,7 +219,6 @@ pub(super) fn show(
             if ui.data(|d| d.get_temp::<bool>(applied_id(view)).unwrap_or_default()) {
                 ui.colored_label(theme::GREEN, "設定を適用しました");
             } else if let Some(setup) = &view.setup
-                && !archived
                 && ui
                     .add_enabled(ready, Button::new("設定案を確認").min_size(vec2(120., 36.)))
                     .clicked()
@@ -232,7 +243,6 @@ pub(super) fn show(
                         .add_enabled(
                             ready
                                 && view.model_configured
-                                && !archived
                                 && c.status == Status::Idle
                                 && draft.is_empty(),
                             Button::new(label).wrap(),
@@ -268,6 +278,7 @@ fn result_body(ui: &mut Ui, result: &super::api::Post, markdown: &mut Renderer<'
 
 fn body(content: &str, compact: bool) -> egui::Label {
     let text = RichText::new(content)
+        .color(theme::STRONG)
         .size(if compact { 15. } else { 16. })
         .line_height(Some(if compact { 23. } else { 26. }));
     egui::Label::new(text).wrap().selectable(true)
@@ -277,13 +288,24 @@ fn user_message(ui: &mut Ui, content: &str, compact: bool) {
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
         Frame::NONE
             .fill(theme::REQUEST)
-            .corner_radius(16)
+            .corner_radius(18)
             .inner_margin(Margin::symmetric(16, 10))
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width() * 0.85);
                 ui.add(body(content, compact).halign(Align::Min));
             });
     });
+}
+
+fn action_icon(ui: &mut Ui, enabled: bool, icon: theme::Icon, label: &str) -> bool {
+    // A press that spans a state change must never activate the replacement action.
+    ui.push_id(label, |ui| {
+        if !enabled {
+            ui.disable();
+        }
+        theme::icon(ui, icon, label).clicked()
+    })
+    .inner
 }
 
 fn composer(
@@ -301,23 +323,35 @@ fn composer(
     let answer = question.is_some();
     let can_send = ready
         && view.model_configured
-        && !c.status.active()
+        && c.status != Status::Stopping
         && (!answer || c.status == Status::Idle);
-    let compact = ui.available_width() < 500.;
+    let compact = ui.available_width() < 500. || ui.ctx().content_rect().height() < 500.;
+    let (placeholder, action) = if answer {
+        ("回答を入力", "回答")
+    } else if c.status == Status::Running {
+        ("追加の指示を入力", "追加の指示を送信")
+    } else {
+        ("指示を入力", "送信")
+    };
     let id = ui.make_persistent_id(("instruction", c.id, question.map(|q| q.entry_id)));
-    let shortcut_pressed = ready
+    let shortcut_pressed = can_send
         && ui.memory(|m| m.has_focus(id))
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
     let border = if ui.memory(|m| m.has_focus(id)) {
-        egui::Stroke::new(1.5, ui.visuals().hyperlink_color)
+        egui::Stroke::new(1., ui.visuals().hyperlink_color)
     } else {
         ui.visuals().window_stroke
     };
     Frame::NONE
         .fill(ui.visuals().text_edit_bg_color())
-        .inner_margin(Margin::symmetric(14, 12))
+        .inner_margin(Margin {
+            left: 12,
+            right: 12,
+            top: 15,
+            bottom: 10,
+        })
         .stroke(border)
-        .corner_radius(16)
+        .corner_radius(20)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ScrollArea::vertical()
@@ -329,15 +363,11 @@ fn composer(
                         !writing,
                         TextEdit::multiline(draft)
                             .id(id)
-                            .frame(Frame::NONE)
+                            .frame(Frame::NONE.inner_margin(Margin::symmetric(6, 0)))
                             .font(egui::FontId::proportional(16.))
-                            .desired_rows(if compact { 1 } else { 2 })
+                            .desired_rows(1)
                             .desired_width(f32::INFINITY)
-                            .hint_text(if answer {
-                                "回答を入力"
-                            } else {
-                                "指示を入力"
-                            })
+                            .hint_text(placeholder)
                             .char_limit(if answer { 2000 } else { 64000 }),
                     )
                 });
@@ -352,23 +382,49 @@ fn composer(
                         if theme::icon(ui, theme::Icon::Add, "ファイルを追加").clicked() {
                             op = super::files::pick();
                         }
-                    } else if ui
-                        .add(theme::quiet(format!("添付 {}", attachments.len())))
-                        .clicked()
+                    } else if theme::icon(
+                        ui,
+                        theme::Icon::Attachments(attachments.len()),
+                        &format!("添付ファイルを確認（{} 件）", attachments.len()),
+                    )
+                    .clicked()
                     {
                         op = Some(Operation::Files);
                     }
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let valid = can_send && !draft.trim().is_empty();
-                    if !view.model_configured {
-                        if theme::primary(ui, ready, "接続を設定").clicked() {
+                    let has_text = !draft.trim().is_empty();
+                    if c.status.active() {
+                        let running = c.status == Status::Running;
+                        let label = if running {
+                            "応答を停止"
+                        } else {
+                            "停止処理中"
+                        };
+                        if action_icon(ui, ready && running, theme::Icon::Stop, label) {
+                            op = Some(Operation::Stop);
+                        }
+                    } else if !view.model_configured {
+                        if action_icon(ui, ready, theme::Icon::Settings, "モデル接続を設定")
+                        {
                             op = Some(Operation::Configure(setup::Section::Models, None));
                         }
-                    } else {
-                        let send = theme::primary(ui, valid, if answer { "回答" } else { "送信" })
-                            .on_hover_text(shortcut);
-                        if send.clicked() || (valid && shortcut_pressed) {
+                    } else if c.status == Status::Interrupted
+                        && action_icon(ui, ready, theme::Icon::Resume, "再開")
+                    {
+                        op = Some(Operation::Resume);
+                    }
+                    if view.model_configured
+                        && (c.status == Status::Idle || (has_text && c.status != Status::Stopping))
+                    {
+                        let valid = can_send && has_text;
+                        if action_icon(
+                            ui,
+                            valid,
+                            theme::Icon::Send,
+                            &format!("{action}  {shortcut}"),
+                        ) || (valid && shortcut_pressed && op.is_none())
+                        {
                             op = Some(if let Some(q) = question {
                                 Operation::Answer(
                                     json!({"entryId":q.entry_id, "answer": draft.trim()}),
@@ -395,6 +451,9 @@ pub(super) fn status(
     view: Option<&View>,
 ) -> (&'static str, egui::Color32) {
     let v = ui.visuals();
+    if status == Status::Running && view.is_some_and(|v| v.progress.compacting) {
+        return ("履歴を要約中", theme::GREEN);
+    }
     if status == Status::Idle
         && let Some(view) = view
     {
@@ -415,4 +474,210 @@ pub(super) fn status(
         Status::Idle => ui.visuals().weak_text_color(),
     };
     (status.label(), color)
+}
+
+#[test]
+fn composer_switches_in_place_and_never_sends_a_draft_on_stop() {
+    use Status::{Idle, Interrupted, Running, Stopping};
+    let mut view: View = serde_json::from_value(json!({
+        "conversation":{"id":uuid::Uuid::new_v4(),"title":"Test","detail":"","status":"idle"},
+        "transcript":[],"modelConfigured":true,"pendingInputs":[],
+        "progress":{"compacting":false,"partial":""}
+    }))
+    .unwrap();
+    let ctx = egui::Context::default();
+    theme::style(&ctx);
+    let mut frame = |status, text: &str, events| {
+        view.conversation.status = status;
+        let mut draft = text.to_owned();
+        let mut op = None;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(460., 160.),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            op = composer(
+                ui,
+                &view,
+                &mut draft,
+                &[],
+                true,
+                false,
+                &mut Default::default(),
+            );
+        });
+        output.textures_delta.clear();
+        assert_eq!(draft, text);
+        let buttons = output
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Circle(c) if c.radius > theme::CONTROL / 3. => Some(c.center),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        (op, buttons)
+    };
+    let [primary] = frame(Idle, "draft", vec![]).1[..] else {
+        panic!("expected one send button")
+    };
+    assert_eq!(frame(Running, "", vec![]).1, [primary]);
+    let [stop, send] = frame(Running, "draft", vec![]).1[..] else {
+        panic!("expected stop and send")
+    };
+    assert_eq!(stop, primary);
+    assert!(send.x < stop.x);
+    let mut click = |pos, press, release| {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(press, "draft", vec![]);
+        assert!(
+            frame(
+                press,
+                "draft",
+                vec![egui::Event::PointerMoved(pos), button(true)]
+            )
+            .0
+            .is_none()
+        );
+        frame(release, "draft", vec![button(false)]).0
+    };
+    assert!(matches!(
+        click(primary, Idle, Idle),
+        Some(Operation::Message(_))
+    ));
+    assert!(matches!(
+        click(primary, Running, Running),
+        Some(Operation::Stop)
+    ));
+    assert!(matches!(
+        click(send, Running, Running),
+        Some(Operation::Message(_))
+    ));
+    assert!(matches!(
+        click(primary, Interrupted, Interrupted),
+        Some(Operation::Resume)
+    ));
+    assert!(click(primary, Stopping, Stopping).is_none());
+    assert!(click(primary, Running, Idle).is_none());
+    assert!(click(send, Running, Idle).is_none());
+    assert!(click(primary, Idle, Running).is_none());
+}
+
+#[test]
+fn additional_input_is_available_during_compaction_but_not_while_stopping() {
+    let id = uuid::Uuid::new_v4();
+    let mut view: View = serde_json::from_value(json!({
+        "conversation":{"id":id,"title":"Test","detail":"","status":"running"},
+        "transcript":[],"modelConfigured":true,"pendingInputs":["first"],
+        "progress":{"compacting":true,"partial":""}
+    }))
+    .unwrap();
+    let ctx = egui::Context::default();
+    for (state, label, send) in [
+        (Status::Running, "履歴を要約中", true),
+        (Status::Stopping, "停止処理中", false),
+    ] {
+        view.conversation.status = state;
+        let mut input = egui::RawInput::default();
+        input.events.push(egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        });
+        let mut output = ctx.run_ui(input, |ui| {
+            assert_eq!(status(ui, state, Some(&view)).0, label);
+            let focus = ui.make_persistent_id(("instruction", id, None::<u64>));
+            ui.memory_mut(|m| m.request_focus(focus));
+            let op = composer(
+                ui,
+                &view,
+                &mut "second".to_owned(),
+                &[],
+                true,
+                false,
+                &mut Default::default(),
+            );
+            assert_eq!(matches!(op, Some(Operation::Message(_))), send);
+        });
+        output.textures_delta.clear();
+    }
+}
+
+#[test]
+fn narrow_header_keeps_actions_visible_and_opens_pending_inputs_on_click() {
+    let view: View = serde_json::from_value(json!({
+        "conversation":{"id":uuid::Uuid::new_v4(),"title":"Monthly report","detail":"","status":"running"},
+        "transcript":[],"modelConfigured":true,"pendingInputs":["Check currency","Order by date"],
+        "progress":{"compacting":true,"partial":""}
+    })).unwrap();
+    let ctx = egui::Context::default();
+    theme::style(&ctx);
+    let frame = |events| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(460., 394.),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            assert!(
+                show(
+                    ui,
+                    &view,
+                    Input {
+                        draft: &mut String::new(),
+                        attachments: &[],
+                        ready: true,
+                        writing: false,
+                        opening_editor: false,
+                        picker: &mut Default::default(),
+                    },
+                    &mut Default::default(),
+                    None,
+                )
+                .is_none()
+            );
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                egui::Shape::Text(t) => {
+                    Some((t.galley.text().to_owned(), t.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect::<std::collections::HashMap<_, _>>()
+    };
+    frame(vec![]);
+    let header = frame(vec![]);
+    let link = header["未処理 2 件"];
+    assert!(header["Monthly report"].bottom() < link.top());
+    assert!(header["履歴を要約中"].right() < link.left());
+    assert!(header["追加の指示を入力"].bottom() < 394.);
+    assert!(!header.contains_key("Check currency"));
+    let button = |pressed| egui::Event::PointerButton {
+        pos: link.center(),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(vec![egui::Event::PointerMoved(link.center()), button(true)]);
+    frame(vec![button(false)]);
+    let open = frame(vec![]);
+    assert!(open["Check currency"].bottom() < open["Order by date"].top());
 }

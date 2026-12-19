@@ -148,9 +148,7 @@ export class ProjectSessions {
   }
 
   async recentPosts() {
-    const owners = (await this.app.sessions.records()).filter(
-      (c) => !c.deletedAt && !c.archived,
-    );
+    const owners = await this.app.sessions.visibleRecords();
     const projects = await Promise.all(
       owners.map(async (c) => ({
         c,

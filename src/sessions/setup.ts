@@ -1,4 +1,9 @@
-import type { ConversationId, EntryRecord } from "@earendil-works/pi-durable";
+import {
+  CompactionEntry,
+  ResetEntry,
+  type ConversationId,
+  type EntryRecord,
+} from "@earendil-works/pi-durable";
 import { z } from "zod";
 import type { Settings } from "../config/settings.js";
 import { DEFAULT_LIMITS } from "./state.js";
@@ -125,6 +130,8 @@ export function proposedSetup(
   revision: number,
 ) {
   for (const entry of entries) {
+    if (ResetEntry.is(entry)) return;
+    if (CompactionEntry.is(entry)) continue;
     for (const message of [...(entry.model ?? [])].reverse()) {
       if (message.role === "user") return;
       if (

@@ -87,7 +87,10 @@ impl Launcher {
     pub fn open_diagnostics(&self) -> Result<()> {
         let config = self.config()?.context("VM が作成されていません。")?;
         self.check_guest(&config, true)?;
-        ensure!(machine::web(&config), "診断ページに接続できません。");
+        ensure!(
+            machine::health(&config).is_some(),
+            "診断ページに接続できません。"
+        );
         host::browse(&format!("{}/healthz", config.url())).context("ブラウザーを開けません。")
     }
 
@@ -156,7 +159,7 @@ impl Launcher {
         })
     }
 
-    pub fn run(&self, action: Action, open: bool, report: &dyn Fn(&str)) -> Result<()> {
+    pub fn run(&self, action: Action, report: &dyn Fn(&str)) -> Result<()> {
         let dir = self.dir();
         match &action {
             Action::Doctor => {
@@ -215,7 +218,10 @@ impl Launcher {
                     report(&control::request(&dir, &config, control::Command::Logs)?);
                 } else {
                     control::request(&dir, &config, control::Command::Status)?;
-                    ensure!(machine::web(&config), "VM running, web service unavailable");
+                    ensure!(
+                        machine::health(&config) == Some(true),
+                        "VM running, web service unavailable"
+                    );
                     report(&format!("Running {}", config.url()));
                 }
             }
@@ -269,10 +275,6 @@ impl Launcher {
                     storage::save(&dir.join("config.json"), &config)?;
                 }
                 report(&config.url());
-                if open && mode == control::Command::Start {
-                    host::browse(&format!("{}/healthz", config.url()))
-                        .context("Open the URL manually")?;
-                }
             }
             Action::Restore(_) | Action::DeleteBackup(_) => unreachable!(),
         }
@@ -344,7 +346,6 @@ mod tests {
                     memory: 4096,
                     port,
                 },
-                false,
                 &|_| {},
             )
         };
@@ -385,13 +386,13 @@ mod tests {
                     port: None,
                 },
             ] {
-                assert!(l.run(action, false, &|_| {}).is_err());
+                assert!(l.run(action, &|_| {}).is_err());
             }
         }
         fs::remove_file(marker)?;
         let unknown = l.dir().join("unknown");
         fs::write(&unknown, "preserve")?;
-        assert!(l.run(Action::Destroy, false, &|_| {}).is_err());
+        assert!(l.run(Action::Destroy, &|_| {}).is_err());
         assert_eq!(fs::read_to_string(&unknown)?, "preserve");
         #[cfg(unix)]
         {
@@ -404,7 +405,7 @@ mod tests {
     #[test]
     fn backup_and_verified_restore() -> Result<()> {
         let (home, mut l) = fixture()?;
-        let run = |l: &Launcher, a| l.run(a, false, &|_| {});
+        let run = |l: &Launcher, a| l.run(a, &|_| {});
         run(
             &l,
             Action::Resize {
@@ -452,7 +453,7 @@ mod tests {
     #[test]
     fn delete_only_the_reviewed_backup_after_shutdown() -> Result<()> {
         let (home, l) = fixture()?;
-        let run = |a| l.run(a, false, &|_| {});
+        let run = |a| l.run(a, &|_| {});
         run(Action::Backup)?;
         let mut info = l.overview()?.backups.pop().unwrap();
         let remove = Action::DeleteBackup(info.clone());
@@ -506,30 +507,31 @@ mod tests {
     }
 
     #[test]
-    fn web_session_requires_valid_json_and_csrf() -> Result<()> {
+    fn health_probe_distinguishes_an_unhealthy_service_from_an_invalid_response() -> Result<()> {
         let mut c = Config::new("x86_64", Default::default())?;
-        let body = r#"{"csrf":"token"}"#;
-        for (status, mime, session, ok) in [
-            (200, "application/json; charset=utf-8", body, true),
-            (200, "application/json", "{}", false),
-            (200, "application/json", r#"{"csrf":""}"#, false),
-            (200, "application/json", &format!("{body}!"), false),
+        let body = r#"{"ok":true}"#;
+        for (status, mime, response, ok) in [
+            (200, "application/json; charset=utf-8", body, Some(true)),
+            (503, "application/json", r#"{"ok":false}"#, Some(false)),
+            (200, "application/json", "{}", None),
+            (200, "application/json", r#"{"ok":false}"#, None),
+            (200, "application/json", &format!("{body}!"), None),
             (
                 200,
                 "application/json",
                 &format!("{body}{}", " ".repeat(4096)),
-                false,
+                None,
             ),
-            (200, "application/jsonp", body, false),
-            (503, "application/json", body, false),
-            (302, "application/json", body, false),
+            (200, "application/jsonp", body, None),
+            (503, "application/json", body, None),
+            (302, "application/json", body, None),
         ] {
             let (url, request) = server(&format!(
-                "{status} Test\r\nContent-Type: {mime}\r\nLocation: /elsewhere\r\n\r\n{session}"
+                "{status} Test\r\nContent-Type: {mime}\r\nLocation: /elsewhere\r\n\r\n{response}"
             ));
             c.resources.port = url.rsplit_once(':').unwrap().1.parse()?;
-            assert_eq!(machine::web(&c), ok);
-            assert!(request.join().unwrap().starts_with("GET /api/session "));
+            assert_eq!(machine::health(&c), ok);
+            assert!(request.join().unwrap().starts_with("GET /healthz "));
         }
         Ok(())
     }

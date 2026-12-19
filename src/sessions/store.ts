@@ -17,7 +17,7 @@ import {
 import type { Conversation, ModelSelection } from "./state.js";
 import { AppError, hash } from "../security.js";
 import { skillVersions, type SkillVersions } from "../skills/loader.js";
-import { recordedMessages } from "./transcript.js";
+import { recordedInput, recordedMessages } from "./transcript.js";
 import type { AgentService } from "../app.js";
 
 export class SessionStore {
@@ -161,23 +161,17 @@ export class SessionStore {
 
   async update(
     id: string,
-    change: { title?: string; pinned?: boolean; archived?: boolean },
+    change: { title?: string; pinned?: boolean },
   ): Promise<Conversation> {
     return this.app.exclusive(async () => {
       this.app.assertHealthy();
-      const current = await this.conversation(id);
-      if (
-        change.archived &&
-        (current.status === "running" || current.status === "stopping")
-      )
-        throw new AppError(409, "停止してからアーカイブしてください");
       await this.app.harness.commit(async (tx) => {
         const record = (await tx.doc(ConversationsDoc)).conversations.find(
-          (item) => item.id === id,
-        )!;
+          (item) => item.id === id && !item.deletedAt,
+        );
+        if (!record) throw new AppError(404, "セッションがありません");
         if (change.title !== undefined) record.title = change.title;
         if (change.pinned !== undefined) record.pinned = change.pinned;
-        if (change.archived !== undefined) record.archived = change.archived;
       }, ctx);
       this.app.notify(id);
       return this.conversation(id);
@@ -224,7 +218,7 @@ export class SessionStore {
       let anchor: EntryId | undefined = target.id;
       let branchSkills: SkillVersions | undefined;
       if (mode === "edit") {
-        if (!target.model?.some((message) => message.role === "user"))
+        if (!recordedInput(target))
           throw new AppError(400, "利用者のメッセージを選んでください");
         const prior = (
           await pi.entries(
@@ -248,9 +242,7 @@ export class SessionStore {
             cursor,
             ctx,
           );
-          const input = page.items.find((entry) =>
-            entry.model?.some((message) => message.role === "user"),
-          );
+          const input = page.items.find(recordedInput);
           if (input) {
             if (
               input.data &&

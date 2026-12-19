@@ -1,5 +1,10 @@
 import { z } from "zod";
-import type { ConversationId, EntryRecord } from "@earendil-works/pi-durable";
+import {
+  CompactionEntry,
+  ResetEntry,
+  type ConversationId,
+  type EntryRecord,
+} from "@earendil-works/pi-durable";
 
 export const questionTool = "request_user_input";
 const optionLabel = z.string().trim().min(1).max(200);
@@ -86,6 +91,8 @@ export function pendingQuestion(
   conversationId: ConversationId,
 ): PendingQuestion | undefined {
   for (const entry of entries) {
+    if (ResetEntry.is(entry)) return;
+    if (CompactionEntry.is(entry)) continue;
     for (const message of [...(entry.model ?? [])].reverse()) {
       if (
         message.role === "toolResult" &&

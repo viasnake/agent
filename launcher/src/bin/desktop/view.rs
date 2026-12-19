@@ -1,5 +1,5 @@
 use super::{Action, AfterStop, App, Confirmation, Login, Tab, login, setup, theme};
-use eframe::egui::{self, Align, Button, Frame, Layout, Margin, RichText, Stroke, Ui, vec2};
+use eframe::egui::{self, Align, Button, Frame, Layout, Margin, RichText, Ui, vec2};
 
 fn vm_columns(ui: &mut Ui, content: impl FnOnce(&mut [Ui])) {
     ui.columns(3, |cols| {
@@ -18,63 +18,30 @@ fn section(ui: &mut Ui, title: &str, actions: impl FnOnce(&mut Ui)) {
 }
 
 impl App {
-    fn header(&mut self, ui: &mut Ui, running: bool, current: Tab) {
-        let border = ui.visuals().window_stroke;
-        let inset = 6.;
-        let header = Frame::NONE
-            .inner_margin(Margin::symmetric(0, 8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.add_space(inset);
-                    ui.spacing_mut().item_spacing.x = 4.;
-                    for (tab, label) in [
-                        (Tab::Sessions, "セッション"),
-                        (Tab::Vm, "仮想マシン"),
-                        (Tab::Settings, "設定"),
-                    ] {
-                        let selected = current == tab;
-                        let color = if selected {
-                            ui.visuals().hyperlink_color
-                        } else {
-                            ui.visuals().weak_text_color()
-                        };
-                        let link = ui.add_enabled(
-                            self.sessions.can_navigate(),
-                            Button::new(RichText::new(label).color(color))
-                                .frame_when_inactive(false)
-                                .min_size(vec2(88., theme::CONTROL)),
-                        );
-                        if selected {
-                            ui.painter().hline(
-                                link.rect.x_range().shrink(6.),
-                                link.rect.bottom() + 8.,
-                                Stroke::new(2.5, color),
-                            );
-                        }
-                        if link.clicked() {
-                            self.initial = false;
-                        }
-                        if link.clicked() && !selected {
-                            if self.sessions.setup_section().is_some() {
-                                self.sessions.navigate(setup::Destination::Tab(tab));
-                            } else if tab == Tab::Settings && running && !self.busy {
-                                self.sessions.open_setup(setup::Section::Models);
-                                ui.ctx().request_discard("Open settings");
-                            } else {
-                                self.tab = tab;
-                                ui.ctx().request_discard("Switch tab");
-                            }
-                            ui.ctx().request_repaint();
-                        }
-                    }
-                });
-            });
-        ui.painter().hline(
-            header.response.rect.x_range(),
-            header.response.rect.bottom(),
-            border,
-        );
+    fn navigation(&mut self, ui: &mut Ui, running: bool, current: Tab) {
+        use theme::Icon;
+        let mut navigate = |ui: &mut Ui, tab, icon, label| {
+            if !theme::tab(ui, icon, label, current == tab).clicked() {
+                return;
+            }
+            self.initial = false;
+            if current == tab {
+                return;
+            }
+            if self.sessions.setup_section().is_some() {
+                self.sessions.navigate(setup::Destination::Tab(tab));
+            } else if tab == Tab::Settings && running && !self.busy {
+                self.sessions.open_setup(setup::Section::Models);
+            } else {
+                self.tab = tab;
+            }
+            ui.ctx().request_discard("Switch page");
+        };
+        navigate(ui, Tab::Sessions, Icon::Chat, "セッション");
+        ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+            navigate(ui, Tab::Settings, Icon::Settings, "設定");
+            navigate(ui, Tab::Vm, Icon::Monitor, "仮想マシン");
+        });
     }
 
     fn connection_issue(&mut self, ui: &mut Ui) {
@@ -87,12 +54,8 @@ impl App {
 
     fn navigation_panel(ui: &Ui) -> egui::Panel {
         egui::Panel::left("navigation")
-            .default_size(if ui.available_width() < 800. {
-                228.
-            } else {
-                252.
-            })
-            .size_range(228.0..=(ui.available_width() * 0.4).min(360.))
+            .default_size(228.)
+            .size_range(212.0..=(ui.available_width() * 0.4).clamp(212., 340.))
             .show_separator_line(false)
             .frame(
                 Frame::NONE
@@ -103,7 +66,9 @@ impl App {
 
     fn session_panel(&mut self, ui: &mut Ui) {
         let visible = self.sessions.list_visible(ui);
-        if visible {
+        if !visible {
+            self.connection_issue(ui);
+        } else {
             Self::navigation_panel(ui).show(ui, |ui| {
                 if self.check_error.is_some() {
                     egui::Panel::bottom("session-connection")
@@ -127,14 +92,26 @@ impl App {
             .frame(Frame::NONE.fill(ui.visuals().panel_fill))
             .show(ui, |ui| {
                 let running = self.overview.as_ref().is_some_and(|v| v.running);
-                ui.spacing_mut().item_spacing.y = 0.;
                 let current = if self.sessions.setup_section().is_some() {
                     Tab::Settings
                 } else {
                     self.tab
                 };
-                self.header(ui, running, current);
-                ui.spacing_mut().item_spacing.y = 8.;
+                egui::Panel::left("pages")
+                    .exact_size(theme::RAIL_WIDTH)
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(
+                        Frame::NONE
+                            .fill(theme::RAIL)
+                            .inner_margin(Margin::symmetric(10, theme::TOP)),
+                    )
+                    .show(ui, |ui| {
+                        if !self.sessions.can_navigate() {
+                            ui.disable();
+                        }
+                        self.navigation(ui, running, current);
+                    });
                 if current == Tab::Settings {
                     self.settings_page(ui, running);
                     return;
@@ -580,7 +557,7 @@ impl App {
             ];
             let selected = options.iter().find(|opt| opt.0 == login).unwrap().1;
             egui::ComboBox::from_id_salt("login")
-                .width(200.)
+                .width(ui.available_width().min(200.))
                 .selected_text(selected)
                 .show_ui(ui, |ui| {
                     theme::menu(ui);
@@ -621,39 +598,44 @@ mod tests {
     use crate::Overview;
 
     #[test]
-    fn primary_tabs_stay_in_place_on_every_page() {
+    fn primary_tabs_stay_clickable_in_the_same_places_on_every_page() {
         let ctx = egui::Context::default();
+        theme::style(&ctx);
         let mut app = App::state();
-        let mut previous = None;
-        for page in [Tab::Sessions, Tab::Vm, Tab::Settings] {
-            app.tab = page;
-            let mut frame = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        vec2(952., 624.),
-                    )),
-                    ..Default::default()
-                },
-                |ui| app.render(ui),
-            );
-            frame.textures_delta.clear();
-            let tabs = ["セッション", "仮想マシン", "設定"].map(|name| {
-                frame
-                    .shapes
-                    .iter()
-                    .find_map(|shape| match &shape.shape {
-                        egui::Shape::Text(t) if t.pos.y < 52. && t.galley.text() == name => {
-                            Some(t.pos)
-                        }
-                        _ => None,
-                    })
-                    .expect("primary tab")
-            });
-            if let Some(last) = previous {
-                assert_eq!(tabs, last);
+        for (width, height) in [(680., 440.), (952., 624.)] {
+            let mut frame = |events| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(width, height),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.render(ui),
+                )
+                .textures_delta
+                .clear();
+                app.tab
+            };
+            frame(vec![]);
+            let inset = theme::TOP as f32 + theme::CONTROL / 2.;
+            for (tab, y) in [
+                (Tab::Vm, height - inset - 44.),
+                (Tab::Settings, height - inset),
+                (Tab::Sessions, inset),
+            ] {
+                let pos = egui::pos2(theme::RAIL_WIDTH / 2., y);
+                let button = |pressed| egui::Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+                assert!(frame(vec![button(false)]) == tab);
             }
-            previous = Some(tabs);
         }
     }
 

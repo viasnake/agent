@@ -1,5 +1,4 @@
-import type { FastifyInstance, FastifyReply } from "fastify";
-import { randomBytes } from "node:crypto";
+import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { AgentService } from "../../app.js";
 import {
@@ -109,32 +108,14 @@ export function registerSettings(app: FastifyInstance, service: AgentService) {
     z.object({}).strict().parse(request.body);
     return service.mcp.disconnect(id);
   });
-  function bind(reply: FastifyReply, binding: string) {
-    // Only this short-lived callback cookie is Lax. The API session stays Strict.
-    reply.setCookie("agent_oauth", binding, {
-      path: "/oauth/callback",
-      httpOnly: true,
-      sameSite: "lax",
-      secure: reply.request.protocol === "https",
-      maxAge: 600,
-    });
-  }
-  app.post("/api/settings/mcp/:id/oauth", async (request, reply) => {
+  app.post("/api/settings/mcp/:id/oauth", async (request) => {
     const { id } = identifier.parse(request.params);
-    const { desktop } = z
-      .object({ desktop: z.literal(true).optional() })
-      .strict()
-      .parse(request.body);
-    const binding = randomBytes(32).toString("hex");
-    const url = await service.remote.begin(
+    z.object({}).strict().parse(request.body);
+    const ticket = await service.remote.begin(
       service.mcp.server(id),
       request.headers.origin!,
-      binding,
-      desktop,
     );
-    if (desktop) return { ticket: url };
-    bind(reply, binding);
-    return { url };
+    return { ticket };
   });
   app.get("/oauth/desktop/:ticket", async (request, reply) => {
     const { ticket } = z
@@ -144,7 +125,14 @@ export function registerSettings(app: FastifyInstance, service: AgentService) {
       ticket,
       request.headers.host ?? "",
     );
-    bind(reply, binding);
+    // Only this short-lived callback cookie is Lax. The API session stays Strict.
+    reply.setCookie("agent_oauth", binding, {
+      path: "/oauth/callback",
+      httpOnly: true,
+      sameSite: "lax",
+      secure: reply.request.protocol === "https",
+      maxAge: 600,
+    });
     return reply.redirect(url);
   });
   app.get("/oauth/callback", async (request, reply) => {

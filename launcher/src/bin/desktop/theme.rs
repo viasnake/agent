@@ -5,24 +5,26 @@ const fn rgb(value: u32) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-// One Dark Pro: https://github.com/Binaryify/OneDark-Pro/blob/master/themes/OneDark-Pro.json
-pub const BLUE: Color32 = rgb(0x61afef);
-pub const GREEN: Color32 = rgb(0x98c379);
-pub const SIDEBAR: Color32 = rgb(0x21252b);
-pub const BACKGROUND: Color32 = rgb(0x282c34);
-pub const REQUEST: Color32 = rgb(0x2c313c);
-const INPUT: Color32 = rgb(0x1d1f23);
-pub const TEXT: Color32 = rgb(0xabb2bf);
-pub const STRONG: Color32 = rgb(0xd7dae0);
-pub const MUTED: Color32 = rgb(0x9da5b4);
-const BORDER: Color32 = rgb(0x3e4452);
-const BUTTON: Color32 = rgb(0x30333d);
-const HOVER: Color32 = rgb(0x404754);
-const SELECTED: Color32 = rgb(0x2c313a);
+pub const BLUE: Color32 = rgb(0x86b9ff);
+pub const GREEN: Color32 = rgb(0x79d6b3);
+pub const RAIL: Color32 = rgb(0x101113);
+pub const SIDEBAR: Color32 = rgb(0x161719);
+pub const BACKGROUND: Color32 = rgb(0x1c1d20);
+pub const REQUEST: Color32 = rgb(0x2a3647);
+const INPUT: Color32 = rgb(0x27292d);
+pub const TEXT: Color32 = rgb(0xd9dce2);
+pub const STRONG: Color32 = rgb(0xf6f7fa);
+pub const MUTED: Color32 = rgb(0xa0a5ae);
+const BORDER: Color32 = rgb(0x3b3e44);
+const BUTTON: Color32 = rgb(0x303237);
+const HOVER: Color32 = rgb(0x35383e);
+const SELECTED: Color32 = rgb(0x2b2e33);
 
+pub const RAIL_WIDTH: f32 = 56.;
+pub const READING_WIDTH: f32 = 760.;
 pub const CONTROL: f32 = 36.;
 pub const GUTTER: i8 = 24;
-pub const TOP: i8 = 16;
+pub const TOP: i8 = 14;
 pub const TITLE: f32 = 18.;
 
 // Use the same local UI face for Japanese and Latin text. Keep eframe's
@@ -83,12 +85,13 @@ pub fn style(ctx: &egui::Context) {
         v.panel_fill = BACKGROUND;
         v.window_fill = SIDEBAR;
         v.window_stroke = Stroke::new(1., BORDER);
+        v.disabled_alpha = 0.62;
         v.faint_bg_color = SIDEBAR;
         v.extreme_bg_color = INPUT;
         v.text_edit_bg_color = Some(INPUT);
         v.text_cursor.stroke.color = BLUE;
         v.weak_text_color = Some(MUTED);
-        v.selection.bg_fill = SELECTED;
+        v.selection.bg_fill = rgb(0x374f72);
         v.selection.stroke = Stroke::new(1.5, BLUE);
         v.hyperlink_color = BLUE;
         v.warn_fg_color = rgb(0xe5c07b);
@@ -99,9 +102,9 @@ pub fn style(ctx: &egui::Context) {
         w.noninteractive.bg_fill = BACKGROUND;
         for (widget, fill, border) in [
             (&mut w.inactive, BUTTON, BORDER),
-            (&mut w.hovered, HOVER, BLUE),
+            (&mut w.hovered, HOVER, BORDER),
             (&mut w.active, SELECTED, BLUE),
-            (&mut w.open, SELECTED, BLUE),
+            (&mut w.open, SELECTED, BORDER),
         ] {
             widget.fg_stroke = Stroke::new(1.4, STRONG);
             widget.bg_fill = fill;
@@ -132,7 +135,7 @@ pub fn style(ctx: &egui::Context) {
 }
 
 #[test]
-fn desktop_keeps_one_dark_pro_when_the_system_uses_light_mode() {
+fn desktop_keeps_the_dark_palette_in_light_mode() {
     let ctx = egui::Context::default();
     style(&ctx);
     let mut frame = ctx.run_ui(
@@ -165,8 +168,17 @@ pub fn menu(ui: &mut Ui) {
     spacing.interact_size.y = CONTROL;
 }
 
+pub fn heading(ui: &Ui, label: &str, size: f32) -> RichText {
+    let text = RichText::new(label).size(size).strong();
+    if ui.fonts(|fonts| fonts.families().contains(&bold_family())) {
+        text.family(bold_family())
+    } else {
+        text
+    }
+}
+
 pub fn title(ui: &mut Ui, label: &str) {
-    ui.label(RichText::new(label).size(TITLE).strong());
+    ui.label(heading(ui, label, TITLE));
 }
 
 pub fn modal(ctx: &egui::Context, id: &'static str) -> egui::Modal {
@@ -197,25 +209,166 @@ pub fn quiet(label: impl Into<egui::WidgetText>) -> Button<'static> {
 }
 
 pub enum Icon {
+    Chat,
+    Monitor,
+    Compose,
     Back,
     Sidebar,
     Search,
     Add,
+    Attachments(usize),
     Close,
-    Folder,
+    More,
     Download,
-    Terminal,
-    Archive,
+    Send,
+    Stop,
+    Resume,
+    Settings,
+}
+
+pub fn sidebar_item(
+    ui: &mut Ui,
+    enabled: bool,
+    selected: bool,
+    label: &str,
+    height: f32,
+) -> egui::Response {
+    let text = RichText::new(label)
+        .size(14.)
+        .color(if selected { STRONG } else { TEXT });
+    let item = Button::selectable(selected, text).min_size(vec2(ui.available_width(), height));
+    let item = if selected {
+        item.fill(SELECTED).stroke(Stroke::NONE)
+    } else {
+        item
+    };
+    let response = ui.add_enabled(enabled, item);
+    focus_ring(ui, &response);
+    response
+}
+
+fn focus_ring(ui: &Ui, response: &egui::Response) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            response.rect,
+            8,
+            Stroke::new(1.5, BLUE),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+pub fn tab(ui: &mut Ui, icon: Icon, label: &str, selected: bool) -> egui::Response {
+    let mut tab = Button::selectable(selected, "").min_size(vec2(CONTROL, CONTROL));
+    if selected {
+        tab = tab.fill(REQUEST).stroke(Stroke::NONE);
+    }
+    let response = ui.add(tab);
+    focus_ring(ui, &response);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
+    });
+    let color = if selected {
+        BLUE
+    } else if response.hovered() {
+        STRONG
+    } else {
+        MUTED
+    };
+    glyph(ui.painter(), icon, response.rect.center(), color);
+    response.on_hover_text(label)
 }
 
 pub fn icon(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
-    let response = ui.add(quiet("").min_size(vec2(36., 36.)));
+    let primary = matches!(
+        icon,
+        Icon::Send | Icon::Stop | Icon::Resume | Icon::Settings
+    );
+    let button = if primary {
+        quiet("").corner_radius(CONTROL / 2.)
+    } else {
+        quiet("")
+    };
+    let response = ui.add(button.min_size(vec2(CONTROL, CONTROL)));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     let center = response.rect.center();
     let paint = ui.painter();
-    let stroke = Stroke::new(1.6, ui.style().interact(&response).fg_stroke.color);
+    let color = if primary && !ui.is_enabled() {
+        paint.circle_filled(center, 17., HOVER);
+        TEXT
+    } else if primary {
+        let fill = if matches!(icon, Icon::Stop) {
+            STRONG
+        } else {
+            BLUE
+        };
+        let radius = if response.is_pointer_button_down_on() {
+            15.
+        } else {
+            17.
+        };
+        paint.circle_filled(
+            center,
+            radius,
+            if response.hovered() {
+                fill.gamma_multiply(1.12)
+            } else {
+                fill
+            },
+        );
+        RAIL
+    } else if response.hovered() || response.has_focus() {
+        STRONG
+    } else {
+        ui.visuals().text_color()
+    };
+    glyph(paint, icon, center, color);
+    response.on_hover_text(label).on_disabled_hover_text(label)
+}
+
+fn glyph(paint: &egui::Painter, icon: Icon, center: egui::Pos2, color: Color32) {
+    let stroke = Stroke::new(1.6, color);
     let line = |a, b| paint.line_segment([center + a, center + b], stroke);
     match icon {
+        Icon::Chat => {
+            let rect = egui::Rect::from_center_size(center, vec2(19., 17.));
+            let corners = egui::CornerRadius {
+                sw: 1,
+                ..egui::CornerRadius::same(5)
+            };
+            paint.rect_stroke(rect, corners, stroke, egui::StrokeKind::Inside);
+            line(vec2(-4., -2.), vec2(4., -2.));
+            line(vec2(-4., 2.), vec2(1., 2.));
+        }
+        Icon::Monitor => {
+            let rect = egui::Rect::from_center_size(center - vec2(0., 2.), vec2(20., 15.));
+            paint.rect_stroke(rect, 3, stroke, egui::StrokeKind::Inside);
+            line(vec2(0., 5.), vec2(0., 8.));
+            line(vec2(-5., 8.), vec2(5., 8.));
+        }
+        Icon::Compose => {
+            let points = [
+                (0., -7.),
+                (-5., -7.),
+                (-7., -6.),
+                (-8., -4.),
+                (-8., 5.),
+                (-7., 7.),
+                (-5., 8.),
+                (4., 8.),
+                (6., 7.),
+                (7., 5.),
+                (7., 0.),
+            ];
+            paint.add(egui::Shape::line(
+                points.map(|(x, y)| center + vec2(x, y)).to_vec(),
+                stroke,
+            ));
+            paint.line_segment(
+                [center + vec2(-2., 2.), center + vec2(7., -7.)],
+                Stroke::new(2.6, color),
+            );
+        }
         Icon::Back => {
             line(vec2(-7., 0.), vec2(8., 0.));
             line(vec2(-7., 0.), vec2(-1., -6.));
@@ -234,26 +387,27 @@ pub fn icon(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
             line(vec2(0., -7.), vec2(0., 7.));
             line(vec2(-7., 0.), vec2(7., 0.));
         }
+        Icon::Attachments(count) => {
+            let page = egui::Rect::from_center_size(center + vec2(1., 1.), vec2(18., 20.));
+            paint.rect_stroke(page, 2., stroke, egui::StrokeKind::Inside);
+            line(vec2(-11., 7.), vec2(-11., -12.));
+            line(vec2(-11., -12.), vec2(6., -12.));
+            paint.text(
+                page.center(),
+                egui::Align2::CENTER_CENTER,
+                count.to_string(),
+                egui::FontId::proportional(12.),
+                color,
+            );
+        }
         Icon::Close => {
             line(vec2(-5., -5.), vec2(5., 5.));
             line(vec2(-5., 5.), vec2(5., -5.));
         }
-        Icon::Folder => {
-            paint.add(egui::Shape::closed_line(
-                [
-                    (-9., -7.),
-                    (-3., -7.),
-                    (0., -4.),
-                    (9., -4.),
-                    (9., 7.),
-                    (-9., 7.),
-                ]
-                .into_iter()
-                .map(|(x, y)| center + vec2(x, y))
-                .collect(),
-                stroke,
-            ));
-            line(vec2(-9., -1.), vec2(9., -1.));
+        Icon::More => {
+            for x in [-6., 0., 6.] {
+                paint.circle_filled(center + vec2(x, 0.), 1.7, color);
+            }
         }
         Icon::Download => {
             line(vec2(0., -8.), vec2(0., 3.));
@@ -263,23 +417,41 @@ pub fn icon(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
             line(vec2(-8., 8.), vec2(8., 8.));
             line(vec2(8., 8.), vec2(8., 4.));
         }
-        Icon::Terminal => {
-            let rect = egui::Rect::from_center_size(center, vec2(20., 16.));
-            paint.rect_stroke(rect, 3, stroke, egui::StrokeKind::Inside);
-            line(vec2(-5., -3.), vec2(-2., 0.));
-            line(vec2(-2., 0.), vec2(-5., 3.));
-            line(vec2(0., 3.), vec2(5., 3.));
+        Icon::Send => {
+            line(vec2(0., 8.), vec2(0., -7.));
+            line(vec2(-7., 0.), vec2(0., -7.));
+            line(vec2(0., -7.), vec2(7., 0.));
         }
-        Icon::Archive => {
-            let lid = egui::Rect::from_center_size(center - vec2(0., 5.5), vec2(19., 5.));
-            paint.rect_stroke(lid, 1, stroke, egui::StrokeKind::Inside);
-            line(vec2(-7., -3.), vec2(-7., 7.));
-            line(vec2(-7., 7.), vec2(7., 7.));
-            line(vec2(7., 7.), vec2(7., -3.));
-            line(vec2(-2.5, 0.5), vec2(2.5, 0.5));
+        Icon::Stop => {
+            paint.rect_filled(
+                egui::Rect::from_center_size(center, vec2(13., 13.)),
+                2,
+                color,
+            );
+        }
+        Icon::Resume => {
+            paint.add(egui::Shape::convex_polygon(
+                vec![
+                    center + vec2(-5., -8.),
+                    center + vec2(8., 0.),
+                    center + vec2(-5., 8.),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        Icon::Settings => {
+            paint.circle_stroke(center, 3., stroke);
+            let edge = (0..32)
+                .map(|i| {
+                    let angle = (i as f32 - 0.5) * std::f32::consts::TAU / 32.;
+                    let radius = if i % 4 < 2 { 9. } else { 7. };
+                    center + egui::Vec2::angled(angle) * radius
+                })
+                .collect();
+            paint.add(egui::Shape::closed_line(edge, stroke));
         }
     }
-    response.on_hover_text(label)
 }
 
 pub fn lock(ui: &mut Ui) {

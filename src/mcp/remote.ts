@@ -29,7 +29,7 @@ type Login = {
   binding: string;
   origin: string;
   url?: string;
-  desktop?: { ticket?: string; expires: number };
+  ticket?: { value: string; expires: number };
 };
 export class RemoteMcp {
   private pending = new Map<string, Login>();
@@ -118,8 +118,7 @@ export class RemoteMcp {
         });
       },
       redirectToAuthorization: async (url) => {
-        if (!login)
-          throw new UnauthorizedError("Web settings authorization required");
+        if (!login) throw new UnauthorizedError("MCP authorization required");
         remoteUrl(url);
         if (this.options.validateAuthorizationUrl)
           await this.options.validateAuthorizationUrl(url, server);
@@ -142,12 +141,7 @@ export class RemoteMcp {
       },
     };
   }
-  async begin(
-    server: McpConfig,
-    origin: string,
-    binding: string,
-    desktop = false,
-  ): Promise<string> {
+  async begin(server: McpConfig, origin: string): Promise<string> {
     if (server.transport !== "http" || server.auth !== "oauth")
       throw new AppError(400, "OAuth 対応の HTTP MCP を選択してください");
     for (const [state, login] of this.pending)
@@ -161,7 +155,7 @@ export class RemoteMcp {
       server,
       provider: undefined!,
       expires: Date.now() + 10 * 60 * 1000,
-      binding,
+      binding: randomBytes(32).toString("hex"),
       origin,
     };
     login.provider = this.provider(server, `${origin}/oauth/callback`, {
@@ -178,9 +172,8 @@ export class RemoteMcp {
       });
       if (result !== "REDIRECT" || !login.url)
         throw new Error("Authorization redirect missing");
-      if (!desktop) return login.url;
       const ticket = randomBytes(32).toString("hex");
-      login.desktop = { ticket, expires: Date.now() + 60_000 };
+      login.ticket = { value: ticket, expires: Date.now() + 60_000 };
       return ticket;
     } catch {
       this.pending.delete(state);
@@ -195,13 +188,13 @@ export class RemoteMcp {
   handoff(ticket: string, host: string) {
     for (const login of this.pending.values()) {
       if (
-        login.desktop?.ticket === ticket &&
-        login.desktop.expires > Date.now() &&
+        login.ticket?.value === ticket &&
+        login.ticket.expires > Date.now() &&
         login.expires > Date.now() &&
         new URL(login.origin).host === host &&
         login.url
       ) {
-        delete login.desktop.ticket;
+        delete login.ticket;
         return { binding: login.binding, url: login.url };
       }
     }

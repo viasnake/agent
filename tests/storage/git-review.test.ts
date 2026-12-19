@@ -28,7 +28,7 @@ test("Git review compares actual checkout and commits without changing the index
   const other = await f.service.sessions.create(randomUUID(), "Review");
   const work = join(f.root, "work", "conversations", session.id);
   const prefix = `/api/conversations/${session.id}/git`;
-  const headers = { host: "127.0.0.1:8080" };
+  const headers = { host: "127.0.0.1:8080", origin: "http://127.0.0.1:8080" };
   assert.equal(
     (await app.inject({ url: `${prefix}/repositories`, headers })).statusCode,
     401,

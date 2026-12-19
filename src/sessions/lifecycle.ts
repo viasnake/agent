@@ -3,7 +3,11 @@ import { ProjectDoc } from "../projects/state.js";
 import { pendingQuestion, questionDetails } from "./choices.js";
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import { ProviderDoc, LiveDoc, InboxDoc } from "@earendil-works/pi-durable";
+import {
+  ProviderDoc,
+  LiveDoc,
+  CompactionEntry,
+} from "@earendil-works/pi-durable";
 import type {
   Conversation as PiConversation,
   Extension,
@@ -115,6 +119,7 @@ export class RunLifecycle {
                 evidence.add(hash(["review", p.assessment.reason]));
               for (const entry of recent) {
                 if (entry.kind === "agent.project-followup") break;
+                if (CompactionEntry.is(entry)) continue;
                 for (const msg of entry.model ?? []) {
                   if (
                     msg.role === "toolResult" &&
@@ -171,28 +176,34 @@ export class RunLifecycle {
                 m.activity = "担当の応答が中断";
               }
           }
-          conversation.status = live?.runFailure ? "interrupted" : "idle";
-          if (live?.runFailure) {
-            const reason = live.runFailure.reason;
-            conversation.interruption =
-              reason === "no_model"
-                ? "model"
-                : reason === "model_error"
-                  ? "provider"
-                  : reason === "turn_limit"
-                    ? "limit"
-                    : "unknown";
+          const failure = live?.runFailure;
+          conversation.status = failure ? "interrupted" : "idle";
+          switch (failure?.reason) {
+            case undefined:
+              conversation.detail = "応答が終了しました";
+              break;
+            case "no_model":
+              conversation.interruption = "model";
+              conversation.detail = "モデルを選び直してください";
+              break;
+            case "model_error":
+              conversation.interruption = "provider";
+              // A failed compaction stays in LiveDoc until the next successful summary.
+              conversation.detail =
+                live?.compactionFailure &&
+                failure.detail?.endsWith(live.compactionFailure.error)
+                  ? "履歴を要約できませんでした。モデルの設定を確認して再開してください"
+                  : "応答を取得できませんでした";
+              break;
+            case "turn_limit":
+              conversation.interruption = "limit";
+              conversation.detail = "モデル呼び出しの上限に達しました";
+              break;
+            default:
+              conversation.interruption = "unknown";
+              conversation.detail = "応答が中断されました";
           }
-          conversation.detail = live?.runFailure
-            ? live.runFailure.reason === "no_model"
-              ? "モデルを選び直してください"
-              : live.runFailure.reason === "model_error"
-                ? "応答を取得できませんでした"
-                : live.runFailure.reason === "turn_limit"
-                  ? "モデル呼び出しの上限に達しました"
-                  : "応答が中断されました"
-            : "応答が終了しました";
-          if (!active.pendingDirective && live?.runFailure)
+          if (!active.pendingDirective && failure)
             await appendPost(
               tx,
               conversation.piId,
@@ -223,37 +234,6 @@ export class RunLifecycle {
     }
   }
 
-  async abortRetainingInput(pi: PiConversation): Promise<void> {
-    const inbox = await this.app.harness.snapshot(InboxDoc, pi.id, ctx);
-    await pi.abort(ctx, { background: true });
-    // Pi withdraws queued inputs on abort. Keep any unapplied text in the transcript without starting inference.
-    for (const item of inbox?.items ?? [])
-      if ("content" in item) {
-        const submission = await (
-          await this.app.harness.submission(item.id, ctx)
-        )?.status(ctx);
-        if (submission && !submission.entry)
-          await pi.submit(
-            {
-              type: "write",
-              requestId: `retained-${item.id}`,
-              entry: {
-                kind: item.entry?.kind ?? "agent.retained-input",
-                ...(item.entry?.data ? { data: item.entry.data } : {}),
-                model: [
-                  {
-                    role: "user",
-                    content: item.content,
-                    timestamp: Date.now(),
-                  },
-                ],
-              },
-            },
-            ctx,
-          );
-      }
-  }
-
   async stop(
     id: string,
     detail = "応答を停止しました",
@@ -280,7 +260,8 @@ export class RunLifecycle {
       this.app.notify(id);
       active?.controller.abort();
       for (const signer of active?.signers ?? []) await signer.close();
-      await this.abortRetainingInput(await this.app.sessions.pi(conversation));
+      const pi = await this.app.sessions.pi(conversation);
+      await pi.abort(ctx, { background: true });
       await active?.command?.stop();
       this.app.assertHealthy();
       await this.app.runner.ready();

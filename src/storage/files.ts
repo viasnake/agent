@@ -1,4 +1,5 @@
-import type { Files, GitIdentity } from "../api/contracts.js";
+import type { Files } from "../api/contracts.js";
+import { recordedInput } from "../sessions/transcript.js";
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -12,7 +13,10 @@ import type { EntryId } from "@earendil-works/pi-durable";
 import { ConversationsDoc } from "../sessions/state.js";
 import { AppError, safeRelative } from "../security.js";
 import { WorkerCleanupError } from "../execution/client.js";
-import { gitIdentityInput } from "../execution/git-identity.js";
+import {
+  gitIdentityInput,
+  type GitIdentity,
+} from "../execution/git-identity.js";
 import type { GitReviewRequest, GitReviewResult } from "./git-review.js";
 import type { AgentService } from "../app.js";
 
@@ -191,7 +195,7 @@ export class SessionFiles {
       const source = await this.app.sessions.pi(
         await this.app.sessions.conversation(sourceRef.sessionId),
       );
-      const original = (
+      const entry = (
         await source.entries(
           {
             minEntryId: sourceRef.entryId as EntryId,
@@ -201,7 +205,8 @@ export class SessionFiles {
           undefined,
           ctx,
         )
-      ).items[0]?.model?.find((message) => message.role === "user");
+      ).items[0];
+      const original = entry && recordedInput(entry);
       if (!original) throw new AppError(400, "元の入力がありません");
       if (Array.isArray(original.content))
         for (const block of original.content)

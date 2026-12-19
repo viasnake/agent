@@ -198,7 +198,7 @@ test("session usage is read-only, cumulative beyond history pages, persistent an
   }
 });
 
-test("period statistics use local dates and count owned tool results across archived sessions and forks", async () => {
+test("period statistics use local dates and count owned tool results across sessions and forks", async () => {
   const f = await fixture();
   try {
     const parent = await f.service.sessions.create(randomUUID(), "Parent");
@@ -260,7 +260,6 @@ test("period statistics use local dates and count owned tool results across arch
     const fork = await f.service.sessions.piConversation(branch.id);
     await record(fork, "bash", "2026-01-02T14:59:59.999Z", true);
     await record(fork, "read", "2026-01-02T15:00:00.000Z");
-    await f.service.sessions.update(parent.id, { archived: true });
 
     const range = {
       from: "2026-01-02",

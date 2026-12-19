@@ -133,6 +133,7 @@ export class ModelBinding {
       provider: adapter,
       model: modelId,
       configId: connection?.id,
+      contextWindow: model.contextWindow,
       acceptsImages: model.input.includes("image"),
       specialist: async (system, prompt, childSignal) => {
         const provider = await this.app.harness.snapshot(

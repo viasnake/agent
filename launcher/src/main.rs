@@ -1,5 +1,5 @@
 use agent_launcher::{Action, Launcher, Resources};
-use clap::{Args, Parser, Subcommand};
+use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(
@@ -10,13 +10,6 @@ use clap::{Args, Parser, Subcommand};
 struct Cli {
     #[command(subcommand)]
     command: Command,
-}
-
-#[derive(Args)]
-struct Launch {
-    /// Do not open a browser
-    #[arg(long)]
-    no_open: bool,
 }
 
 #[derive(Subcommand)]
@@ -31,13 +24,11 @@ enum Command {
         memory: u32,
         #[arg(long, default_value_t=Resources::default().port)]
         port: u16,
-        #[command(flatten)]
-        launch: Launch,
     },
     /// Start or resume initial setup
-    Start(Launch),
+    Start,
     /// Stop and start the same VM
-    Restart(Launch),
+    Restart,
     /// Show VM and web service state
     Status,
     /// Show setup and service logs
@@ -72,21 +63,11 @@ enum Command {
 }
 
 impl Command {
-    fn operation(self) -> (Action, bool) {
-        let action = match self {
-            Self::Init {
-                cpus,
-                memory,
-                port,
-                launch,
-            } => {
-                return (
-                    Action::Init(Resources { cpus, memory, port }),
-                    !launch.no_open,
-                );
-            }
-            Self::Start(launch) => return (Action::Start, !launch.no_open),
-            Self::Restart(launch) => return (Action::Restart, !launch.no_open),
+    fn operation(self) -> Action {
+        match self {
+            Self::Init { cpus, memory, port } => Action::Init(Resources { cpus, memory, port }),
+            Self::Start => Action::Start,
+            Self::Restart => Action::Restart,
             Self::Doctor => Action::Doctor,
             Self::Status => Action::Status,
             Self::Logs => Action::Logs,
@@ -97,14 +78,13 @@ impl Command {
             Self::Resize { cpus, memory, port } => Action::Resize { cpus, memory, port },
             Self::Destroy { yes: true } => Action::Destroy,
             Self::Destroy { yes: false } => unreachable!("--yes required"),
-        };
-        (action, false)
+        }
     }
 }
 
 fn main() -> anyhow::Result<()> {
-    let (action, open) = Cli::parse().command.operation();
-    Launcher::open()?.run(action, open, &|s| println!("{s}"))
+    let action = Cli::parse().command.operation();
+    Launcher::open()?.run(action, &|s| println!("{s}"))
 }
 
 #[test]
@@ -129,25 +109,20 @@ fn parses_before_host_setup() {
         ])
         .command
         .operation(),
-        (
-            Action::Resize {
-                cpus: 4,
-                memory: 8192,
-                port: Some(18081)
-            },
-            false
-        )
+        Action::Resize {
+            cpus: 4,
+            memory: 8192,
+            port: Some(18081)
+        }
     );
     assert_eq!(
         Cli::parse_from(["agent", "destroy", "--yes"])
             .command
             .operation(),
-        (Action::Destroy, false)
+        Action::Destroy
     );
     assert_eq!(
-        Cli::parse_from(["agent", "init", "--no-open"])
-            .command
-            .operation(),
-        (Action::Init(Resources::default()), false)
+        Cli::parse_from(["agent", "init"]).command.operation(),
+        Action::Init(Resources::default())
     );
 }

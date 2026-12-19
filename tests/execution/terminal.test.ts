@@ -10,7 +10,7 @@ import { createServer } from "../../src/http/server.js";
 import { fixture, until } from "../fixtures/support.js";
 import { TerminalRunner } from "../fixtures/terminal-fixture.js";
 
-test("terminal upgrade requires matching Host, Origin, browser session and CSRF before launching a PTY", async () => {
+test("terminal upgrade requires matching Host, Origin, desktop session and CSRF before launching a PTY", async () => {
   const root = await mkdtemp(join(tmpdir(), "agent-terminal-http-"));
   const runner = new TerminalRunner(join(root, "work"));
   const f = await fixture([], { root, runner });
@@ -23,7 +23,7 @@ test("terminal upgrade requires matching Host, Origin, browser session and CSRF 
     const session = await app.inject({
       method: "GET",
       url: "/api/session",
-      headers: { host },
+      headers: { host, origin },
     });
     const cookie = session.cookies.find(
       (cookie) => cookie.name === "agent_session",
@@ -32,7 +32,6 @@ test("terminal upgrade requires matching Host, Origin, browser session and CSRF 
       host,
       origin,
       cookie: `agent_session=${cookie.value}`,
-      "sec-fetch-site": "same-origin",
       "sec-websocket-protocol": `agent-terminal, csrf.${session.json().csrf}`,
     };
     const peer = new Socket();
@@ -43,6 +42,7 @@ test("terminal upgrade requires matching Host, Origin, browser session and CSRF 
       { origin: "" },
       { cookie: "" },
       { "sec-fetch-site": "cross-site" },
+      { "sec-fetch-site": "same-origin" },
       { "sec-websocket-protocol": "agent-terminal, csrf.invalid" },
     ]) {
       await assert.rejects(

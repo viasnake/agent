@@ -188,8 +188,8 @@ pub(super) fn add_connection(ui: &mut Ui, section: Section, key: &str, editor: &
     };
     let (label, max) = match section {
         Section::Models => ("接続を追加", 10),
-        Section::Mcp => ("サーバーを追加 ▾", 10),
-        _ => ("認証情報を追加 ▾", 32),
+        Section::Mcp => ("サーバーを追加 ▼", 10),
+        _ => ("認証情報を追加 ▼", 32),
     };
     if rows.len() >= max {
         return;
@@ -632,11 +632,7 @@ fn connections(
                 if login { Task::Handoff } else { Task::Inspect },
                 Method::POST,
                 format!("settings/mcp/{id}/{action}"),
-                if login {
-                    json!({"desktop":true})
-                } else {
-                    json!({})
-                },
+                json!({}),
             )
         };
         ui.horizontal_wrapped(|ui| {

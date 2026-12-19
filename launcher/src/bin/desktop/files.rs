@@ -290,7 +290,6 @@ impl Files {
         free: bool,
         attachments: &mut Vec<String>,
         images: &mut super::images::Images,
-        archived: bool,
     ) -> (bool, Option<Operation>) {
         let mut op = None;
         let mut close = false;
@@ -304,7 +303,7 @@ impl Files {
                 close = theme::icon(ui, theme::Icon::Close, "ファイルを閉じる").clicked();
                 if let Some(path) = &self.path {
                     op = save(ui, path, free);
-                } else if !archived {
+                } else {
                     let add = ui
                         .add_enabled_ui(free, |ui| {
                             theme::icon(ui, theme::Icon::Add, "ファイルを追加")
@@ -376,7 +375,7 @@ impl Files {
                         for file in files {
                             let path = &file.path;
                             ui.push_id(path, |ui| {
-                                let selectable = !archived && prefix == "attachments/";
+                                let selectable = prefix == "attachments/";
                                 if let Some(next) =
                                     file_row(ui, file, free, selectable, attachments)
                                 {
@@ -400,10 +399,9 @@ impl Files {
         if back && free {
             op = Some(Operation::Files);
         }
-        if free && !archived && ui.ctx().input(|i| i.raw.dropped_files.len() > 1) {
+        if free && ui.ctx().input(|i| i.raw.dropped_files.len() > 1) {
             self.error = Some("ファイルは1つずつ追加してください。".into());
         } else if free
-            && !archived
             && let Some(path) = ui
                 .ctx()
                 .input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()))

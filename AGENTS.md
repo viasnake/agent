@@ -153,7 +153,7 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
 ## Credentials and providers
 
 - Store private settings atomically under control with mode 0600. Keep server
-  and storage configuration in YAML. Only browser Settings responses can
+  and storage configuration in YAML. Only desktop Settings responses can
   display stored secrets. Redact tool results, errors, history and
   memory. No credential-reading tool. Revision-check edits and rotation, preserve
   unchanged values and never restore revoked credentials from stale state.
@@ -194,13 +194,11 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
   Resolve outside the admission lock and recheck state before submission. Use
   fallback on ambiguity, never retry generation elsewhere or classify manual picks.
 
-## Browser
+## Desktop and diagnostics
 
-- Ship only the read-only connection diagnostics page. Keep the browser client
-  for API regression tests in tests/client, outside deployment archives.
-  Sessions, settings and the terminal belong to the desktop. Preserve the
-  browser handoff for provider authorization.
-
+- Keep sessions, settings and the terminal in the desktop app. The browser
+  displays only service health and handles provider authorization. Test the
+  desktop client and service directly.
 - No login screen. Require exact loopback Host and Origin, Fetch Metadata,
   Strict cookies and CSRF. Never trust forwarding headers. The guest listens on
   0.0.0.0 behind QEMU's host loopback binding. Retry once only for explicit
@@ -208,25 +206,25 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
 - Keep one bounded manual PTY in work HOME under the verified launcher and
   cgroup. Bind WebSocket to same-origin CSRF. Drain on disconnect, expiry and
   shutdown before idle-only operations. Keep bytes out of transcripts, logs and history.
-- Keep Pi authoritative. In the test client, bundle React locally. Prefer
-  assistant-ui and Bootstrap 6 utilities, semantic colors and minimal CSS. Verify light and
-  dark modes, keyboard access, focus, labels and reduced motion. No raw Markdown
-  HTML, remote images, unsafe links, client execution or cloud persistence.
+- Keep Pi authoritative. No raw Markdown HTML, remote images, unsafe links,
+  client execution or cloud persistence.
+- Use icon buttons for session toolbar and composer actions. Give each control
+  a Japanese tooltip and accessible name. Keep send and stop in the same position.
 - Keep one session list. Prioritize decisions and reviewed results, keep
   evidence expandable and omit tool output from summaries. Preserve scoped drafts,
   subscriptions and reading position. Ignore stale loads. Keep failures in context
   with local retry. Never preselect answers. Keep unsent files in memory only.
 - Keep Settings flat with concise labels, searchable model selection, distinct
   saves and destructive actions. Preserve drafts during navigation, confirm
-  discard, never store credential drafts in the browser. Save before ChatGPT
+  discard, never persist credential drafts. Save before ChatGPT
   login. Removing credentials preserves conversations and selections.
 
 ## Verification
 
 Follow README.md for local commands. Use focused regression tests and faux
 providers. Keep one Linux CI job. Limit automatic PR checks to affected Rust and
-TypeScript targets and installer tests. Run the full launcher, target, Node,
-browser and installer suite via workflow dispatch. No separate format or syntax
+TypeScript targets and installer tests. Run the full launcher, target, Node
+and installer suite via workflow dispatch. No separate format or syntax
 jobs or evidence uploads. Keep local evidence in ignored test-results/.
 
 Privileged tests require explicit AGENT_GUEST_TEST=1, administrator access and a
