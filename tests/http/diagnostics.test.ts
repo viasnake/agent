@@ -66,6 +66,7 @@ test("diagnostics only render redacted, escaped aggregates for the requested per
   assert.equal(page.statusCode, 200);
   assert.match(page.body, /&lt;script&gt;&amp; Cookie: \[REDACTED\]/);
   assert.match(page.body, /750 ms/);
+  assert.match(page.body, /<dd>料金 \$0\.00<\/dd>/);
   assert.match(page.body, /待機 1 件/);
   assert.match(page.body, /時間切れ 1 件/);
   assert.match(page.body, /失敗 1 件/);

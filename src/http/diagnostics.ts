@@ -162,7 +162,7 @@ function statistics(usage: RecordedUsage, timezone: string) {
   return `<dl class="metrics">
       ${metric("ツール", tools)}${metric("モデル", models)}
       <div><dt>合計トークン</dt><dd>${number.format(total.totalTokens)}</dd>
-        <dd>推定費用 ${total.cost === null ? "不明" : usd.format(total.cost)}</dd></div>
+        <dd>料金 ${total.cost === null ? "—" : usd.format(total.cost)}</dd></div>
     </dl>
     ${activity("ツール", tools, time)}
     ${activity("モデル", models, time)}

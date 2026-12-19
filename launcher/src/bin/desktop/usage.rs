@@ -1,4 +1,4 @@
-use super::api::{Usage, UsageRow, UsageTotals};
+use super::api::{Usage, UsageRow};
 use super::theme;
 use eframe::egui::{self, Align, Layout, RichText, Ui, vec2};
 
@@ -12,13 +12,10 @@ fn count(tokens: u64) -> String {
 }
 
 // Pi prices each call at the time of use. A missing price is not a free call.
-fn dollars(cost: Option<f64>, precision: usize) -> String {
-    let Some(cost) = cost else {
-        return "不明".into();
-    };
+fn dollars(cost: f64, precision: usize) -> String {
     let least = 10_f64.powi(-(precision as i32));
     if cost > 0. && cost < least {
-        return format!("${least:.precision$} 未満");
+        return format!("<${least:.precision$}");
     }
     let mut value = format!("${cost:.precision$}");
     let min_len = value.len() - precision + 2;
@@ -28,12 +25,12 @@ fn dollars(cost: Option<f64>, precision: usize) -> String {
     value
 }
 
-fn summary(total: &UsageTotals) -> String {
-    let fee = match total.cost {
-        Some(_) => format!("推定 {}", dollars(total.cost, 4)),
-        None => "料金不明".into(),
-    };
-    format!("{} トークン  ·  {fee}", count(total.total_tokens))
+fn summary(tokens: u64, cost: Option<f64>, precision: usize) -> String {
+    let tokens = format!("{} トークン", count(tokens));
+    match cost {
+        Some(cost) => format!("{tokens}  ·  {}", dollars(cost, precision)),
+        None => tokens,
+    }
 }
 
 fn line(ui: &mut Ui, label: &str, value: String) {
@@ -55,35 +52,24 @@ fn breakdown(ui: &mut Ui, heading: &str, rows: &[UsageRow]) {
     ui.separator();
     ui.strong(heading);
     for row in rows {
-        line(
-            ui,
-            &row.name,
-            format!(
-                "{} トークン  ·  {}",
-                count(row.total_tokens),
-                dollars(row.cost, 6)
-            ),
-        );
+        line(ui, &row.name, summary(row.total_tokens, row.cost, 6));
     }
 }
 
-fn details(ui: &mut Ui, usage: &Usage, active: bool) {
+fn details(ui: &mut Ui, usage: &Usage) {
     let total = &usage.total;
     ui.spacing_mut().item_spacing.y = 4.;
     ui.spacing_mut().interact_size.y = 20.;
-    ui.horizontal(|ui| {
-        ui.label(theme::heading(ui, "このセッションの累計", 16.));
-        if active {
-            ui.label(
-                RichText::new("生成中の未確定分は含みません。")
-                    .weak()
-                    .size(13.),
-            );
-        }
-    });
+    ui.label(theme::heading(ui, "このセッションの累計", 16.));
     ui.add_space(4.);
     line(ui, "合計トークン", count(total.total_tokens));
-    line(ui, "推定料金（USD）", dollars(total.cost, 6));
+    line(
+        ui,
+        "料金（USD）",
+        total
+            .cost
+            .map_or_else(|| "—".into(), |cost| dollars(cost, 6)),
+    );
     ui.separator();
     line(ui, "入力", count(total.input));
     line(ui, "出力", count(total.output));
@@ -91,16 +77,10 @@ fn details(ui: &mut Ui, usage: &Usage, active: bool) {
     line(ui, "キャッシュ書き込み", count(total.cache_write));
     breakdown(ui, "モデル別", &usage.models);
     breakdown(ui, "ツール別", &usage.tools);
-    ui.separator();
-    ui.weak(if total.cost.is_none() {
-        "料金情報がない項目があるため、合計料金は不明です。"
-    } else {
-        "料金は目安です。実際の請求額とは異なる場合があります。"
-    });
 }
 
-pub(super) fn show(ui: &mut Ui, usage: &Usage, active: bool) {
-    let text = RichText::new(summary(&usage.total))
+pub(super) fn show(ui: &mut Ui, usage: &Usage) {
+    let text = RichText::new(summary(usage.total.total_tokens, usage.total.cost, 4))
         .size(13.)
         .color(theme::MUTED);
     let chart = egui::Atom::paint(vec2(14., 14.), |ui, args| {
@@ -129,31 +109,27 @@ pub(super) fn show(ui: &mut Ui, usage: &Usage, active: bool) {
                 .inner_margin(16)
                 .corner_radius(12),
         )
-        .accessible_name("セッションの使用量と推定料金")
+        .accessible_name("セッションの使用量と料金")
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
     if !popup.is_open() {
-        response.on_hover_text("トークン数と推定料金の内訳を表示");
+        response.on_hover_text("トークン数と料金の内訳を表示");
     }
     popup.show(|ui| {
         ui.set_width(376.);
         ui.set_max_height((ui.ctx().content_rect().height() - 104.).clamp(140., 480.));
         egui::ScrollArea::vertical()
             .auto_shrink([false, true])
-            .show(ui, |ui| details(ui, usage, active));
+            .show(ui, |ui| details(ui, usage));
     });
 }
 
 #[test]
 fn session_totals_distinguish_unpriced_zero_and_small_costs() {
-    let mut usage: Usage = serde_json::from_value(super::api::test_usage(0)).unwrap();
-    assert_eq!(summary(&usage.total), "0 トークン  ·  推定 $0.00");
-    usage.total.total_tokens = 1_234_567;
-    usage.total.cost = None;
-    assert_eq!(summary(&usage.total), "1,234,567 トークン  ·  料金不明");
-    assert_eq!(dollars(None, 6), "不明");
-    assert_eq!(dollars(Some(0.000001), 4), "$0.0001 未満");
-    assert_eq!(dollars(Some(0.000001), 6), "$0.000001");
-    assert_eq!(dollars(Some(0.0000001), 6), "$0.000001 未満");
-    assert_eq!(dollars(Some(0.1), 4), "$0.10");
-    assert_eq!(dollars(Some(1.234567), 4), "$1.2346");
+    assert_eq!(summary(0, Some(0.), 4), "0 トークン  ·  $0.00");
+    assert_eq!(summary(1_234_567, None, 4), "1,234,567 トークン");
+    assert_eq!(dollars(0.000001, 4), "<$0.0001");
+    assert_eq!(dollars(0.000001, 6), "$0.000001");
+    assert_eq!(dollars(0.0000001, 6), "<$0.000001");
+    assert_eq!(dollars(0.1, 4), "$0.10");
+    assert_eq!(dollars(1.234567, 4), "$1.2346");
 }

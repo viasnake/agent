@@ -79,7 +79,7 @@ pub(super) fn show(
                         }
                     });
             }
-            usage::show(ui, &view.usage, c.status.active());
+            usage::show(ui, &view.usage);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if let Some(expand) = expand {
                     // The toggle occupies the sidebar's inset without widening the conversation.
@@ -672,7 +672,7 @@ fn narrow_header_keeps_actions_visible_and_opens_pending_inputs_on_click() {
     frame(vec![]);
     let header = frame(vec![]);
     let link = header["未処理 2 件"];
-    let usage = header["12,345 トークン  ·  推定 $0.0132"];
+    let usage = header["12,345 トークン  ·  $0.0132"];
     assert!(header["Monthly report"].right() < usage.left());
     assert!(usage.right() < 460. - theme::CONTROL);
     assert!(header["Monthly report"].bottom() < link.top());
@@ -702,7 +702,7 @@ fn narrow_header_keeps_actions_visible_and_opens_pending_inputs_on_click() {
         "45",
         "provider/model",
         "search",
-        "生成中の未確定分は含みません。",
+        "料金（USD）",
     ] {
         assert!(details.contains_key(label), "{label}");
     }
