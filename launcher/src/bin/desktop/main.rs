@@ -14,6 +14,7 @@ mod terminal;
 mod theme;
 #[cfg(any(windows, target_os = "macos"))]
 mod tray;
+mod usage;
 mod view;
 
 use agent_launcher::{Action, Launcher, Overview, Resources};

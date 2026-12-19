@@ -132,12 +132,48 @@ pub struct Progress {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UsageTotals {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub total_tokens: u64,
+    pub cost: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageRow {
+    pub name: String,
+    pub total_tokens: u64,
+    pub cost: Option<f64>,
+}
+
+#[derive(Deserialize)]
+pub struct Usage {
+    pub total: UsageTotals,
+    pub models: Vec<UsageRow>,
+    pub tools: Vec<UsageRow>,
+}
+
+#[cfg(test)]
+pub fn test_usage(tokens: u64) -> Value {
+    json!({
+        "total": {"input":tokens,"output":0,"cacheRead":0,"cacheWrite":0,
+                  "totalTokens":tokens,"cost":(tokens == 0).then_some(0.)},
+        "models":[],"tools":[]
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct View {
     pub setup: Option<Value>,
     pub conversation: Summary,
     pub transcript: Vec<Entry>,
     pub cursor: Option<String>,
     pub progress: Progress,
+    pub usage: Usage,
     pub model_configured: bool,
     pub pending_inputs: Vec<String>,
     pub question: Option<Question>,

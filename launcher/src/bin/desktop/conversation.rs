@@ -1,5 +1,5 @@
 use super::api::{Operation, Status, View};
-use super::{images::Images, markdown::Renderer, setup, theme};
+use super::{images::Images, markdown::Renderer, setup, theme, usage};
 use eframe::egui::{
     self, Align, Button, Frame, Layout, Margin, RichText, ScrollArea, TextEdit, Ui, vec2,
 };
@@ -79,6 +79,7 @@ pub(super) fn show(
                         }
                     });
             }
+            usage::show(ui, &view.usage, c.status.active());
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if let Some(expand) = expand {
                     // The toggle occupies the sidebar's inset without widening the conversation.
@@ -481,7 +482,7 @@ fn composer_switches_in_place_and_never_sends_a_draft_on_stop() {
     use Status::{Idle, Interrupted, Running, Stopping};
     let mut view: View = serde_json::from_value(json!({
         "conversation":{"id":uuid::Uuid::new_v4(),"title":"Test","detail":"","status":"idle"},
-        "transcript":[],"modelConfigured":true,"pendingInputs":[],
+        "usage":crate::api::test_usage(0),"transcript":[],"modelConfigured":true,"pendingInputs":[],
         "progress":{"compacting":false,"partial":""}
     }))
     .unwrap();
@@ -577,7 +578,7 @@ fn additional_input_is_available_during_compaction_but_not_while_stopping() {
     let id = uuid::Uuid::new_v4();
     let mut view: View = serde_json::from_value(json!({
         "conversation":{"id":id,"title":"Test","detail":"","status":"running"},
-        "transcript":[],"modelConfigured":true,"pendingInputs":["first"],
+        "usage":crate::api::test_usage(1234),"transcript":[],"modelConfigured":true,"pendingInputs":["first"],
         "progress":{"compacting":true,"partial":""}
     }))
     .unwrap();
@@ -618,6 +619,11 @@ fn additional_input_is_available_during_compaction_but_not_while_stopping() {
 fn narrow_header_keeps_actions_visible_and_opens_pending_inputs_on_click() {
     let view: View = serde_json::from_value(json!({
         "conversation":{"id":uuid::Uuid::new_v4(),"title":"Monthly report","detail":"","status":"running"},
+        "usage":{
+            "total":{"input":10000,"output":2000,"cacheRead":300,"cacheWrite":45,"totalTokens":12345,"cost":0.013211},
+            "models":[{"name":"provider/model","totalTokens":12000,"cost":0.013}],
+            "tools":[{"name":"search","totalTokens":345,"cost":0.000211}]
+        },
         "transcript":[],"modelConfigured":true,"pendingInputs":["Check currency","Order by date"],
         "progress":{"compacting":true,"partial":""}
     })).unwrap();
@@ -666,18 +672,39 @@ fn narrow_header_keeps_actions_visible_and_opens_pending_inputs_on_click() {
     frame(vec![]);
     let header = frame(vec![]);
     let link = header["未処理 2 件"];
+    let usage = header["12,345 トークン  ·  推定 $0.0132"];
+    assert!(header["Monthly report"].right() < usage.left());
+    assert!(usage.right() < 460. - theme::CONTROL);
     assert!(header["Monthly report"].bottom() < link.top());
     assert!(header["履歴を要約中"].right() < link.left());
     assert!(header["追加の指示を入力"].bottom() < 394.);
     assert!(!header.contains_key("Check currency"));
-    let button = |pressed| egui::Event::PointerButton {
-        pos: link.center(),
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
+    let click = |pos| {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+        frame(vec![button(false)]);
+        frame(vec![])
     };
-    frame(vec![egui::Event::PointerMoved(link.center()), button(true)]);
-    frame(vec![button(false)]);
-    let open = frame(vec![]);
+    let open = click(link.center());
     assert!(open["Check currency"].bottom() < open["Order by date"].top());
+    let details = click(usage.center());
+    for label in [
+        "合計トークン",
+        "$0.013211",
+        "10,000",
+        "2,000",
+        "300",
+        "45",
+        "provider/model",
+        "search",
+        "生成中の未確定分は含みません。",
+    ] {
+        assert!(details.contains_key(label), "{label}");
+    }
+    assert!(!details.contains_key("Check currency"));
 }

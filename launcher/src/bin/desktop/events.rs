@@ -91,15 +91,15 @@ mod tests {
     fn snapshots_are_scoped_and_only_complete_events_are_visible() {
         let id = Uuid::new_v4();
         let data = serde_json::json!({"conversation":{"id":id,"status":"running","title":"Test","detail":""},
+            "usage":crate::api::test_usage(1234),
             "transcript":[],"modelConfigured":true,"progress":{"compacting":false,"partial":"生成中"},"pendingInputs":[]});
         let body = format!("event: snapshot\r\ndata: {data}\r\n\r\n");
         let wire = format!(": keep-alive\n\n{body}");
         let mut stream = wire.as_bytes();
         assert!(snapshot(&mut stream, id).unwrap().is_none());
-        assert_eq!(
-            snapshot(&mut stream, id).unwrap().unwrap().progress.partial,
-            "生成中"
-        );
+        let view = snapshot(&mut stream, id).unwrap().unwrap();
+        assert_eq!(view.progress.partial, "生成中");
+        assert_eq!(view.usage.total.total_tokens, 1234);
         assert!(snapshot(&mut body.as_bytes(), Uuid::new_v4()).is_err());
         assert!(snapshot(&mut &body.as_bytes()[..body.len() - 2], id).is_err());
     }
