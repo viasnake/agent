@@ -1,5 +1,10 @@
+mod json;
+mod table;
+
 use super::{
     api::{Client, Operation},
+    document::{Document, Renderer},
+    notice::{Feedback, Notice},
     theme,
 };
 use anyhow::{Context, Result, ensure};
@@ -105,7 +110,10 @@ pub(super) fn read(client: &mut Client, session: &str, path: &str) -> Result<Vec
 }
 
 pub enum Preview {
-    Text(String, bool),
+    Text(String),
+    Document(String, Document),
+    Table(String, table::Table),
+    Json(String, Box<egui::text::LayoutJob>),
     Image(egui::ColorImage),
     Texture(egui::TextureHandle),
     Unsupported,
@@ -114,23 +122,51 @@ pub enum Preview {
 impl Preview {
     pub fn new(path: &str, bytes: Vec<u8>) -> Self {
         let ext = path
-            .rsplit('.')
-            .next()
-            .unwrap_or_default()
+            .rsplit_once('.')
+            .map_or("", |(_, ext)| ext)
             .to_ascii_lowercase();
         if matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp") {
             return super::images::decode(bytes).map_or(Self::Unsupported, Self::Image);
         }
-        if bytes.len() <= 256 * 1024
-            && !bytes.contains(&0)
-            && let Ok(text) = String::from_utf8(bytes)
-        {
-            return Self::Text(text, matches!(ext.as_str(), "md" | "markdown"));
+        if bytes.len() > 256 * 1024 || bytes.contains(&0) {
+            return Self::Unsupported;
         }
-        Self::Unsupported
+        let Ok(source) = String::from_utf8(bytes) else {
+            return Self::Unsupported;
+        };
+        let text = source.strip_prefix('\u{feff}').unwrap_or(&source);
+        if text.is_empty() {
+            return Self::Text(String::new());
+        }
+        match ext.as_str() {
+            "md" | "markdown" if let Some(doc) = Document::markdown(text) => {
+                Self::Document(source, doc)
+            }
+            "html" | "htm" if let Some(doc) = Document::html(text) => Self::Document(source, doc),
+            "csv" | "tsv"
+                if let Some(table) =
+                    table::Table::parse(text, if ext == "csv" { b',' } else { b'\t' }) =>
+            {
+                Self::Table(source, table)
+            }
+            "json" if let Some(job) = json::format(text) => Self::Json(source, Box::new(job)),
+            _ => Self::Text(source),
+        }
     }
 
-    fn show(&mut self, ui: &mut Ui, images: &mut super::images::Images) -> Option<Operation> {
+    fn source(&self) -> Option<&str> {
+        match self {
+            Self::Document(text, _) | Self::Table(text, _) | Self::Json(text, _) => Some(text),
+            _ => None,
+        }
+    }
+
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        images: &mut super::images::Images,
+        source: bool,
+    ) -> Option<Operation> {
         if matches!(self, Self::Image(_))
             && let Self::Image(image) = std::mem::replace(self, Self::Unsupported)
         {
@@ -139,32 +175,52 @@ impl Preview {
                     .load_texture("session-file", image, Default::default()),
             );
         }
-        match self {
-            Self::Text(text, true) if !text.is_empty() => {
-                let mut renderer = super::markdown::Renderer::new(ui, images, true);
-                renderer.show(ui, text);
-                return renderer.open_file.map(Operation::Preview);
-            }
-            Self::Text(text, _) => {
-                if text.is_empty() {
-                    ui.weak("空のファイルです");
-                } else {
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(text.as_str()).monospace().size(14.))
-                            .selectable(true)
-                            .wrap(),
-                    );
-                }
-            }
-            Self::Texture(texture) => {
-                ui.add(egui::Image::from_texture(&*texture).max_width(ui.available_width()));
-            }
-            Self::Unsupported => {
-                ui.weak("プレビューできません。保存して開いてください。");
-            }
-            Self::Image(_) => unreachable!(),
+        if !source && let Self::Table(_, table) = self {
+            table.show(ui);
+            return None;
         }
-        None
+        let mut open = None;
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| match self {
+                Self::Document(_, doc) if !source => {
+                    let mut renderer = Renderer::new(ui, images, true);
+                    renderer.preview(ui, doc);
+                    open = renderer.open_file.map(Operation::Preview);
+                }
+                Self::Json(_, job) if !source => {
+                    ui.add(egui::Label::new((**job).clone()).wrap().selectable(true));
+                }
+                Self::Texture(texture) => {
+                    ui.add(egui::Image::from_texture(&*texture).max_width(ui.available_width()));
+                }
+                Self::Unsupported => {
+                    ui.weak("プレビューできません。保存して開いてください。");
+                }
+                Self::Text(text)
+                | Self::Json(text, _)
+                | Self::Table(text, _)
+                | Self::Document(text, _) => plain(ui, text),
+                Self::Image(_) => unreachable!(),
+            });
+        open
+    }
+}
+
+fn plain(ui: &mut Ui, text: &str) {
+    if text.is_empty() {
+        ui.weak("空のファイルです");
+    } else {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(text)
+                    .monospace()
+                    .size(14.)
+                    .line_height(Some(21.)),
+            )
+            .selectable(true)
+            .wrap(),
+        );
     }
 }
 
@@ -261,27 +317,29 @@ pub(super) fn pick() -> Option<Operation> {
 #[derive(Default)]
 pub struct Files {
     pub listing: Listing,
-    pub error: Option<String>,
-    pub saved: bool,
+    pub load_error: Option<String>,
+    pub transfer: Feedback,
     pub path: Option<String>,
     pub preview: Option<Preview>,
+    pub source: bool,
     pub next_list: Option<Instant>,
 }
 
 impl Files {
     pub fn begin(&mut self, op: &Operation) {
-        if let Operation::Preview(path) = op {
-            self.path = Some(path.clone());
-            self.preview = None;
-        } else if matches!(
-            op,
-            Operation::Files | Operation::Transfer(Transfer::Upload(_))
-        ) {
-            self.path = None;
-            self.preview = None;
+        // Background listings should not dismiss a transfer failure.
+        if matches!(op, Operation::Files) && self.path.is_none() {
+            return;
         }
-        self.saved = false;
-        self.error = None;
+        self.transfer.clear();
+        self.path = match op {
+            Operation::Preview(path) => Some(path.clone()),
+            Operation::Files | Operation::Transfer(Transfer::Upload(_)) => None,
+            _ => return,
+        };
+        self.source = false;
+        self.preview = None;
+        self.load_error = None;
     }
 
     pub fn show(
@@ -303,6 +361,16 @@ impl Files {
                 close = theme::icon(ui, theme::Icon::Close, "ファイルを閉じる").clicked();
                 if let Some(path) = &self.path {
                     op = save(ui, path, free);
+                    if self.preview.as_ref().and_then(Preview::source).is_some() {
+                        let (icon, label) = if self.source {
+                            (theme::Icon::Preview, "プレビューを表示")
+                        } else {
+                            (theme::Icon::Source, "ソースを表示")
+                        };
+                        if theme::icon(ui, icon, label).clicked() {
+                            self.source = !self.source;
+                        }
+                    }
                 } else {
                     let add = ui
                         .add_enabled_ui(free, |ui| {
@@ -329,66 +397,67 @@ impl Files {
             });
         });
         ui.separator();
-        if let Some(error) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
+        if let Some(error) = &self.load_error {
+            Notice::Error(error).show(ui);
         }
-        if self.saved {
-            ui.weak("保存しました");
+        self.transfer.show(ui);
+        if let Some(path) = &self.path {
+            if let Some(content) = &mut self.preview {
+                let next = ui
+                    .push_id((path, self.source), |ui| {
+                        content.show(ui, images, self.source)
+                    })
+                    .inner;
+                if free {
+                    op = op.or(next);
+                }
+            } else if self.load_error.is_none() {
+                ui.spinner();
+            }
+        } else {
+            ScrollArea::vertical()
+                .id_salt("files")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if self.listing.files.is_empty() && self.load_error.is_none() {
+                        if self.next_list.is_none() {
+                            ui.spinner();
+                        } else {
+                            ui.weak("ファイルはありません");
+                        }
+                    }
+                    for (prefix, group) in [("outputs/", "出力"), ("attachments/", "添付")] {
+                        let mut files = self
+                            .listing
+                            .files
+                            .iter()
+                            .filter(|f| f.path.starts_with(prefix))
+                            .peekable();
+                        if files.peek().is_none() {
+                            continue;
+                        }
+                        ui.add_space(6.);
+                        ui.weak(group);
+                        ui.scope(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(4., 4.);
+                            for file in files {
+                                let path = &file.path;
+                                ui.push_id(path, |ui| {
+                                    let selectable = prefix == "attachments/";
+                                    if let Some(next) =
+                                        file_row(ui, file, free, selectable, attachments)
+                                    {
+                                        op = Some(next);
+                                    }
+                                });
+                            }
+                        });
+                    }
+                    if self.listing.truncated {
+                        ui.weak("一覧の一部を表示しています。");
+                    }
+                });
         }
-        ScrollArea::vertical()
-            .id_salt(("files", &self.path))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if self.path.is_some() {
-                    if let Some(content) = &mut self.preview {
-                        if let Some(next) = content.show(ui, images)
-                            && free
-                        {
-                            op = Some(next);
-                        }
-                    } else if self.error.is_none() {
-                        ui.spinner();
-                    }
-                    return;
-                }
-                if self.listing.files.is_empty() && self.error.is_none() {
-                    if self.next_list.is_none() {
-                        ui.spinner();
-                    } else {
-                        ui.weak("ファイルはありません");
-                    }
-                }
-                for (prefix, group) in [("outputs/", "出力"), ("attachments/", "添付")] {
-                    let mut files = self
-                        .listing
-                        .files
-                        .iter()
-                        .filter(|f| f.path.starts_with(prefix))
-                        .peekable();
-                    if files.peek().is_none() {
-                        continue;
-                    }
-                    ui.add_space(6.);
-                    ui.weak(group);
-                    ui.scope(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(4., 4.);
-                        for file in files {
-                            let path = &file.path;
-                            ui.push_id(path, |ui| {
-                                let selectable = prefix == "attachments/";
-                                if let Some(next) =
-                                    file_row(ui, file, free, selectable, attachments)
-                                {
-                                    op = Some(next);
-                                }
-                            });
-                        }
-                    });
-                }
-                if self.listing.truncated {
-                    ui.weak("一覧の一部を表示しています。");
-                }
-            });
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             if self.path.is_some() {
                 back = true;
@@ -400,7 +469,7 @@ impl Files {
             op = Some(Operation::Files);
         }
         if free && ui.ctx().input(|i| i.raw.dropped_files.len() > 1) {
-            self.error = Some("ファイルは1つずつ追加してください。".into());
+            self.transfer = Feedback::Error("ファイルは1つずつ追加してください。".into());
         } else if free
             && let Some(path) = ui
                 .ctx()
@@ -415,6 +484,59 @@ impl Files {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_switch_is_local_and_resets_for_the_next_file() {
+        let path = "outputs/report.HTM";
+        let html = "<h1>Report</h1>";
+        let mut files = Files {
+            path: Some(path.into()),
+            preview: Some(Preview::new(path, html.as_bytes().to_vec())),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        theme::style(&ctx);
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(320., 420.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let (closed, op) = files.show(ui, true, &mut vec![], &mut Default::default());
+                    assert!(!closed && op.is_none());
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|s| match s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(frame(vec![]).iter().any(|s| s == "Report"));
+        let pos = egui::pos2(320. - 2.5 * theme::CONTROL - 8., theme::CONTROL / 2.);
+        for expected in [html, "Report", html] {
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(pos), click(true)]);
+            assert!(frame(vec![click(false)]).iter().any(|s| s == expected));
+        }
+        assert!(files.source);
+        files.begin(&Operation::Preview("outputs/next.csv".into()));
+        assert!(!files.source && files.preview.is_none());
+    }
 
     #[test]
     fn names_share_a_left_edge_and_sizes_share_a_right_edge() {
@@ -467,6 +589,26 @@ mod tests {
     }
 
     #[test]
+    fn refreshing_a_listing_preserves_transfer_failures_and_expires_successes() {
+        let mut files = Files {
+            transfer: Feedback::Error("upload failed".into()),
+            ..Default::default()
+        };
+        files.begin(&Operation::Files);
+        assert!(matches!(files.transfer, Feedback::Error(_)));
+        files.begin(&Operation::Transfer(Transfer::Upload("draft".into())));
+        assert!(matches!(files.transfer, Feedback::None));
+        files.transfer = Feedback::Success("saved", Instant::now());
+        files.begin(&Operation::Files);
+        assert!(matches!(files.transfer, Feedback::Success(..)));
+        egui::Context::default()
+            .run_ui(Default::default(), |ui| files.transfer.show(ui))
+            .textures_delta
+            .clear();
+        assert!(matches!(files.transfer, Feedback::None));
+    }
+
+    #[test]
     fn downloads_never_overwrite_local_edits() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("あ & b.txt");
@@ -476,15 +618,34 @@ mod tests {
     }
 
     #[test]
-    fn text_previews_are_bounded_and_only_markdown_is_formatted() {
+    fn text_previews_are_bounded_and_selected_by_extension() {
         assert!(matches!(
             Preview::new("outputs/demo.MD", b"**x**".to_vec()),
-            Preview::Text(_, true)
+            Preview::Document(_, _)
         ));
         assert!(matches!(
             Preview::new("outputs/demo.json", b"{}".to_vec()),
-            Preview::Text(_, false)
+            Preview::Json(_, _)
         ));
+        for (ext, text) in [
+            ("html", "<p>あ</p>"),
+            ("CSV", "n,x\n1,2"),
+            ("tsv", "n\tx\n1\t2"),
+            ("json", "{\"n\":1}"),
+        ] {
+            let input = format!("\u{feff}{text}");
+            let preview = Preview::new(&format!("attachments/x.{ext}"), input.as_bytes().to_vec());
+            assert_eq!(preview.source(), Some(input.as_str()));
+        }
+        for (ext, text) in [
+            ("csv", "a,b\nc"),
+            ("json", "[bad]"),
+            ("txt", "<p>literal</p>"),
+        ] {
+            assert!(
+                matches!(Preview::new(&format!("outputs/x.{ext}"), text.as_bytes().to_vec()), Preview::Text(original) if original == text)
+            );
+        }
         for bytes in [vec![0], vec![255], vec![b'x'; 256 * 1024 + 1]] {
             assert!(matches!(
                 Preview::new("outputs/demo", bytes),

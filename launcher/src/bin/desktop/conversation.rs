@@ -1,5 +1,5 @@
 use super::api::{Operation, Status, View};
-use super::{images::Images, markdown::Renderer, setup, theme, usage};
+use super::{document::Renderer, images::Images, setup, theme, usage};
 use eframe::egui::{
     self, Align, Button, Frame, Layout, Margin, RichText, ScrollArea, TextEdit, Ui, vec2,
 };
@@ -28,6 +28,7 @@ pub(super) fn show(
     input: Input<'_>,
     images: &mut Images,
     expand: Option<&mut bool>,
+    show_notice: impl FnOnce(&mut Ui),
 ) -> Option<Operation> {
     let Input {
         draft,
@@ -139,9 +140,6 @@ pub(super) fn show(
         });
     }
     ui.add_space(if compact || status_row { 6. } else { 14. });
-    let inset = ((width - theme::READING_WIDTH) * 0.5).max(0.);
-    let column = ui.available_rect_before_wrap().shrink2(vec2(inset, 0.));
-    let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(column));
     egui::Panel::bottom("input")
         .resizable(false)
         .show_separator_line(false)
@@ -154,6 +152,7 @@ pub(super) fn show(
                 op = Some(input);
             }
         });
+    show_notice(ui);
     ScrollArea::vertical()
         .id_salt(("history", c.id))
         .stick_to_bottom(true)
@@ -653,6 +652,7 @@ fn narrow_header_keeps_actions_visible_and_opens_pending_inputs_on_click() {
                     },
                     &mut Default::default(),
                     None,
+                    |_| {},
                 )
                 .is_none()
             );

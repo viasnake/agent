@@ -1,5 +1,5 @@
-use super::api::{Client, Operation, Reply, Status, Summary, View};
-use super::{Tab, conversation, model_picker::ModelPicker, setup, theme};
+use super::api::{Client, Operation, Reply, ResponseFormat, Status, Summary, View};
+use super::{Tab, conversation, model_picker::ModelPicker, notice::Notice, setup, theme};
 use agent_launcher::{Config, Launcher};
 use anyhow::Result;
 use eframe::egui::{self, Align, Context, Frame, Layout, Margin, ScrollArea, TextEdit, Ui, vec2};
@@ -57,7 +57,7 @@ pub struct Sessions {
     opening_editor: bool,
     refresh: Option<Instant>,
     error: Option<String>,
-    load_error: Option<String>,
+    load_error: Option<anyhow::Error>,
     stale: bool,
     rows: Vec<Summary>,
     selected: Option<Uuid>,
@@ -87,6 +87,11 @@ impl Sessions {
     }
     pub fn writing(&self) -> bool {
         self.writing
+    }
+    fn refresh_paused(&self) -> bool {
+        self.load_error
+            .as_ref()
+            .is_some_and(|e| e.is::<ResponseFormat>())
     }
     fn refresh_now(&mut self) {
         self.refresh = None;
@@ -188,17 +193,21 @@ impl Sessions {
         });
     }
 
-    fn failed(&mut self, message: String) {
+    fn invalidate(&mut self) {
         self.queued = None;
         self.stale = true;
-        // Reconcile with a read. Leave an ambiguous write visible until dismissed.
-        self.error = Some(message);
-        self.refresh = Some(Instant::now() + Duration::from_secs(2));
         if self.create {
-            // Reconcile the list before allowing another creation attempt.
+            // Keep the draft title, but let the user recover before creating a session.
             self.create = false;
             self.close_search();
         }
+    }
+
+    fn failed(&mut self, message: String) {
+        self.invalidate();
+        // Reconcile with a read. Leave an ambiguous write visible until dismissed.
+        self.error = Some(message);
+        self.refresh = Some(Instant::now() + Duration::from_secs(2));
     }
 
     fn replace_view(&mut self, mut view: Box<View>) {
@@ -284,9 +293,15 @@ impl Sessions {
                 files.next_list = Some(Instant::now() + Duration::from_secs(5));
                 match done.result {
                     Ok(Reply::Preview(content)) => files.preview = Some(content),
-                    Ok(Reply::Downloaded) => files.saved = true,
-                    Ok(Reply::Files(listing)) => files.listing = listing,
-                    Err(e) => files.error = Some(e.to_string()),
+                    Ok(Reply::Downloaded) => files.transfer.success("ファイルを保存しました。"),
+                    Ok(Reply::Files(listing)) => {
+                        files.listing = listing;
+                        files.load_error = None;
+                    }
+                    Err(e) if matches!(done.op, Operation::Transfer(_)) => {
+                        files.transfer = super::notice::Feedback::Error(e.to_string());
+                    }
+                    Err(e) => files.load_error = Some(e.to_string()),
                     _ => unreachable!(),
                 }
             }
@@ -295,15 +310,21 @@ impl Sessions {
         if !matches!(done.op, Operation::Models | Operation::Model(_)) {
             self.refresh = None;
         }
-        if !matches!(done.op, Operation::Refresh) {
+        if !matches!(
+            done.op,
+            Operation::Refresh | Operation::Models | Operation::Older(_)
+        ) {
             self.error = None;
         }
         match done.result {
             Err(err) if matches!(done.op, Operation::Refresh) => {
-                self.queued = None;
-                self.stale = true;
-                self.load_error = Some(err.to_string());
-                self.refresh = Some(Instant::now() + Duration::from_secs(3));
+                self.invalidate();
+                self.load_error = Some(err);
+                if self.refresh_paused() {
+                    self.events = None;
+                } else {
+                    self.refresh = Some(Instant::now() + Duration::from_secs(3));
+                }
             }
             Ok(Reply::Workspace(_)) => {}
             Err(err) if matches!(done.op, Operation::Editor) => {
@@ -596,7 +617,14 @@ impl Sessions {
         None
     }
 
-    pub fn show(&mut self, ui: &mut Ui, config: &Config, interactive: bool, sidebar_visible: bool) {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        config: &Config,
+        interactive: bool,
+        sidebar_visible: bool,
+        reconnecting: bool,
+    ) {
         if self.pending.is_none()
             && let Some(op) = self.queued.take()
         {
@@ -619,7 +647,7 @@ impl Sessions {
             ));
             self.reconnect_at = None;
         }
-        if interactive && !self.modal() && self.pending.is_none() {
+        if interactive && !self.modal() && self.pending.is_none() && !self.refresh_paused() {
             let wait = self.refresh.map_or(Duration::ZERO, |t| {
                 t.saturating_duration_since(Instant::now())
             });
@@ -634,24 +662,24 @@ impl Sessions {
             && interactive
             && (!self.modal() || self.create);
         let mut op = None;
-        if !self.create && (self.error.is_some() || self.load_error.is_some()) {
-            Frame::NONE
-                .inner_margin(Margin::symmetric(theme::GUTTER, 8))
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if let Some(err) = &self.error {
-                            ui.colored_label(ui.visuals().error_fg_color, err);
-                            if theme::icon(ui, theme::Icon::Close, "エラーを閉じる").clicked()
-                            {
-                                self.error = None;
-                            }
-                        } else if let Some(err) = &self.load_error {
-                            ui.spinner();
-                            ui.colored_label(ui.visuals().error_fg_color, err);
-                        }
-                    });
-                });
-        }
+        let load_message = self.load_error.as_ref().map(ToString::to_string);
+        let notice = match (&self.error, load_message.as_deref()) {
+            _ if self.create => None,
+            (_, Some(message)) if self.refresh_paused() => Some(Notice::Retry(message)),
+            (Some(error), _) => Some(Notice::Dismissible(error)),
+            (_, Some(message)) => Some(Notice::Reconnecting(message)),
+            _ => reconnecting.then_some(Notice::Reconnecting("VM に再接続しています…")),
+        };
+        let mut clicked = false;
+        let mut show_notice = |ui: &mut Ui| {
+            if let Some(notice) = notice {
+                clicked = if self.view.is_some() {
+                    notice.footer(ui, "session-notice")
+                } else {
+                    notice.show(ui)
+                };
+            }
+        };
         if let Some(view) = self.view.as_ref() {
             self.images.begin(
                 ui.ctx(),
@@ -665,6 +693,9 @@ impl Sessions {
             let width = ui.available_width();
             let mut close = false;
             let mut body = |ui: &mut Ui| {
+                if only_files {
+                    show_notice(ui);
+                }
                 (close, op) = files.show(
                     ui,
                     free && !self.stale,
@@ -725,6 +756,7 @@ impl Sessions {
                                     },
                                     &mut self.images,
                                     (!sidebar_visible).then_some(&mut expand),
+                                    &mut show_notice,
                                 ) {
                                     op = Some(action);
                                 }
@@ -737,11 +769,12 @@ impl Sessions {
                                     ui.ctx().request_discard("Expand sidebar");
                                 }
                             });
-                        } else if !self.create && self.error.is_none() && self.load_error.is_none()
-                        {
+                        } else if !self.create {
                             ui.add_space((ui.available_height() * 0.38).max(0.));
                             ui.vertical_centered(|ui| {
-                                if self.selected.is_some() || !self.loaded {
+                                if notice.is_some() {
+                                    show_notice(ui);
+                                } else if self.selected.is_some() || !self.loaded {
                                     ui.spinner();
                                     ui.label("読み込み中…");
                                 } else if self.rows.is_empty() {
@@ -764,6 +797,17 @@ impl Sessions {
                         }
                     });
                 });
+        }
+        if clicked {
+            match notice {
+                Some(Notice::Dismissible(_)) => self.error = None,
+                Some(Notice::Retry(_)) => {
+                    self.load_error = None;
+                    self.refresh = None;
+                }
+                _ => unreachable!(),
+            }
+            ui.ctx().request_repaint();
         }
         self.images.fetch(ui.ctx(), config);
         if let Some(files) = &self.files
@@ -797,7 +841,7 @@ impl Sessions {
                     });
                 });
                 if self.create {
-                    op = new_session(ui, free, &mut self.title);
+                    op = new_session(ui, free && !self.stale, &mut self.title);
                 }
             });
             if dialog.should_close() && free {
@@ -925,6 +969,93 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_an_incompatible_refresh_waits_for_manual_recovery() {
+        let config = serde_json::from_value(serde_json::json!({
+            "ID":"0".repeat(32),"Arch":"x86_64","CPUs":4,"MemoryMiB":8192,"Port":8080
+        }))
+        .unwrap();
+        let id = Uuid::new_v4();
+        let mut sessions = Sessions::default();
+        sessions.select(Some(id));
+        sessions.drafts.entry(id).or_default().instruction = "unsent".into();
+        for (err, pause) in [
+            (anyhow::anyhow!("offline"), false),
+            (
+                anyhow::anyhow!("incompatible").context(ResponseFormat),
+                true,
+            ),
+        ] {
+            let (tx, rx) = mpsc::channel();
+            sessions.pending = Some(rx);
+            sessions.create = true;
+            sessions.title = "unsent title".into();
+            sessions.queued = Some(Operation::Create(sessions.title.clone()));
+            tx.send(Completion {
+                client: Client::new(&config),
+                op: Operation::Refresh,
+                selected: Some(id),
+                result: Err(err),
+            })
+            .unwrap();
+            sessions.poll();
+            assert!(sessions.queued.is_none() && sessions.stale && !sessions.create);
+            assert_eq!(sessions.title, "unsent title");
+            assert_eq!(sessions.refresh_paused(), pause);
+            assert_eq!(sessions.refresh.is_none(), pause);
+        }
+        // An interrupted write remains visible after retrying the incompatible read.
+        sessions.error = Some("Check the previous send".into());
+        let ctx = Context::default();
+        theme::style(&ctx);
+        let frame = |sessions: &mut Sessions, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(396., 440.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| sessions.show(ui, &config, true, false, false),
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .find_map(|s| match s.shape {
+                    egui::Shape::Rect(r)
+                        if r.fill == ctx.global_style().visuals.text_edit_bg_color() =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let bounds = frame(&mut sessions, vec![]);
+        assert!(!sessions.pending() && sessions.can_navigate());
+        assert!(bounds.left() >= 0. && bounds.right() <= 396.);
+        let pos = bounds.right_center() - vec2(4. + theme::CONTROL / 2., 0.);
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut sessions,
+            vec![egui::Event::PointerMoved(pos), click(true)],
+        );
+        frame(&mut sessions, vec![click(false)]);
+        assert!(!sessions.refresh_paused() && sessions.refresh.is_none());
+        assert!(sessions.pending.is_none() && sessions.queued.is_none());
+        assert_eq!(sessions.error.as_deref(), Some("Check the previous send"));
+        assert_eq!(sessions.selected, Some(id));
+        assert_eq!(sessions.drafts[&id].instruction, "unsent");
+    }
+
+    #[test]
     fn a_probe_keeps_the_session_and_unsaved_edits_until_a_confirmed_stop() {
         use crate::{App, Overview, Tab};
         let mut app = App::state();
@@ -1010,7 +1141,7 @@ mod tests {
             app.sessions.view=Some(serde_json::from_value(serde_json::json!({
                 "conversation":{"id":id,"title":"Reader","detail":"","status":"idle"},
                 "usage":crate::api::test_usage(0),
-                "transcript":[],"modelConfigured":false,"pendingInputs":[],"progress":{"compacting":false,"partial":""}
+                "transcript":[],"modelConfigured":true,"pendingInputs":[],"progress":{"compacting":false,"partial":""}
             })).unwrap());
             let mut output = ctx.run_ui(Default::default(), |ui| {
                 app.render(ui);
@@ -1034,7 +1165,16 @@ mod tests {
         app.sessions.view.as_mut().unwrap().transcript.push(serde_json::from_value(serde_json::json!({
             "id":1,"messages":[{"role":"assistant","visibleInTranscript":true,"content":"LeftEdge"}]
         })).unwrap());
-        for width in [680., 1298.] {
+        app.sessions.drafts.get_mut(&id).unwrap().instruction = "unsent".into();
+        let mut previous = None;
+        for (width, error) in [
+            (680., false),
+            (1298., false),
+            (2048., false),
+            (2048., true),
+            (2048., false),
+        ] {
+            app.sessions.error = error.then(|| "Editor failed. ".repeat(20));
             let mut frame = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
@@ -1050,8 +1190,7 @@ mod tests {
                 egui::Shape::Text(t) if t.galley.text() == "LeftEdge" => Some(t.pos.x),
                 _ => None,
             });
-            let available = width - theme::RAIL_WIDTH;
-            let inset = ((available - theme::READING_WIDTH) / 2.).max(theme::GUTTER as f32);
+            let inset = theme::GUTTER as f32;
             assert_eq!(left, Some(theme::RAIL_WIDTH + inset));
             let composer = frame
                 .shapes
@@ -1068,6 +1207,29 @@ mod tests {
                 .expect("composer");
             assert_eq!(composer.left(), left.unwrap());
             assert_eq!(composer.right(), width - inset);
+            if width == 2048. {
+                let send = frame
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Circle(c) if c.radius > theme::CONTROL / 3. => Some(c.center),
+                        _ => None,
+                    })
+                    .expect("send button");
+                let title = frame
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text() == "Reader" => Some(t.pos),
+                        _ => None,
+                    })
+                    .unwrap();
+                assert_eq!(
+                    *previous.get_or_insert((title, composer, send)),
+                    (title, composer, send)
+                );
+                assert_eq!(app.sessions.drafts[&id].instruction, "unsent");
+            }
         }
     }
 
