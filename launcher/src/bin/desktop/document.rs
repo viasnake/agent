@@ -1,3 +1,5 @@
+mod html;
+
 use crate::{
     images::{self, Images},
     theme,
@@ -6,8 +8,22 @@ use eframe::egui::{self, FontId, Frame, Margin, Stroke, TextFormat, Ui, text::La
 use pulldown_cmark::{Alignment, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::{ops::Range, sync::Arc};
 
+const MAX_BLOCKS: usize = 1024;
+const MAX_CELLS: usize = 2048;
+const MAX_COLUMNS: usize = 64;
+const MAX_EVENTS: usize = 16384;
+
+pub(crate) struct Document(Vec<Block>);
+
+impl Document {
+    pub fn markdown(source: &str) -> Option<Self> {
+        parse(source, true).map(Self)
+    }
+}
+
 #[derive(Default)]
 struct Line {
+    heading: bool,
     job: LayoutJob,
     links: Vec<(Range<usize>, Arc<str>)>,
 }
@@ -23,7 +39,7 @@ enum Block {
 #[derive(Default)]
 struct Style {
     compact: bool,
-    bold_face: bool,
+    color: Option<egui::Color32>,
     heading: Option<HeadingLevel>,
     bold: usize,
     italic: usize,
@@ -34,7 +50,19 @@ struct Style {
 }
 
 impl Style {
+    fn bullet(&self, line: &mut Line, lists: &mut [Option<u64>]) {
+        let mut marker = "　".repeat(lists.len().saturating_sub(1).min(8));
+        if let Some(Some(n)) = lists.last_mut() {
+            marker.push_str(&format!("{n}.  "));
+            *n = n.saturating_add(1);
+        } else {
+            marker.push_str("•  ");
+        }
+        self.append(line, &marker, false);
+    }
+
     fn append(&self, line: &mut Line, text: &str, code: bool) {
+        line.heading |= self.heading.is_some();
         let strong = self.bold > 0 || self.heading.is_some() || self.header;
         let size = match self.heading {
             Some(HeadingLevel::H1) => 23.,
@@ -45,7 +73,7 @@ impl Style {
         };
         let font_id = if code {
             FontId::monospace(size - 1.)
-        } else if strong && self.bold_face {
+        } else if strong {
             FontId::new(size, theme::bold_family())
         } else {
             FontId::proportional(size)
@@ -61,6 +89,7 @@ impl Style {
         } else {
             theme::TEXT
         };
+        let color = self.color.unwrap_or(color);
         let mut format = TextFormat {
             font_id,
             color,
@@ -95,10 +124,9 @@ fn external(url: &str) -> bool {
     })
 }
 
-fn parse(source: &str, compact: bool, bold_face: bool) -> Vec<Block> {
+fn parse(source: &str, compact: bool) -> Option<Vec<Block>> {
     let mut style = Style {
         compact,
-        bold_face,
         ..Default::default()
     };
     let mut blocks = vec![];
@@ -116,7 +144,13 @@ fn parse(source: &str, compact: bool, bold_face: bool) -> Vec<Block> {
         source,
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
     );
+    let mut total_cells = 0;
+    let mut count = 0;
     while let Some(event) = events.next() {
+        count += 1;
+        if blocks.len() >= MAX_BLOCKS || count > MAX_EVENTS {
+            return None;
+        }
         match event {
             Event::Start(Tag::Strong) => style.bold += 1,
             Event::End(TagEnd::Strong) => style.bold -= 1,
@@ -139,14 +173,7 @@ fn parse(source: &str, compact: bool, bold_face: bool) -> Vec<Block> {
                 lists.pop();
             }
             Event::Start(Tag::Item) => {
-                let mut marker = "　".repeat(lists.len().saturating_sub(1).min(8));
-                if let Some(Some(n)) = lists.last_mut() {
-                    marker.push_str(&format!("{n}.  "));
-                    *n += 1;
-                } else {
-                    marker.push_str("•  ");
-                }
-                style.append(&mut line, &marker, false);
+                style.bullet(&mut line, &mut lists);
             }
             Event::TaskListMarker(done) => {
                 style.append(&mut line, if done { "☑ " } else { "☐ " }, false)
@@ -194,9 +221,18 @@ fn parse(source: &str, compact: bool, bold_face: bool) -> Vec<Block> {
                 flush(&mut blocks, &mut line);
                 blocks.push(Block::Image(dest_url.into_string(), alt));
             }
-            Event::Start(Tag::Table(alignments)) => columns = alignments,
+            Event::Start(Tag::Table(alignments)) => {
+                if alignments.len() > MAX_COLUMNS {
+                    return None;
+                }
+                columns = alignments;
+            }
             Event::Start(Tag::TableHead) => style.header = true,
             Event::End(TagEnd::TableCell) => {
+                total_cells += 1;
+                if total_cells > MAX_CELLS {
+                    return None;
+                }
                 line.job.halign = match columns.get(cells.len()) {
                     Some(Alignment::Right) => egui::Align::RIGHT,
                     Some(Alignment::Center) => egui::Align::Center,
@@ -219,15 +255,23 @@ fn parse(source: &str, compact: bool, bold_face: bool) -> Vec<Block> {
         }
     }
     flush(&mut blocks, &mut line);
-    blocks
+    Some(blocks)
 }
 
 #[derive(Default)]
 struct Markdown;
 
-impl egui::cache::ComputerMut<(&str, bool, bool), Arc<Vec<Block>>> for Markdown {
-    fn compute(&mut self, (source, compact, bold): (&str, bool, bool)) -> Arc<Vec<Block>> {
-        Arc::new(parse(source, compact, bold))
+impl egui::cache::ComputerMut<(&str, bool), Arc<Vec<Block>>> for Markdown {
+    fn compute(&mut self, (source, compact): (&str, bool)) -> Arc<Vec<Block>> {
+        Arc::new(parse(source, compact).unwrap_or_else(|| {
+            let mut line = Line::default();
+            Style {
+                compact,
+                ..Default::default()
+            }
+            .append(&mut line, source, false);
+            vec![Block::Text(line)]
+        }))
     }
 }
 
@@ -251,6 +295,15 @@ impl<'a> Renderer<'a> {
 
     fn line(&mut self, ui: &mut Ui, line: &Line) {
         let mut job = line.job.clone();
+        // Documents can be parsed on the worker before the UI fonts are available.
+        if !self.bold {
+            for section in &mut job.sections {
+                let font = &mut section.format.font_id;
+                if matches!(font.family, egui::FontFamily::Name(_)) {
+                    font.family = egui::FontFamily::Proportional;
+                }
+            }
+        }
         job.wrap.max_width = ui.available_width().max(1.);
         let galley = ui.painter().layout_job(job);
         let response = ui.add(egui::Label::new(galley.clone()).selectable(true));
@@ -286,21 +339,38 @@ impl<'a> Renderer<'a> {
         let blocks = ui.memory_mut(|m| {
             m.caches
                 .cache::<Cache>()
-                .get((source, self.compact, self.bold))
+                .get((source, self.compact))
                 .clone()
         });
+        self.blocks(ui, &blocks);
+    }
+
+    pub fn preview(&mut self, ui: &mut Ui, document: &Document) {
+        if document.0.is_empty() {
+            ui.weak("表示できる本文がありません。");
+        } else {
+            self.blocks(ui, &document.0);
+        }
+    }
+
+    fn blocks(&mut self, ui: &mut Ui, blocks: &[Block]) {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = if self.compact { 4. } else { 6. };
-            for block in blocks.iter() {
+            for (i, block) in blocks.iter().enumerate() {
                 match block {
-                    Block::Text(line) => self.line(ui, line),
+                    Block::Text(line) => {
+                        if i > 0 && line.heading {
+                            ui.add_space(10.);
+                        }
+                        self.line(ui, line);
+                    }
                     Block::Rule => {
                         ui.separator();
                     }
                     Block::Image(url, alt) => self.images.file(ui, url, alt),
                     Block::Code(code) => {
                         Frame::NONE
-                            .fill(theme::SIDEBAR)
+                            .fill(theme::RAIL)
                             .inner_margin(14)
                             .corner_radius(8)
                             .show(ui, |ui| {
@@ -320,9 +390,8 @@ impl<'a> Renderer<'a> {
                     Block::Table(rows) => {
                         let gap = if self.compact { 8. } else { 12. };
                         ui.add_space(gap * 0.5);
-                        let width = ui
-                            .available_width()
-                            .max(rows.first().map_or(0, Vec::len) as f32 * 112.);
+                        let columns = rows.iter().map(Vec::len).max().unwrap_or(0).max(1);
+                        let width = ui.available_width().max(columns as f32 * 112.);
                         egui::ScrollArea::horizontal()
                             .id_salt(ui.next_auto_id())
                             .show(ui, |ui| {
@@ -340,7 +409,7 @@ impl<'a> Renderer<'a> {
                                             rule,
                                         );
                                     }
-                                    ui.columns(cells.len(), |cols| {
+                                    ui.columns(columns, |cols| {
                                         for (col, cell) in cols.iter_mut().zip(cells) {
                                             col.with_layout(
                                                 egui::Layout::top_down(cell.job.halign),
@@ -367,8 +436,7 @@ mod tests {
         let blocks = parse(
             "## 設定\n\nこの**確認できる範囲**です。\n\n- **OS**: Fedora\n- **添付**: `attachments/`",
             false,
-            true,
-        );
+        ).unwrap();
         let Block::Text(sentence) = &blocks[1] else {
             panic!()
         };
@@ -392,8 +460,7 @@ mod tests {
         let blocks = parse(
             "```txt\n**literal** ![not an image](outputs/file.png)\n```\n\n[Web](https://example.org/) [bad](javascript:alert) [file](outputs/report.pdf)\n\n![画像](./outputs/test.png)",
             false,
-            false,
-        );
+        ).unwrap();
         assert!(matches!(&blocks[0], Block::Code(code) if code.starts_with("**literal**")));
         let Block::Text(line) = &blocks[1] else {
             panic!()

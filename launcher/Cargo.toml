@@ -17,7 +17,7 @@ required-features = ["desktop"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:eframe", "dep:image", "dep:pulldown-cmark", "dep:tray-icon", "dep:winreg", "dep:percent-encoding", "dep:rfd", "dep:tungstenite", "dep:vt100"]
+desktop = ["dep:eframe", "dep:csv", "dep:html5gum", "dep:image", "dep:pulldown-cmark", "dep:tray-icon", "dep:winreg", "dep:percent-encoding", "dep:rfd", "dep:tungstenite", "dep:vt100"]
 
 [dependencies]
 anyhow = "1"
@@ -27,6 +27,8 @@ tungstenite = { version = "0.29", default-features = false, features = ["handsha
 vt100 = { version = "0.16", optional = true }
 clap = { version = "4", features = ["derive"] }
 eframe = { version = "0.38", default-features = false, features = ["clipboard", "links", "default_fonts", "system_fonts", "glow", "x11"], optional = true }
+csv = { version = "1.4", optional = true }
+html5gum = { version = "0.9", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"], optional = true }
 pulldown-cmark = { version = "0.13", default-features = false, optional = true }
 flate2 = "1"

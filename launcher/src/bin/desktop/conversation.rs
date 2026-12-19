@@ -1,5 +1,5 @@
 use super::api::{Operation, Status, View};
-use super::{images::Images, markdown::Renderer, setup, theme};
+use super::{document::Renderer, images::Images, setup, theme};
 use eframe::egui::{
     self, Align, Button, Frame, Layout, Margin, RichText, ScrollArea, TextEdit, Ui, vec2,
 };

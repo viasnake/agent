@@ -2,11 +2,11 @@
 
 mod api;
 mod conversation;
+mod document;
 mod events;
 mod files;
 mod images;
 mod login;
-mod markdown;
 mod model_picker;
 mod notice;
 mod sessions;

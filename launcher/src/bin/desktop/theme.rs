@@ -222,6 +222,8 @@ pub enum Icon {
     Close,
     More,
     Download,
+    Source,
+    Preview,
     Send,
     Stop,
     Resume,
@@ -427,6 +429,29 @@ pub fn glyph(paint: &egui::Painter, icon: Icon, center: egui::Pos2, color: Color
             for x in [-6., 0., 6.] {
                 paint.circle_filled(center + vec2(x, 0.), 1.7, color);
             }
+        }
+        Icon::Source => {
+            line(vec2(-5., -5.), vec2(-10., 0.));
+            line(vec2(-10., 0.), vec2(-5., 5.));
+            line(vec2(5., -5.), vec2(10., 0.));
+            line(vec2(10., 0.), vec2(5., 5.));
+            line(vec2(2., -8.), vec2(-2., 8.));
+        }
+        Icon::Preview => {
+            for y in [-1., 1.] {
+                paint.add(egui::epaint::CubicBezierShape::from_points_stroke(
+                    [
+                        center - vec2(10., 0.),
+                        center + vec2(-5., 9. * y),
+                        center + vec2(5., 9. * y),
+                        center + vec2(10., 0.),
+                    ],
+                    false,
+                    Color32::TRANSPARENT,
+                    stroke,
+                ));
+            }
+            paint.circle_stroke(center, 2.8, stroke);
         }
         Icon::Download => {
             line(vec2(0., -8.), vec2(0., 3.));
