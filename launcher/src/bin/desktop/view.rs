@@ -338,6 +338,7 @@ impl App {
             });
         } else if creating {
             ui.weak("システム用 32 GiB、データ用 100 GiB の仮想ディスクを作成します。");
+            ui.weak("QEMU がない場合は、動作確認または VM 作成時に自動でダウンロードします。");
         }
         ui.separator();
         section(ui, "リソース", |ui| {

@@ -262,7 +262,7 @@ export class RemoteMcp {
       server.auth === "oauth"
         ? this.provider(server, `${origin}/oauth/callback`)
         : undefined;
-    const client = new Client({ name: "pi-agent", version: "0.2.0" });
+    const client = new Client({ name: "pi-agent", version: "0.4.0" });
     const transport = new StreamableHTTPClientTransport(new URL(server.url), {
       fetch: boundedFetch,
       authProvider: provider,
