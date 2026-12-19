@@ -56,6 +56,28 @@ fn current(c: &Summary) -> (&str, &str) {
 
 const CATALOG_TTL: Duration = Duration::from_secs(60);
 
+fn selector(label: &str, expandable: bool) -> egui::Button<'static> {
+    let text = egui::RichText::new(label).size(14.);
+    if !expandable {
+        return theme::quiet(text).truncate();
+    }
+    let chevron = egui::Atom::paint(vec2(10., 8.), |ui, args| {
+        let center = args.rect.center();
+        ui.painter().add(egui::Shape::line(
+            vec![
+                center + vec2(-4., -2.),
+                center + vec2(0., 2.),
+                center + vec2(4., -2.),
+            ],
+            egui::Stroke::new(1.5, theme::MUTED),
+        ));
+    });
+    egui::Button::new((text, chevron))
+        .frame_when_inactive(false)
+        .min_size(vec2(0., theme::CONTROL))
+        .truncate()
+}
+
 impl ModelPicker {
     pub fn loaded(&mut self, result: Result<Models, String>) {
         match result {
@@ -187,8 +209,9 @@ impl ModelPicker {
         let response = ui
             .scope(|ui| {
                 ui.set_max_width(width.min(285.));
-                ui.add_enabled(active, theme::quiet(format!("{label}  ▼")).truncate())
+                ui.add_enabled(active, selector(label, true))
                     .on_hover_text(format!("モデル  {label}"))
+                    .on_disabled_hover_text(format!("モデル  {label}"))
             })
             .inner;
         let menu = Popup::menu(&response)
@@ -205,18 +228,13 @@ impl ModelPicker {
             let fixed = self.catalog.as_ref().is_some_and(|(models, t)| {
                 t.elapsed() < CATALOG_TTL && efforts(models, id, model).is_empty()
             });
-            let label = if fixed {
-                name.to_owned()
-            } else {
-                format!("{name}  ▼")
-            };
             let button = ui
-                .add_enabled(active && !fixed, theme::quiet(label).truncate())
+                .add_enabled(active && !fixed, selector(name, !fixed))
                 .on_hover_text("推論強度");
             effort = Some(if fixed {
                 button.on_disabled_hover_text("推論強度を変更できません")
             } else {
-                button
+                button.on_disabled_hover_text(format!("推論強度  {name}"))
             });
         }
         if focus || effort.as_ref().is_some_and(egui::Response::clicked) {

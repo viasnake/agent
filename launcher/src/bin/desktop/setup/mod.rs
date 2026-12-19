@@ -35,16 +35,7 @@ pub(super) fn sidebar(ui: &mut Ui, current: Option<Section>, running: bool) -> O
     let mut target = None;
     ui.spacing_mut().item_spacing.y = 3.;
     let row = |ui: &mut Ui, selected: bool, title: &str| {
-        let button = Button::selectable(
-            selected,
-            egui::RichText::new(title).color(if selected {
-                theme::BLUE
-            } else {
-                ui.visuals().text_color()
-            }),
-        )
-        .min_size(egui::vec2(ui.available_width(), theme::CONTROL));
-        ui.add(button)
+        theme::sidebar_item(ui, true, selected, title, theme::CONTROL)
     };
     egui::Panel::bottom("desktop-link")
         .resizable(false)

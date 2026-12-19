@@ -2,9 +2,7 @@ use super::api::{Client, Operation, Reply, Status, Summary, View};
 use super::{Tab, conversation, model_picker::ModelPicker, setup, theme};
 use agent_launcher::{Config, Launcher};
 use anyhow::Result;
-use eframe::egui::{
-    self, Align, Button, Context, Frame, Layout, Margin, ScrollArea, TextEdit, Ui, vec2,
-};
+use eframe::egui::{self, Align, Context, Frame, Layout, Margin, ScrollArea, TextEdit, Ui, vec2};
 use std::{
     collections::HashMap,
     sync::mpsc,
@@ -391,27 +389,34 @@ impl Sessions {
     }
 
     pub fn list_visible(&mut self, ui: &Ui) -> bool {
-        let narrow = ui.available_width() < 800.;
+        let width = ui.ctx().content_rect().width();
+        let narrow = width < 800.;
         if !self.modal() {
             if self.free()
+                && self.loaded
                 && !self.stale
                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N))
             {
-                self.create = true;
+                if self.rows.is_empty() && self.selected.is_none() {
+                    ui.memory_mut(|m| m.request_focus(egui::Id::unique("session-name")));
+                } else {
+                    self.create = true;
+                }
             }
             if !self.writing
+                && !self.rows.is_empty()
                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F))
             {
                 self.focus_search = true;
                 self.searching = true;
-                if ui.available_width() < 1100. {
+                if width < 1100. {
                     self.files = None;
                 }
                 self.collapsed = false;
                 self.narrow_list = narrow;
             }
         }
-        if self.files.is_some() && ui.available_width() < 1100. {
+        if self.rows.is_empty() || (self.files.is_some() && width < 1100.) {
             return false;
         }
         self.selected.is_none()
@@ -463,7 +468,7 @@ impl Sessions {
                 ui.add_enabled_ui(free && !self.stale, |ui| {
                     if theme::icon(
                         ui,
-                        theme::Icon::Add,
+                        theme::Icon::Compose,
                         if cfg!(target_os = "macos") {
                             "新しいセッション  Command + N"
                         } else {
@@ -503,7 +508,7 @@ impl Sessions {
             ui.weak("一致するセッションがありません");
         }
         ui.spacing_mut().item_spacing.y = 3.;
-        let height = 41.;
+        let height = 38.;
         let mut list = ScrollArea::vertical()
             .id_salt("list")
             .auto_shrink([false, false]);
@@ -732,18 +737,21 @@ impl Sessions {
                                     ui.ctx().request_discard("Expand sidebar");
                                 }
                             });
-                        } else if self.error.is_none() && self.load_error.is_none() {
+                        } else if !self.create && self.error.is_none() && self.load_error.is_none()
+                        {
                             ui.add_space((ui.available_height() * 0.38).max(0.));
                             ui.vertical_centered(|ui| {
                                 if self.selected.is_some() || !self.loaded {
                                     ui.spinner();
                                     ui.label("読み込み中…");
                                 } else if self.rows.is_empty() {
-                                    if theme::primary(ui, !self.stale, "セッションを作成").clicked()
+                                    ui.label(theme::heading(ui, "新しいセッション", 22.));
+                                    ui.add_space(8.);
+                                    op = new_session(ui, free && !self.stale, &mut self.title);
+                                    if ui
+                                        .add_enabled(free, theme::quiet("モデル接続を設定"))
+                                        .clicked()
                                     {
-                                        self.create = true;
-                                    }
-                                    if ui.add(theme::quiet("モデル接続を設定")).clicked() {
                                         op = Some(Operation::Configure(
                                             setup::Section::Models,
                                             None,
@@ -773,38 +781,28 @@ impl Sessions {
         }
         if self.create {
             let dialog = theme::modal(ui.ctx(), "new").show(ui.ctx(), |ui| {
-                ui.set_width(340.);
-                ui.heading("セッションを作成");
-                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let title = ui.add_enabled(
-                    free,
-                    TextEdit::singleline(&mut self.title)
-                        .hint_text("セッション名")
-                        .char_limit(200)
-                        .desired_width(f32::INFINITY),
-                );
-                let submit = enter && title.lost_focus();
-                if free
-                    && !submit
-                    && ui.memory(|m| m.focused().is_none())
-                    && !ui.input(|i| i.pointer.any_click())
-                {
-                    title.request_focus();
-                }
-                ui.add_space(3.);
+                ui.set_width(360.);
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(free, Button::new("キャンセル")).clicked() {
-                        self.create = false;
-                    }
-                    let name = self.title.trim();
-                    let valid = free && !name.is_empty();
-                    if theme::primary(ui, valid, "作成").clicked() || (valid && submit) {
-                        op = Some(Operation::Create(name.to_owned()));
-                    }
+                    theme::title(ui, "新しいセッション");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_enabled_ui(free, |ui| {
+                                theme::icon(ui, theme::Icon::Close, "キャンセル")
+                            })
+                            .inner
+                            .clicked()
+                        {
+                            self.create = false;
+                        }
+                    });
                 });
+                if self.create {
+                    op = new_session(ui, free, &mut self.title);
+                }
             });
             if dialog.should_close() && free {
                 self.create = false;
+                op = None;
             }
         }
         if let Some(term) = &mut self.terminal
@@ -818,6 +816,38 @@ impl Sessions {
     }
 }
 
+fn new_session(ui: &mut Ui, ready: bool, title: &mut String) -> Option<Operation> {
+    let size = vec2(ui.available_width().min(360.), theme::CONTROL);
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        let field = ui.add_enabled(
+            ready,
+            TextEdit::singleline(title)
+                .id(egui::Id::unique("session-name"))
+                .hint_text("セッション名")
+                .char_limit(200)
+                .margin(Margin::symmetric(12, 8))
+                .desired_width(ui.available_width() - theme::CONTROL - ui.spacing().item_spacing.x),
+        );
+        let submit = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if ready
+            && !submit
+            && ui.memory(|m| m.focused().is_none())
+            && !ui.input(|i| i.pointer.any_click())
+        {
+            field.request_focus();
+        }
+        let name = title.trim();
+        let enabled = ready && !name.is_empty();
+        let create = ui
+            .add_enabled_ui(enabled, |ui| {
+                theme::icon(ui, theme::Icon::Send, "セッションを作成  Enter")
+            })
+            .inner;
+        (enabled && (create.clicked() || submit)).then(|| Operation::Create(name.to_owned()))
+    })
+    .inner
+}
+
 fn session_row(
     ui: &mut Ui,
     row: &Summary,
@@ -827,8 +857,7 @@ fn session_row(
     enabled: bool,
     height: f32,
 ) -> bool {
-    let item = Button::selectable(selected, "").min_size(vec2(ui.available_width(), height));
-    let response = ui.add_enabled(enabled, item);
+    let response = theme::sidebar_item(ui, enabled, selected, "", height);
     let (status, color) = conversation::status(ui, row.status, view);
     response.widget_info(|| {
         egui::WidgetInfo::selected(
@@ -845,7 +874,7 @@ fn session_row(
     let rect = response.rect;
     let v = ui.visuals();
     let paint = ui.painter_at(rect);
-    let mut right = rect.right() - 10.;
+    let mut right = rect.right() - 12.;
     let mut note = |label: &str, color| {
         let bounds = paint.text(
             egui::pos2(right, rect.center().y),
@@ -859,28 +888,36 @@ fn session_row(
     if draft {
         note("下書き", v.hyperlink_color);
     }
-    if row.status != Status::Idle || view.is_some_and(|v| v.question().is_some()) {
+    if row.status == Status::Running {
+        paint.circle_filled(egui::pos2(right - 4., rect.center().y), 3.5, color);
+        right -= 16.;
+    } else if row.status != Status::Idle || view.is_some_and(|v| v.question().is_some()) {
         note(status, color);
     }
+    let title_color = if selected || response.hovered() {
+        theme::STRONG
+    } else {
+        theme::TEXT
+    };
     let mut job = egui::text::LayoutJob::simple_singleline(
         row.title.replace(['\r', '\n'], " "),
-        egui::FontId::proportional(14.5),
-        v.text_color(),
+        egui::FontId::proportional(14.),
+        title_color,
     );
-    job.wrap.max_width = right - rect.left() - 10.;
+    job.wrap.max_width = right - rect.left() - 12.;
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     let title = paint.layout_job(job);
-    let origin = rect.left_center() + vec2(10., -title.size().y * 0.5);
-    paint.galley(origin, title, v.text_color());
-    if selected {
-        paint.vline(
-            rect.left() + 1.5,
-            rect.y_range().shrink(8.),
-            egui::Stroke::new(2.5, v.hyperlink_color),
-        );
-    }
-    response.on_hover_text(&row.title).clicked()
+    let origin = rect.left_center() + vec2(12., -title.size().y * 0.5);
+    paint.galley(origin, title, title_color);
+    response
+        .on_hover_ui(|ui| {
+            ui.label(&row.title);
+            if row.status != Status::Idle {
+                ui.colored_label(color, status);
+            }
+        })
+        .clicked()
 }
 
 #[cfg(test)]
@@ -956,6 +993,12 @@ mod tests {
         app.tab = Tab::Sessions;
         app.sessions.selected = Some(id);
         app.sessions.loaded = true;
+        app.sessions.rows.push(
+            serde_json::from_value(serde_json::json!({
+                "id": id, "title": "Reader", "status": "idle", "detail": ""
+            }))
+            .unwrap(),
+        );
         app.sessions.filter = "no match".into();
         app.sessions.refresh = Some(Instant::now() + Duration::from_secs(60));
         let ctx = Context::default();
@@ -1006,28 +1049,100 @@ mod tests {
                 egui::Shape::Text(t) if t.galley.text() == "LeftEdge" => Some(t.pos.x),
                 _ => None,
             });
-            assert_eq!(left, Some(theme::GUTTER as f32));
+            let available = width - theme::RAIL_WIDTH;
+            let inset = ((available - theme::READING_WIDTH) / 2.).max(theme::GUTTER as f32);
+            assert_eq!(left, Some(theme::RAIL_WIDTH + inset));
+            let composer = frame
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r)
+                        if r.fill == ctx.global_style().visuals.text_edit_bg_color()
+                            && r.rect.width() > 300. =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .expect("composer");
+            assert_eq!(composer.left(), left.unwrap());
+            assert_eq!(composer.right(), width - inset);
         }
+    }
+
+    #[test]
+    fn session_name_requires_an_explicit_submit_and_non_empty_text() {
+        let ctx = Context::default();
+        let mut title = String::new();
+        let mut frame = |ready, events| {
+            let mut action = None;
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    action = new_session(ui, ready, &mut title);
+                },
+            )
+            .textures_delta
+            .clear();
+            action
+        };
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        assert!(frame(false, vec![egui::Event::Text("ignored".into()), enter()]).is_none());
+        assert!(frame(true, vec![]).is_none());
+        assert!(frame(true, vec![egui::Event::Text("   ".into()), enter()]).is_none());
+        assert!(frame(true, vec![]).is_none());
+        assert!(frame(true, vec![egui::Event::Text(" Report ".into())]).is_none());
+        assert!(
+            matches!(frame(true, vec![enter()]), Some(Operation::Create(name)) if name == "Report")
+        );
     }
 
     #[test]
     fn selecting_on_a_narrow_window_returns_to_the_conversation() {
         let mut sessions = Sessions::default();
         let ctx = Context::default();
-        let mut output = ctx.run_ui(Default::default(), |ui| {
-            ui.set_width(680.);
-            assert!(sessions.list_visible(ui));
-            sessions.narrow_list = true;
-            sessions.select(Some(Uuid::new_v4()));
-            assert!(!sessions.list_visible(ui));
-            ui.set_width(952.);
-            assert!(sessions.list_visible(ui));
-            sessions.collapsed = true;
-            assert!(!sessions.list_visible(ui));
-            sessions.select(None);
-            assert!(sessions.list_visible(ui));
-        });
-        output.textures_delta.clear();
+        let visible = |sessions: &mut Sessions, width| {
+            let mut result = false;
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(width, 500.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| result = sessions.list_visible(ui),
+            )
+            .textures_delta
+            .clear();
+            result
+        };
+        assert!(!visible(&mut sessions, 680.));
+        let id = Uuid::new_v4();
+        sessions.rows.push(
+            serde_json::from_value(serde_json::json!({
+                "id": id, "title": "Test", "detail": "", "status": "idle"
+            }))
+            .unwrap(),
+        );
+        assert!(visible(&mut sessions, 680.));
+        sessions.narrow_list = true;
+        sessions.select(Some(id));
+        assert!(!visible(&mut sessions, 799.));
+        assert!(visible(&mut sessions, 800.));
+        sessions.collapsed = true;
+        assert!(!visible(&mut sessions, 952.));
+        sessions.select(None);
+        assert!(visible(&mut sessions, 952.));
     }
 
     #[test]

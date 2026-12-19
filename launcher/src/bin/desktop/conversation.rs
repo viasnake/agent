@@ -82,8 +82,10 @@ pub(super) fn show(
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if let Some(expand) = expand {
                     // The toggle occupies the sidebar's inset without widening the conversation.
-                    let origin =
-                        egui::pos2(ui.ctx().content_rect().left() + 12., ui.max_rect().top());
+                    let origin = egui::pos2(
+                        ui.max_rect().left() - theme::GUTTER as f32 + 12.,
+                        ui.max_rect().top(),
+                    );
                     let rect =
                         egui::Rect::from_min_size(origin, vec2(theme::CONTROL, theme::CONTROL));
                     let mut toggle = ui.new_child(egui::UiBuilder::new().max_rect(rect));
@@ -95,11 +97,11 @@ pub(super) fn show(
                     );
                 }
                 ui.add(
-                    egui::Label::new(
-                        RichText::new(c.title.replace(['\r', '\n'], " "))
-                            .strong()
-                            .size(if compact { 16. } else { 18. }),
-                    )
+                    egui::Label::new(theme::heading(
+                        ui,
+                        &c.title.replace(['\r', '\n'], " "),
+                        if compact { 16. } else { 17. },
+                    ))
                     .truncate(),
                 )
                 .on_hover_text(&c.title);
@@ -135,7 +137,10 @@ pub(super) fn show(
             }
         });
     }
-    ui.add_space(if compact || status_row { 6. } else { 16. });
+    ui.add_space(if compact || status_row { 6. } else { 14. });
+    let inset = ((width - theme::READING_WIDTH) * 0.5).max(0.);
+    let column = ui.available_rect_before_wrap().shrink2(vec2(inset, 0.));
+    let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(column));
     egui::Panel::bottom("input")
         .resizable(false)
         .show_separator_line(false)
@@ -273,6 +278,7 @@ fn result_body(ui: &mut Ui, result: &super::api::Post, markdown: &mut Renderer<'
 
 fn body(content: &str, compact: bool) -> egui::Label {
     let text = RichText::new(content)
+        .color(theme::STRONG)
         .size(if compact { 15. } else { 16. })
         .line_height(Some(if compact { 23. } else { 26. }));
     egui::Label::new(text).wrap().selectable(true)
@@ -282,7 +288,7 @@ fn user_message(ui: &mut Ui, content: &str, compact: bool) {
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
         Frame::NONE
             .fill(theme::REQUEST)
-            .corner_radius(16)
+            .corner_radius(18)
             .inner_margin(Margin::symmetric(16, 10))
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width() * 0.85);
@@ -332,15 +338,20 @@ fn composer(
         && ui.memory(|m| m.has_focus(id))
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
     let border = if ui.memory(|m| m.has_focus(id)) {
-        egui::Stroke::new(1.5, ui.visuals().hyperlink_color)
+        egui::Stroke::new(1., ui.visuals().hyperlink_color)
     } else {
         ui.visuals().window_stroke
     };
     Frame::NONE
         .fill(ui.visuals().text_edit_bg_color())
-        .inner_margin(Margin::symmetric(14, 12))
+        .inner_margin(Margin {
+            left: 12,
+            right: 12,
+            top: 15,
+            bottom: 10,
+        })
         .stroke(border)
-        .corner_radius(16)
+        .corner_radius(20)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ScrollArea::vertical()
@@ -352,9 +363,9 @@ fn composer(
                         !writing,
                         TextEdit::multiline(draft)
                             .id(id)
-                            .frame(Frame::NONE)
+                            .frame(Frame::NONE.inner_margin(Margin::symmetric(6, 0)))
                             .font(egui::FontId::proportional(16.))
-                            .desired_rows(if compact { 1 } else { 2 })
+                            .desired_rows(1)
                             .desired_width(f32::INFINITY)
                             .hint_text(placeholder)
                             .char_limit(if answer { 2000 } else { 64000 }),
