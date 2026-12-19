@@ -2,7 +2,11 @@ mod fields;
 mod proposal;
 mod request;
 
-use crate::{Tab, theme};
+use crate::{
+    Tab,
+    notice::{Feedback, Notice},
+    theme,
+};
 use eframe::egui::{self, Align, Button, Context, Layout, RichText, ScrollArea, Ui};
 pub use request::Request;
 use request::Task;
@@ -139,7 +143,7 @@ struct Editor {
     selected: Option<String>,
     choosing_provider: bool,
     error: Option<String>,
-    notice: String,
+    notice: Feedback,
     proposed: Option<Section>,
 }
 
@@ -227,7 +231,7 @@ impl Setup {
                         self.callback.clear();
                         if state == "complete" {
                             self.reload = true;
-                            self.editor.notice = "認証が完了しました。".into();
+                            self.editor.notice.success("認証が完了しました。");
                         } else {
                             self.editor.error = Some(text(&data, "message").into());
                         }
@@ -257,7 +261,7 @@ impl Setup {
                             return;
                         }
                         self.login = Value::Null;
-                        self.editor.notice = "認証が完了しました。".into();
+                        self.editor.notice.success("認証が完了しました。");
                     }
                 }
                 self.reviewed = req.task == Task::Save && self.reviewing();
@@ -266,7 +270,7 @@ impl Setup {
                     self.editor.selected = None;
                 }
                 if req.task == Task::Save || req.task == Task::Memory {
-                    self.editor.notice = "保存しました。".into();
+                    self.editor.notice.success("保存しました。");
                 }
                 if let Some(proposal) = self.proposal.take() {
                     self.apply_proposal(proposal);
@@ -470,13 +474,24 @@ impl Setup {
                         if review && ui.add_enabled(allowed, theme::quiet("編集")).clicked() {
                             self.editor.proposed = None;
                         }
-                    } else if !self.editor.notice.is_empty() {
-                        ui.weak(&self.editor.notice);
                     }
                 }
             });
         });
         ui.separator();
+        if let Some(err) = &self.editor.error {
+            Notice::Error(err).show(ui);
+            if !active
+                && self.dirty()
+                && ui
+                    .add_enabled(allowed, theme::quiet("変更を破棄"))
+                    .clicked()
+            {
+                self.confirm = Some(Confirm::DiscardEdits);
+            }
+        } else if !self.dirty() {
+            self.editor.notice.show(ui);
+        }
         ScrollArea::vertical()
             .id_salt((
                 "setup",
@@ -490,17 +505,6 @@ impl Setup {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 20.;
-                if let Some(err) = &self.editor.error {
-                    ui.colored_label(ui.visuals().error_fg_color, err);
-                    if !active
-                        && self.dirty()
-                        && ui
-                            .add_enabled(allowed, theme::quiet("変更を破棄"))
-                            .clicked()
-                    {
-                        self.confirm = Some(Confirm::DiscardEdits);
-                    }
-                }
                 if active {
                     action = self.login_ui(ui, free).map(Action::Send);
                 } else if !self.editor.draft.is_null() && !self.reload {

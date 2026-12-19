@@ -227,6 +227,17 @@ struct Credentials {
     csrf: String,
 }
 
+#[derive(Debug)]
+pub(super) struct ResponseFormat;
+
+impl std::fmt::Display for ResponseFormat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "Agent の応答形式が一致しません。「仮想マシン」で「通常の更新」をお試しください。",
+        )
+    }
+}
+
 pub struct Client {
     origin: String,
     agent: ureq::Agent,
@@ -407,7 +418,10 @@ impl Client {
     ) -> Result<T> {
         let data = body.as_ref().map(serde_json::to_vec).transpose()?;
         let bytes = self.exchange(method, path, data.as_deref(), false)?;
-        serde_json::from_slice(&bytes).context("Agent の応答形式を確認してください。")
+        match serde_json::from_slice(&bytes) {
+            Err(err) if err.is_data() => Err(anyhow::Error::new(err).context(ResponseFormat)),
+            result => result.context("Agent の応答を読み取れません。"),
+        }
     }
 
     pub(super) fn exchange(
@@ -767,6 +781,39 @@ mod tests {
         assert!(download.execute(&mut client, &session).is_err());
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "edited");
         task.join().unwrap();
+    }
+
+    #[test]
+    fn incompatible_session_snapshot_points_to_a_normal_update_without_writing() {
+        let id = Uuid::new_v4();
+        let conversation = json!({"id":id,"title":"Private session","status":"idle","detail":""});
+        let list = json!({"conversations":[conversation]});
+        let snapshot = json!({
+            "conversation":conversation,"transcript":[],"modelConfigured":false,
+            "progress":{"partial":""},"pendingInputs":0
+        });
+        let (mut client, task) = exchange(vec![
+            (200, json!({"csrf":"b".repeat(64)})),
+            (200, list.clone()),
+            (200, snapshot),
+            (200, list),
+            (
+                200,
+                json!({
+                    "conversation":conversation,"transcript":[],"modelConfigured":false,
+                    "progress":{"partial":"","compacting":false},"pendingInputs":[]
+                }),
+            ),
+        ]);
+        let error = client.execute(Some(id), &Operation::Refresh).err().unwrap();
+        assert!(error.is::<ResponseFormat>());
+        assert!(error.to_string().contains("通常の更新"));
+        assert!(!error.to_string().contains("Private session"));
+        assert!(matches!(
+            client.execute(Some(id), &Operation::Refresh).unwrap(),
+            Reply::Snapshot(_, Some(view)) if view.conversation.id == id
+        ));
+        assert!(task.join().unwrap().is_empty());
     }
 
     #[test]

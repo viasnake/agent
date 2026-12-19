@@ -188,6 +188,33 @@ fn code_path() -> Result<PathBuf> {
     code.context("VS Code が見つかりません。VS Code と Remote - SSH をインストールしてください。")
 }
 
+// The installed controller includes setup and service logs on failure. Only
+// translate complete markers, and never attach the guest output to the UI error.
+fn preparation_error(error: anyhow::Error) -> anyhow::Error {
+    let details = error.to_string();
+    let stage = match details
+        .lines()
+        .find_map(|line| line.strip_prefix("agent-editor:"))
+    {
+        Some("service") => "VM のサービス状態の確認",
+        Some("tools") => "SSH 関連コマンドの確認",
+        Some("work") => "作業ユーザーと通信制限の確認",
+        Some("account") => "接続用アカウントの準備",
+        Some("keys") => "SSH 鍵の準備",
+        Some("sudoers") => "作業ユーザーへの切り替え設定",
+        Some("config") => "SSH サーバーの設定確認",
+        Some("install") => "接続設定の配置",
+        Some("start") => "SSH サービスの起動",
+        Some("host-key") => "SSH ホスト鍵の取得",
+        _ => {
+            return anyhow::anyhow!(
+                "Remote SSH を準備できません。「仮想マシン」のログを確認してください。"
+            );
+        }
+    };
+    anyhow::anyhow!("Remote SSH を準備できません。{stage}に失敗しました。")
+}
+
 impl Launcher {
     pub fn open_workspace(&self, config: &Config, id: uuid::Uuid) -> Result<()> {
         let code = code_path()?;
@@ -201,7 +228,7 @@ impl Launcher {
         host::protect(&root)?;
         let public = identity(&root)?;
         let host_key = control::request(&dir, config, control::Command::Editor(public))
-            .context("VM の Remote SSH を準備できません。仮想マシンのログを確認してください。")?;
+            .map_err(preparation_error)?;
         let alias = format!("agent-{}", config.id);
         profile(&root, &alias, port, &host_key)?;
         let folder = format!("/srv/agent-data/work/conversations/{id}");
@@ -269,6 +296,24 @@ fn editor_command(code: &Path, root: &Path, alias: &str, folder: &str) -> std::p
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preparation_error_only_displays_known_stages() {
+        let error = preparation_error(anyhow::anyhow!(
+            "guest operation failed (hot)\nsecret\nagent-editor:config\nsecret"
+        ));
+        assert!(error.to_string().contains("SSH サーバーの設定確認"));
+        assert!(!format!("{error:#}").contains("secret"));
+        let fallback = preparation_error(anyhow::anyhow!("connection failed")).to_string();
+        for line in [
+            "agent-editor:config secret",
+            "agent-editor:secret",
+            "secret agent-editor:config",
+        ] {
+            let error = preparation_error(anyhow::anyhow!("{line}"));
+            assert_eq!(format!("{error:#}"), fallback);
+        }
+    }
 
     #[test]
     fn endpoint_is_private_to_one_boot_and_never_uses_http() -> Result<()> {

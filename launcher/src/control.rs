@@ -209,6 +209,8 @@ fn exchange(
                 reader.get_mut().get_mut().write_all(archive)?;
                 upload = false;
             }
+            // Only SEND confirms the controller has truncated the previous setup log.
+            (Command::Editor(_), "ERROR") if upload => bail!("guest rejected editor upload"),
             (_, "ERROR") => return Ok(None),
             (_, "MISMATCH") => bail!("incorrect VM instance ID"),
             (_, "INVALID") => bail!("check Fedora Cloud 45, cloud-init, SELinux and data mount"),
@@ -262,7 +264,7 @@ mod tests {
         let public = format!("AAAAC3NzaC1lZDI1NTE5AAAAI{}", "A".repeat(43));
         let request = "0123456789abcdef";
         // Parse the privileged portion without executing it. Substitute a public host key.
-        let run = || {
+        let run = |host_key: &str| {
             std::process::Command::new("bash")
                 .args([
                     "-c",
@@ -270,7 +272,7 @@ mod tests {
                 sudo() {
                     case "$2" in
                         /usr/bin/bash) [[ "$5" == "$PUBLIC" ]] && bash -n ;;
-                        /usr/bin/ssh-keygen) echo "ssh-ed25519 $PUBLIC" ;;
+                        /usr/bin/ssh-keygen) echo "ssh-ed25519 $HOST_KEY" ;;
                         *) return 1 ;;
                     esac
                 }
@@ -283,11 +285,12 @@ mod tests {
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin")
                 .env("PUBLIC", &public)
+                .env("HOST_KEY", host_key)
                 .current_dir(dir.path())
                 .output()
         };
         std::fs::write(&input, format!("{request} {public}\n"))?;
-        let out = run()?;
+        let out = run(&public)?;
         assert!(
             out.status.success(),
             "{}",
@@ -297,12 +300,15 @@ mod tests {
             out.stdout,
             format!("{request} HOSTKEY {public}\n").as_bytes()
         );
+        let out = run("invalid")?;
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert_eq!(out.stderr, b"agent-editor:host-key\n");
         for invalid in [
             format!("{request} {public} extra"),
             format!("invalid {public}"),
         ] {
             std::fs::write(&input, format!("{invalid}\n"))?;
-            let out = run()?;
+            let out = run(&public)?;
             assert!(!out.status.success() && out.stdout.is_empty());
         }
         Ok(())
@@ -315,6 +321,7 @@ mod tests {
         let public = format!("AAAAC3NzaC1lZDI1NTE5AAAAI{}", "A".repeat(43));
         let cmd = Editor(crate::editor::key(&public)?);
         let replies = [
+            ("ERROR\n".to_owned(), false),
             ("SEND\nOK\n".to_owned(), false),
             ("SEND\nHOSTKEY invalid\nOK\n".to_owned(), false),
             (format!("HOSTKEY {public}\nSEND\nOK\n"), false),
