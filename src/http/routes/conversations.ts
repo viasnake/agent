@@ -77,7 +77,6 @@ export function registerConversations(
       .object({
         title: z.string().trim().min(1).max(200).optional(),
         pinned: z.boolean().optional(),
-        archived: z.boolean().optional(),
       })
       .strict()
       .refine((value) => Object.keys(value).length > 0)

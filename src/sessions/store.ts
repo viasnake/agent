@@ -161,23 +161,17 @@ export class SessionStore {
 
   async update(
     id: string,
-    change: { title?: string; pinned?: boolean; archived?: boolean },
+    change: { title?: string; pinned?: boolean },
   ): Promise<Conversation> {
     return this.app.exclusive(async () => {
       this.app.assertHealthy();
-      const current = await this.conversation(id);
-      if (
-        change.archived &&
-        (current.status === "running" || current.status === "stopping")
-      )
-        throw new AppError(409, "停止してからアーカイブしてください");
       await this.app.harness.commit(async (tx) => {
         const record = (await tx.doc(ConversationsDoc)).conversations.find(
-          (item) => item.id === id,
-        )!;
+          (item) => item.id === id && !item.deletedAt,
+        );
+        if (!record) throw new AppError(404, "セッションがありません");
         if (change.title !== undefined) record.title = change.title;
         if (change.pinned !== undefined) record.pinned = change.pinned;
-        if (change.archived !== undefined) record.archived = change.archived;
       }, ctx);
       this.app.notify(id);
       return this.conversation(id);

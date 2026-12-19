@@ -113,8 +113,6 @@ test("explicit editor preparation initializes only the selected session as work"
     assert.equal((await prepare(id, {}, false)).statusCode, 403);
     assert.equal((await prepare(id, { path: "/etc" })).statusCode, 400);
     assert.equal((await prepare(randomUUID())).statusCode, 404);
-    await f.service.sessions.update(other.id, { archived: true });
-    assert.equal((await prepare(other.id)).statusCode, 409);
     assert.equal(
       (await f.service.sessions.conversation(id)).workspaceCreated,
       false,
@@ -359,12 +357,11 @@ test("local automatic session, Host/Origin/CSRF, idempotent requests, attachment
       method: "PATCH",
       url: sessionUrl,
       headers,
-      payload: { title: "  保存する会話  ", pinned: true, archived: true },
+      payload: { title: "  保存する会話  ", pinned: true },
     });
     assert.equal(renamed.statusCode, 200);
     assert.equal(renamed.json().title, "保存する会話");
     assert.equal(renamed.json().pinned, true);
-    assert.equal(renamed.json().archived, true);
     const search = await app.inject({
       url: sessionUrl + "/search?q=create",
       headers,

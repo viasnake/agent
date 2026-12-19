@@ -72,7 +72,6 @@ pub struct Sessions {
     searching: bool,
     focus_search: bool,
     filter: String,
-    archived: bool,
     create: bool,
     title: String,
     picker: ModelPicker,
@@ -103,10 +102,9 @@ impl Sessions {
             ..Self::default()
         };
     }
-    fn clear_filters(&mut self) {
+    fn close_search(&mut self) {
         self.filter.clear();
         self.searching = false;
-        self.archived = false;
     }
 
     fn select(&mut self, id: Option<Uuid>) {
@@ -201,7 +199,7 @@ impl Sessions {
         if self.create {
             // Reconcile the list before allowing another creation attempt.
             self.create = false;
-            self.clear_filters();
+            self.close_search();
         }
     }
 
@@ -368,7 +366,7 @@ impl Sessions {
             }
             Ok(Reply::Created(id)) => {
                 self.title.clear();
-                self.clear_filters();
+                self.close_search();
                 self.create = false;
                 self.select(Some(id));
             }
@@ -382,9 +380,6 @@ impl Sessions {
                         draft.instruction.clear();
                         draft.attachments.clear();
                     }
-                }
-                if matches!(done.op, Operation::Archive(_)) {
-                    self.select(None);
                 }
                 self.stale = true;
             }
@@ -430,7 +425,6 @@ impl Sessions {
 
     pub fn sidebar(&mut self, ui: &mut Ui) {
         let free = self.free();
-        let mut archived = self.archived;
         let mut reset_scroll = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.;
@@ -459,31 +453,11 @@ impl Sessions {
                 if theme::icon(ui, theme::Icon::Close, "検索を閉じる").clicked()
                     || (search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)))
                 {
-                    self.filter.clear();
-                    self.searching = false;
+                    self.close_search();
                 }
                 reset_scroll = search.changed();
                 return;
             }
-            let title = if self.archived {
-                "アーカイブ ▼"
-            } else {
-                "一覧 ▼"
-            };
-            egui::containers::menu::MenuButton::from_button(theme::quiet(
-                egui::RichText::new(title).size(15.).strong(),
-            ))
-            .ui(ui, |ui| {
-                theme::menu(ui);
-                ui.add_enabled_ui(!self.writing, |ui| {
-                    for (value, label) in [(false, "一覧"), (true, "アーカイブ")] {
-                        if ui.selectable_label(self.archived == value, label).clicked() {
-                            archived = value;
-                            ui.close();
-                        }
-                    }
-                });
-            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.;
                 ui.add_enabled_ui(free && !self.stale, |ui| {
@@ -517,29 +491,21 @@ impl Sessions {
                 }
             });
         });
-        if archived != self.archived {
-            self.archived = archived;
-            self.select(None);
-        }
         ui.add_space(8.);
         let needle = self.filter.trim().to_lowercase();
         let mut select = None;
         let rows = self
             .rows
             .iter()
-            .filter(|r| {
-                r.archived == self.archived
-                    && (needle.is_empty() || r.title.to_lowercase().contains(&needle))
-            })
+            .filter(|r| needle.is_empty() || r.title.to_lowercase().contains(&needle))
             .collect::<Vec<_>>();
-        let empty = rows.is_empty();
-        if empty && (!self.filter.is_empty() || self.archived) {
+        if rows.is_empty() && !needle.is_empty() {
             ui.weak("一致するセッションがありません");
         }
         ui.spacing_mut().item_spacing.y = 3.;
         let height = 41.;
         let mut list = ScrollArea::vertical()
-            .id_salt(("list", self.archived))
+            .id_salt("list")
             .auto_shrink([false, false]);
         if reset_scroll {
             list = list.vertical_scroll_offset(0.);
@@ -699,7 +665,6 @@ impl Sessions {
                     free && !self.stale,
                     &mut self.drafts.entry(id).or_default().attachments,
                     &mut self.images,
-                    view.conversation.archived,
                 );
             };
             let frame = Frame::NONE
@@ -783,11 +748,6 @@ impl Sessions {
                                             setup::Section::Models,
                                             None,
                                         ));
-                                    }
-                                } else if self.rows.iter().all(|row| row.archived) && !self.archived
-                                {
-                                    if ui.button("アーカイブを表示").clicked() {
-                                        self.archived = true;
                                     }
                                 } else {
                                     ui.weak("セッションを選択してください");
@@ -1185,14 +1145,13 @@ mod tests {
         let mut sessions = Sessions {
             create: true,
             title: "new session".into(),
-            archived: true,
             filter: "old".into(),
             ..Default::default()
         };
         sessions.failed("timeout".into());
         assert!(sessions.stale && sessions.error.is_some() && !sessions.create);
         assert!(sessions.refresh.is_some() && sessions.queued.is_none());
-        assert!(!sessions.archived && sessions.filter.is_empty());
+        assert!(sessions.filter.is_empty());
         assert_eq!(sessions.title, "new session");
     }
 }

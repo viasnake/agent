@@ -50,9 +50,7 @@ export async function registerFiles(
     z.object({}).strict().parse(request.body);
     return service.exclusive(async () => {
       service.assertHealthy();
-      const conversation = await service.sessions.conversation(id);
-      if (conversation.archived)
-        throw new AppError(409, "セッションを一覧に戻してから開いてください");
+      await service.sessions.conversation(id);
       await service.files.workspace(id);
       return { id };
     });

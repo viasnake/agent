@@ -201,19 +201,42 @@ pub enum Icon {
     Sidebar,
     Search,
     Add,
+    Attachments(usize),
     Close,
-    Folder,
+    More,
     Download,
-    Terminal,
-    Archive,
+    Send,
+    Stop,
+    Resume,
+    Settings,
 }
 
 pub fn icon(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
-    let response = ui.add(quiet("").min_size(vec2(36., 36.)));
+    let primary = matches!(
+        icon,
+        Icon::Send | Icon::Stop | Icon::Resume | Icon::Settings
+    );
+    let button = if primary {
+        Button::new("").corner_radius(CONTROL / 2.)
+    } else {
+        quiet("")
+    };
+    let response = ui.add(button.min_size(vec2(CONTROL, CONTROL)));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     let center = response.rect.center();
     let paint = ui.painter();
-    let stroke = Stroke::new(1.6, ui.style().interact(&response).fg_stroke.color);
+    let color = if primary && ui.is_enabled() {
+        let fill = if matches!(icon, Icon::Stop) {
+            STRONG
+        } else {
+            BLUE
+        };
+        paint.circle_filled(center, CONTROL / 2. - 1., fill);
+        INPUT
+    } else {
+        ui.style().interact(&response).fg_stroke.color
+    };
+    let stroke = Stroke::new(1.6, color);
     let line = |a, b| paint.line_segment([center + a, center + b], stroke);
     match icon {
         Icon::Back => {
@@ -234,26 +257,27 @@ pub fn icon(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
             line(vec2(0., -7.), vec2(0., 7.));
             line(vec2(-7., 0.), vec2(7., 0.));
         }
+        Icon::Attachments(count) => {
+            let page = egui::Rect::from_center_size(center + vec2(1., 1.), vec2(18., 20.));
+            paint.rect_stroke(page, 2., stroke, egui::StrokeKind::Inside);
+            line(vec2(-11., 7.), vec2(-11., -12.));
+            line(vec2(-11., -12.), vec2(6., -12.));
+            paint.text(
+                page.center(),
+                egui::Align2::CENTER_CENTER,
+                count.to_string(),
+                egui::FontId::proportional(12.),
+                color,
+            );
+        }
         Icon::Close => {
             line(vec2(-5., -5.), vec2(5., 5.));
             line(vec2(-5., 5.), vec2(5., -5.));
         }
-        Icon::Folder => {
-            paint.add(egui::Shape::closed_line(
-                [
-                    (-9., -7.),
-                    (-3., -7.),
-                    (0., -4.),
-                    (9., -4.),
-                    (9., 7.),
-                    (-9., 7.),
-                ]
-                .into_iter()
-                .map(|(x, y)| center + vec2(x, y))
-                .collect(),
-                stroke,
-            ));
-            line(vec2(-9., -1.), vec2(9., -1.));
+        Icon::More => {
+            for x in [-6., 0., 6.] {
+                paint.circle_filled(center + vec2(x, 0.), 1.7, color);
+            }
         }
         Icon::Download => {
             line(vec2(0., -8.), vec2(0., 3.));
@@ -263,20 +287,36 @@ pub fn icon(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
             line(vec2(-8., 8.), vec2(8., 8.));
             line(vec2(8., 8.), vec2(8., 4.));
         }
-        Icon::Terminal => {
-            let rect = egui::Rect::from_center_size(center, vec2(20., 16.));
-            paint.rect_stroke(rect, 3, stroke, egui::StrokeKind::Inside);
-            line(vec2(-5., -3.), vec2(-2., 0.));
-            line(vec2(-2., 0.), vec2(-5., 3.));
-            line(vec2(0., 3.), vec2(5., 3.));
+        Icon::Send => {
+            line(vec2(0., 8.), vec2(0., -7.));
+            line(vec2(-7., 0.), vec2(0., -7.));
+            line(vec2(0., -7.), vec2(7., 0.));
         }
-        Icon::Archive => {
-            let lid = egui::Rect::from_center_size(center - vec2(0., 5.5), vec2(19., 5.));
-            paint.rect_stroke(lid, 1, stroke, egui::StrokeKind::Inside);
-            line(vec2(-7., -3.), vec2(-7., 7.));
-            line(vec2(-7., 7.), vec2(7., 7.));
-            line(vec2(7., 7.), vec2(7., -3.));
-            line(vec2(-2.5, 0.5), vec2(2.5, 0.5));
+        Icon::Stop => {
+            paint.rect_filled(
+                egui::Rect::from_center_size(center, vec2(13., 13.)),
+                2,
+                color,
+            );
+        }
+        Icon::Resume => {
+            paint.add(egui::Shape::convex_polygon(
+                vec![
+                    center + vec2(-5., -8.),
+                    center + vec2(8., 0.),
+                    center + vec2(-5., 8.),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        Icon::Settings => {
+            paint.circle_stroke(center, 6.5, stroke);
+            paint.circle_stroke(center, 2.5, stroke);
+            for i in 0..8 {
+                let dir = egui::Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4);
+                line(dir * 6.5, dir * 9.);
+            }
         }
     }
     response.on_hover_text(label)

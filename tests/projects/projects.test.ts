@@ -427,7 +427,7 @@ test("an unsupported release claim returns to the lead and is corrected before d
   assert.equal(p!.status, "delivered");
 });
 
-test("project posts survive paging, retry, steering and reopening; the portfolio excludes archived threads", async () => {
+test("project posts survive paging, retry, steering and reopening", async () => {
   const f = await fixture();
   let service = f.service;
   const key = randomUUID(),
@@ -532,10 +532,9 @@ test("project posts survive paging, retry, steering and reopening; the portfolio
     );
     assert.ok(all.some((p) => p.text === directive && p.revision === 1));
     assert.equal(all.at(-1)?.revision, 2);
-    await service.sessions.update(other.id, { archived: true });
-    const remaining = await service.projects.recentPosts();
-    assert.ok(remaining.length > 0);
-    assert.ok(remaining.every((p) => p.session === id));
+    const recent = await service.projects.recentPosts();
+    assert.ok(recent.some((p) => p.session === id));
+    assert.ok(recent.some((p) => p.session === other.id));
   } finally {
     await service.close();
   }
@@ -944,9 +943,9 @@ test("supplements preserve prior findings but require fresh proposals and versio
   assert.equal(past.question, undefined);
   assert.equal(past.revision, 4);
   assert.equal((await s.projects.dashboard("expired/0")).reset, true);
-  await s.sessions.update(id, { archived: true });
+  await s.sessions.update(id, { pinned: true });
   assert.equal(
-    (await s.projects.dashboard(changed.cursor)).projects[0]?.archived,
+    (await s.projects.dashboard(changed.cursor)).projects[0]?.pinned,
     true,
   );
 });

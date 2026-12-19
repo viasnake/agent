@@ -40,8 +40,6 @@ pub struct Summary {
     pub model_config_id: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
-    #[serde(default)]
-    pub archived: bool,
 }
 
 #[derive(Deserialize)]
@@ -198,7 +196,6 @@ pub enum Operation {
     Stop,
     Resume,
     Model(Value),
-    Archive(bool),
 }
 
 pub enum Reply {
@@ -603,21 +600,19 @@ impl Client {
             }
             _ => {
                 let id = selected.context("セッションを選択してください。")?;
-                let (method, suffix, body) = match op {
-                    Operation::Message(input) => (Method::POST, "/messages", input.clone()),
-                    Operation::Answer(input) => (Method::POST, "/choices", json!({"choice":input})),
-                    Operation::Stop => (Method::POST, "/stop", json!({})),
-                    Operation::Resume => (Method::POST, "/resume", json!({})),
-                    Operation::Archive(value) => (Method::PATCH, "", json!({"archived":value})),
+                let (suffix, body) = match op {
+                    Operation::Message(input) => ("messages", input.clone()),
+                    Operation::Answer(input) => ("choices", json!({"choice":input})),
+                    Operation::Stop => ("stop", json!({})),
+                    Operation::Resume => ("resume", json!({})),
                     _ => unreachable!(),
                 };
-                let path = format!("{LIST}/{id}{suffix}");
-                let _: serde::de::IgnoredAny =
-                    if method == Method::POST && !matches!(op, Operation::Stop) {
-                        self.submit(&path, body)?
-                    } else {
-                        self.send(method, &path, Some(body))?
-                    };
+                let path = format!("{LIST}/{id}/{suffix}");
+                let _: serde::de::IgnoredAny = if matches!(op, Operation::Stop) {
+                    self.send(Method::POST, &path, Some(body))?
+                } else {
+                    self.submit(&path, body)?
+                };
                 Ok(Reply::Changed)
             }
         }

@@ -208,6 +208,8 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
   shutdown before idle-only operations. Keep bytes out of transcripts, logs and history.
 - Keep Pi authoritative. No raw Markdown HTML, remote images, unsafe links,
   client execution or cloud persistence.
+- Use icon buttons for session toolbar and composer actions. Give each control
+  a Japanese tooltip and accessible name. Keep send and stop in the same position.
 - Keep one session list. Prioritize decisions and reviewed results, keep
   evidence expandable and omit tool output from summaries. Preserve scoped drafts,
   subscriptions and reading position. Ignore stale loads. Keep failures in context

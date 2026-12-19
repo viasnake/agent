@@ -412,7 +412,6 @@ ${this.app.config.instructions}${this.app.redact(catalog)}`;
             await detachWork(tx, record.piId, record.status === "interrupted");
           }
           record.status = "running";
-          record.archived = false;
           record.detail = "";
           delete record.interruption;
           record.updatedAt = Date.now();

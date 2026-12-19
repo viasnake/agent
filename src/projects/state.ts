@@ -197,7 +197,6 @@ export function dashboardRow(c: Conversation, p: Readonly<Project>) {
     resultPost: p.delivered ? p.resultPost : undefined,
     completedAt: p.delivered ? p.completedAt : undefined,
     files: p.delivered ? p.files : undefined,
-    archived: !!c.archived,
     pinned: !!c.pinned,
     status,
     revision: p.revision,
