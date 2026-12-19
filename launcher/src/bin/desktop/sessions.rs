@@ -1140,6 +1140,7 @@ mod tests {
             app.check_error = failure.then(|| "offline".into());
             app.sessions.view=Some(serde_json::from_value(serde_json::json!({
                 "conversation":{"id":id,"title":"Reader","detail":"","status":"idle"},
+                "usage":crate::api::test_usage(0),
                 "transcript":[],"modelConfigured":true,"pendingInputs":[],"progress":{"compacting":false,"partial":""}
             })).unwrap());
             let mut output = ctx.run_ui(Default::default(), |ui| {
@@ -1322,15 +1323,16 @@ mod tests {
     fn streaming_preserves_older_pages_and_never_switches_to_a_stale_session() {
         use crate::events::Events;
         let id = Uuid::new_v4();
-        let snapshot = |id: Uuid, status: &str, partial: &str| -> Box<View> {
+        let snapshot = |id: Uuid, status: &str, partial: &str, tokens| -> Box<View> {
             serde_json::from_value(serde_json::json!({
                 "conversation":{"id":id,"title":"Reader","detail":"","status":status},
+                "usage":crate::api::test_usage(tokens),
                 "transcript":[{"id":2,"messages":[]}],"modelConfigured":true,
                 "pendingInputs":[],"progress":{"compacting":false,"partial":partial}
             }))
             .unwrap()
         };
-        let mut original = snapshot(id, "running", "");
+        let mut original = snapshot(id, "running", "", 0);
         original.transcript.push(crate::api::Entry {
             id: 1,
             messages: vec![],
@@ -1342,24 +1344,27 @@ mod tests {
             keep_history: true,
             ..Default::default()
         };
-        for (source, partial) in [(id, "first"), (Uuid::new_v4(), "stale")] {
+        for (source, partial, tokens) in [(id, "first", 1234), (Uuid::new_v4(), "stale", 9999)] {
             sessions.events = Some(Events::buffered(
-                Some(snapshot(source, "running", partial)),
+                Some(snapshot(source, "running", partial, tokens)),
                 false,
             ));
             sessions.poll_events();
             let view = sessions.view.as_ref().unwrap();
             assert_eq!(view.progress.partial, "first");
+            assert_eq!(view.usage.total.total_tokens, 1234);
             assert_eq!(view.transcript.len(), 2);
             assert_eq!(view.cursor.as_deref(), Some("older"));
         }
         sessions.events = Some(Events::buffered(None, true));
         sessions.poll_events();
         assert!(sessions.events.is_none() && sessions.reconnect_at.is_some());
-        sessions.events = Some(Events::buffered(Some(snapshot(id, "idle", "")), true));
+        sessions.events = Some(Events::buffered(Some(snapshot(id, "idle", "", 2345)), true));
         sessions.poll_events();
         assert!(sessions.events.is_none() && sessions.refresh.is_none());
-        assert!(!sessions.view.unwrap().conversation.status.active());
+        let view = sessions.view.unwrap();
+        assert!(!view.conversation.status.active());
+        assert_eq!(view.usage.total.total_tokens, 2345);
     }
 
     #[test]
@@ -1369,6 +1374,7 @@ mod tests {
         let snapshot = |entries: [u64; 2], cursor: &str| {
             serde_json::from_value(serde_json::json!({
                 "conversation":{"id":id,"title":"Reader","detail":"","status":"running"},
+                "usage":crate::api::test_usage(42),
                 "transcript":entries.map(|n|serde_json::json!({"id":n,"messages":[]})),
                 "cursor":cursor,"modelConfigured":true,"pendingInputs":[],
                 "progress":{"compacting":false,"partial":""}

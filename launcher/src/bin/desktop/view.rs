@@ -416,7 +416,7 @@ impl App {
                 self.run(ui.ctx(), Some(Action::Logs), false);
             }
             if ui
-                .add_enabled(free && running, theme::quiet("接続診断を開く"))
+                .add_enabled(free && running, theme::quiet("診断と統計を開く"))
                 .clicked()
             {
                 self.run(ui.ctx(), None, true);

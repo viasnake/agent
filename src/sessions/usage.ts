@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { ProjectEvidenceDoc, type MemberUsage } from "../projects/state.js";
 import { assignmentUsage, WorkDoc, type Work } from "../parallel/state.js";
 import type { Usage } from "@earendil-works/pi-ai";
@@ -29,6 +30,8 @@ export type ActivityRow = UsageTotals & {
   name: string;
   calls: number;
   errors: number;
+  averageDurationMs?: number;
+  lastErrorAt?: number;
   label?: string;
 };
 export type DailyUsage = {
@@ -129,6 +132,7 @@ export async function recordedUsage(
   const models = new Map<string, ActivityRow>();
   const tools = new Map<string, ActivityRow>();
   const days = new Map<string, DailyUsage>();
+  const timedCalls = new Map<ActivityRow, number>();
   function record(
     model: boolean,
     name: string,
@@ -136,10 +140,14 @@ export async function recordedUsage(
     error: boolean,
     usage?: Usage,
     label?: string,
+    durationMs?: number,
   ) {
     let day: DailyUsage | undefined;
+    const dated =
+      Number.isFinite(timestamp) &&
+      Number.isFinite(new Date(timestamp).getTime());
     if (period && dateOf) {
-      if (!Number.isFinite(timestamp)) return;
+      if (!dated) return;
       const date = dateOf.format(timestamp);
       if (date < period.from || date > period.to) return;
       day = days.get(date) ?? {
@@ -160,7 +168,21 @@ export async function recordedUsage(
     };
     if (label && !row.label) row.label = label;
     row.calls++;
-    if (error) row.errors++;
+    if (error) {
+      row.errors++;
+      if (dated)
+        row.lastErrorAt = Math.max(row.lastErrorAt ?? timestamp, timestamp);
+    }
+    if (
+      durationMs !== undefined &&
+      Number.isFinite(durationMs) &&
+      durationMs >= 0
+    ) {
+      const count = (timedCalls.get(row) ?? 0) + 1;
+      timedCalls.set(row, count);
+      const mean = row.averageDurationMs ?? 0;
+      row.averageDurationMs = mean + (durationMs - mean) / count;
+    }
     if (usage) addTotals(row, usageTotals(usage));
     bucket.set(name, row);
     if (day) {
@@ -172,7 +194,9 @@ export async function recordedUsage(
       day.totalTokens += usage?.totalTokens ?? 0;
     }
   }
+  let pages = 0;
   for (const id of conversations) {
+    context.abortSignal?.throwIfAborted();
     for (const a of [
       ...assignmentUsage(
         (await harness.snapshot(WorkDoc, id, context))?.items ?? [],
@@ -186,6 +210,9 @@ export async function recordedUsage(
     let cursor: Cursor | undefined;
     // A fork's own entries come after its ancestor's entries, even after compaction.
     scan: do {
+      // SQLite reads can settle without letting disconnects or deadlines fire.
+      if (context.abortSignal && ++pages % 8 === 0) await setImmediate();
+      context.abortSignal?.throwIfAborted();
       const page = await pi.entries(
         { order: "descending" },
         20,
@@ -216,11 +243,20 @@ export async function recordedUsage(
             d.agentMcpToolLabel;
           label = typeof saved === "string" ? saved : labels.get(name);
         }
-        record(model, name, message.timestamp, error, message.usage, label);
+        record(
+          model,
+          name,
+          message.timestamp,
+          error,
+          message.usage,
+          label,
+          message.durationMs,
+        );
       }
       cursor = page.next;
     } while (cursor);
   }
+  context.abortSignal?.throwIfAborted();
   const total = emptyTotals();
   for (const row of models.values()) addTotals(total, row);
   for (const row of tools.values()) addTotals(total, row);

@@ -197,8 +197,9 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
 ## Desktop and diagnostics
 
 - Keep sessions, settings and the terminal in the desktop app. The browser
-  displays only service health and handles provider authorization. Test the
-  desktop client and service directly.
+  displays read-only service diagnostics and aggregate usage on demand, and
+  handles provider authorization. Keep health probes independent of history
+  reads. Test the desktop client and service directly.
 - No login screen. Require exact loopback Host and Origin, Fetch Metadata,
   Strict cookies and CSRF. Never trust forwarding headers. The guest listens on
   0.0.0.0 behind QEMU's host loopback binding. Retry once only for explicit

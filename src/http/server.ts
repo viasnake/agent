@@ -19,6 +19,7 @@ import { registerConversations } from "./routes/conversations.js";
 import { registerWork } from "./routes/work.js";
 import { registerFiles } from "./routes/files.js";
 import { registerEvents } from "./routes/events.js";
+import { registerDiagnostics } from "./routes/diagnostics.js";
 
 type Session = { csrf: string; expires: number };
 function inputError(error: z.ZodError): string {
@@ -122,7 +123,11 @@ export async function createServer(
     // Count handler completion, not socket lifetime: a client disconnect does
     // not necessarily cancel a settings write or a worker operation.
     if (
-      !(route.url.startsWith("/api/") || route.url.startsWith("/oauth/")) ||
+      !(
+        route.url === "/" ||
+        route.url.startsWith("/api/") ||
+        route.url.startsWith("/oauth/")
+      ) ||
       [
         "/api/session",
         "/api/terminal",
@@ -283,6 +288,6 @@ export async function createServer(
     (token) => (sessions.get(token)?.expires ?? 0) > Date.now(),
     () => closing,
   );
-  app.get("/", async (_request, reply) => reply.redirect("/healthz"));
+  registerDiagnostics(app, service);
   return app;
 }
