@@ -8,6 +8,7 @@ mod images;
 mod login;
 mod markdown;
 mod model_picker;
+mod notice;
 mod sessions;
 mod setup;
 mod terminal;

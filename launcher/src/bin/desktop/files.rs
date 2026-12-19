@@ -1,5 +1,6 @@
 use super::{
     api::{Client, Operation},
+    notice::{Feedback, Notice},
     theme,
 };
 use anyhow::{Context, Result, ensure};
@@ -261,8 +262,8 @@ pub(super) fn pick() -> Option<Operation> {
 #[derive(Default)]
 pub struct Files {
     pub listing: Listing,
-    pub error: Option<String>,
-    pub saved: bool,
+    pub load_error: Option<String>,
+    pub transfer: Feedback,
     pub path: Option<String>,
     pub preview: Option<Preview>,
     pub next_list: Option<Instant>,
@@ -270,18 +271,18 @@ pub struct Files {
 
 impl Files {
     pub fn begin(&mut self, op: &Operation) {
-        if let Operation::Preview(path) = op {
-            self.path = Some(path.clone());
-            self.preview = None;
-        } else if matches!(
-            op,
-            Operation::Files | Operation::Transfer(Transfer::Upload(_))
-        ) {
-            self.path = None;
-            self.preview = None;
+        // Background listings should not dismiss a transfer failure.
+        if matches!(op, Operation::Files) && self.path.is_none() {
+            return;
         }
-        self.saved = false;
-        self.error = None;
+        self.transfer.clear();
+        self.path = match op {
+            Operation::Preview(path) => Some(path.clone()),
+            Operation::Files | Operation::Transfer(Transfer::Upload(_)) => None,
+            _ => return,
+        };
+        self.preview = None;
+        self.load_error = None;
     }
 
     pub fn show(
@@ -329,12 +330,10 @@ impl Files {
             });
         });
         ui.separator();
-        if let Some(error) = &self.error {
-            ui.colored_label(ui.visuals().error_fg_color, error);
+        if let Some(error) = &self.load_error {
+            Notice::Error(error).show(ui);
         }
-        if self.saved {
-            ui.weak("保存しました");
-        }
+        self.transfer.show(ui);
         ScrollArea::vertical()
             .id_salt(("files", &self.path))
             .auto_shrink([false, false])
@@ -346,12 +345,12 @@ impl Files {
                         {
                             op = Some(next);
                         }
-                    } else if self.error.is_none() {
+                    } else if self.load_error.is_none() {
                         ui.spinner();
                     }
                     return;
                 }
-                if self.listing.files.is_empty() && self.error.is_none() {
+                if self.listing.files.is_empty() && self.load_error.is_none() {
                     if self.next_list.is_none() {
                         ui.spinner();
                     } else {
@@ -400,7 +399,7 @@ impl Files {
             op = Some(Operation::Files);
         }
         if free && ui.ctx().input(|i| i.raw.dropped_files.len() > 1) {
-            self.error = Some("ファイルは1つずつ追加してください。".into());
+            self.transfer = Feedback::Error("ファイルは1つずつ追加してください。".into());
         } else if free
             && let Some(path) = ui
                 .ctx()
@@ -464,6 +463,26 @@ mod tests {
             assert!((right - bounds("421 B").right()).abs() < 1.);
             assert!((right - bounds("1.0 KiB").right()).abs() < 1.);
         }
+    }
+
+    #[test]
+    fn refreshing_a_listing_preserves_transfer_failures_and_expires_successes() {
+        let mut files = Files {
+            transfer: Feedback::Error("upload failed".into()),
+            ..Default::default()
+        };
+        files.begin(&Operation::Files);
+        assert!(matches!(files.transfer, Feedback::Error(_)));
+        files.begin(&Operation::Transfer(Transfer::Upload("draft".into())));
+        assert!(matches!(files.transfer, Feedback::None));
+        files.transfer = Feedback::Success("saved", Instant::now());
+        files.begin(&Operation::Files);
+        assert!(matches!(files.transfer, Feedback::Success(..)));
+        egui::Context::default()
+            .run_ui(Default::default(), |ui| files.transfer.show(ui))
+            .textures_delta
+            .clear();
+        assert!(matches!(files.transfer, Feedback::None));
     }
 
     #[test]

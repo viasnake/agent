@@ -83,7 +83,7 @@ impl Setup {
         if self.editor.dirty() {
             self.editor.proposed = Some(self.section);
         } else if is_change(&proposal) {
-            self.editor.notice = "変更はありません".into();
+            self.editor.notice.success("変更はありません");
         }
     }
 

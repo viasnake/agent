@@ -44,14 +44,6 @@ impl App {
         });
     }
 
-    fn connection_issue(&mut self, ui: &mut Ui) {
-        let Some(error) = &self.check_error else {
-            return;
-        };
-        ui.colored_label(ui.visuals().error_fg_color, "再接続中")
-            .on_hover_text(error);
-    }
-
     fn navigation_panel(ui: &Ui) -> egui::Panel {
         egui::Panel::left("navigation")
             .default_size(228.)
@@ -66,23 +58,17 @@ impl App {
 
     fn session_panel(&mut self, ui: &mut Ui) {
         let visible = self.sessions.list_visible(ui);
-        if !visible {
-            self.connection_issue(ui);
-        } else {
-            Self::navigation_panel(ui).show(ui, |ui| {
-                if self.check_error.is_some() {
-                    egui::Panel::bottom("session-connection")
-                        .resizable(false)
-                        .show_separator_line(false)
-                        .frame(Frame::NONE)
-                        .show(ui, |ui| self.connection_issue(ui));
-                }
-                self.sessions.sidebar(ui);
-            });
+        if visible {
+            Self::navigation_panel(ui).show(ui, |ui| self.sessions.sidebar(ui));
         }
         if let Some(config) = self.overview.as_ref().and_then(|v| v.config.as_ref()) {
-            self.sessions
-                .show(ui, config, self.pending.is_none(), visible);
+            self.sessions.show(
+                ui,
+                config,
+                self.pending.is_none(),
+                visible,
+                self.check_error.is_some(),
+            );
         }
     }
 
@@ -263,7 +249,9 @@ impl App {
                 }
             });
         });
-        self.connection_issue(ui);
+        if self.check_error.is_some() {
+            super::notice::Notice::Reconnecting("VM に再接続しています…").show(ui);
+        }
     }
 
     fn vm(&mut self, ui: &mut Ui) {

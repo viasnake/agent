@@ -8,15 +8,24 @@ read -r request key < install/editor-key
 sudo -n /usr/bin/bash -se -- "$key" <<'ROOT'
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin
+# The VM controller records stderr in the setup log. Never log the command or keys.
+report_failure() {
+    if (( $? != 0 )); then printf 'agent-editor:%s\n' "$step" >&2 || :; fi
+}
+step=service
+trap report_failure EXIT
 [[ $(systemctl is-enabled sshd.service || :) == masked ]]
 systemctl is-active --quiet agent.service
+step=tools
 [[ -x /usr/sbin/sshd && -x /usr/bin/ssh-keygen && -x /usr/bin/setpriv ]]
+step=work
 [[ $(cat /run/agent-egress.ready) == "agent-work-egress-v2:$(id -u agent-work)" ]]
 [[ $(getent passwd agent-work | cut -d: -f6) == /srv/agent-data/work/home ]]
 [[ $(id -u agent-work) != 0 && $(id -u agent-work) != "$(id -u agent-control)" ]]
 
 # A locked transport identity has no writable home or access to the data mount.
 # Its only permitted command switches to work before interpreting the SSH command.
+step=account
 login=agent-editor
 home=/home/agent-editor
 if ! getent passwd "$login" >/dev/null; then
@@ -36,11 +45,13 @@ for dir in "$home" "$home/.ssh"; do
     if [[ ! -e $dir && ! -L $dir ]]; then install -d -m 0755 "$dir"; fi
     [[ ! -L $dir && $(stat -c %u:%g:%a "$dir") == 0:0:755 ]]
 done
+step=keys
 stage=$(mktemp -d /run/agent-editor.XXXXXXXX)
-trap 'rm -rf -- "$stage"' EXIT
+trap 'report_failure; rm -rf -- "$stage"' EXIT
 cd "$stage"
 printf 'ssh-ed25519 %s\n' "$1" > authorized_keys
 ssh-keygen -l -f authorized_keys >/dev/null
+step=sudoers
 cat > agent-editor-work <<'WORK'
 #!/bin/sh
 set -eu
@@ -57,7 +68,9 @@ Defaults!/usr/local/libexec/agent-editor-work !pam_session, !use_pty, env_keep +
 agent-editor ALL=(agent-work) NOPASSWD: NOSETENV: /usr/local/libexec/agent-editor-work ""
 SUDO
 visudo -cf sudoers >/dev/null
+step=keys
 if [[ ! -s /etc/ssh/ssh_host_ed25519_key ]]; then ssh-keygen -A; fi
+step=config
 cat > sshd_config <<'SSH'
 Port 22
 AddressFamily inet
@@ -89,6 +102,7 @@ printf 'PermitOpen' >> sshd_config
 printf ' 127.0.0.1:%s' {3940..3999} >> sshd_config
 printf '\n' >> sshd_config
 /usr/sbin/sshd -t -f "$stage/sshd_config"
+step=install
 cat > agent-editor.service <<'UNIT'
 [Unit]
 Description=Agent local editor connection
@@ -118,6 +132,7 @@ publish authorized_keys "$home/.ssh/authorized_keys" 0644
 restorecon -R "$home"
 publish sshd_config /etc/ssh/agent-editor.conf 0600
 publish agent-editor.service /run/systemd/system/agent-editor.service 0644
+step=start
 if (( changed )); then
     systemctl daemon-reload
     systemctl restart agent-editor.service
@@ -127,6 +142,7 @@ fi
 ROOT
 
 # Pin the key supplied by the private serial peer before SSH connects.
+trap 'echo "agent-editor:host-key" >&2' ERR
 read -r type public _ < <(sudo -n /usr/bin/ssh-keygen -y -f /etc/ssh/ssh_host_ed25519_key)
 [[ $type == ssh-ed25519 && $public =~ ^AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$ ]]
 printf '%s HOSTKEY %s\n' "$request" "$public" >&3

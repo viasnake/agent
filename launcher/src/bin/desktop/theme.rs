@@ -21,7 +21,6 @@ const HOVER: Color32 = rgb(0x35383e);
 const SELECTED: Color32 = rgb(0x2b2e33);
 
 pub const RAIL_WIDTH: f32 = 56.;
-pub const READING_WIDTH: f32 = 760.;
 pub const CONTROL: f32 = 36.;
 pub const GUTTER: i8 = 24;
 pub const TOP: i8 = 14;
@@ -215,6 +214,9 @@ pub enum Icon {
     Back,
     Sidebar,
     Search,
+    Retry,
+    Error,
+    Check,
     Add,
     Attachments(usize),
     Close,
@@ -326,7 +328,7 @@ pub fn icon(ui: &mut Ui, icon: Icon, label: &str) -> egui::Response {
     response.on_hover_text(label).on_disabled_hover_text(label)
 }
 
-fn glyph(paint: &egui::Painter, icon: Icon, center: egui::Pos2, color: Color32) {
+pub fn glyph(paint: &egui::Painter, icon: Icon, center: egui::Pos2, color: Color32) {
     let stroke = Stroke::new(1.6, color);
     let line = |a, b| paint.line_segment([center + a, center + b], stroke);
     match icon {
@@ -382,6 +384,23 @@ fn glyph(paint: &egui::Painter, icon: Icon, center: egui::Pos2, color: Color32) 
         Icon::Search => {
             paint.circle_stroke(center - vec2(1.5, 1.5), 6., stroke);
             line(vec2(3., 3.), vec2(8., 8.));
+        }
+        Icon::Error => {
+            paint.circle_stroke(center, 8., stroke);
+            line(vec2(0., -4.), vec2(0., 1.));
+            paint.circle_filled(center + vec2(0., 4.), 1., color);
+        }
+        Icon::Check => {
+            line(vec2(-7., 0.), vec2(-2., 5.));
+            line(vec2(-2., 5.), vec2(7., -5.));
+        }
+        Icon::Retry => {
+            let arc = (0..=24)
+                .map(|i| center + egui::Vec2::angled(0.45 + i as f32 * 0.21) * 8.)
+                .collect();
+            paint.add(egui::Shape::line(arc, stroke));
+            line(vec2(6., -10.), vec2(6., -5.));
+            line(vec2(6., -5.), vec2(1., -5.));
         }
         Icon::Add => {
             line(vec2(0., -7.), vec2(0., 7.));
