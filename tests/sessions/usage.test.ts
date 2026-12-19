@@ -1,8 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import {
+  BACKGROUND_CONTEXT as ctx,
+  withAbortSignal,
+} from "@earendil-works/chord/context";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import {
+  AssistantEntry,
   ToolResultEntry,
   UsageDoc,
   type UsageState,
@@ -198,6 +203,49 @@ test("session usage is read-only, cumulative beyond history pages, persistent an
   }
 });
 
+test("model timing averages only measured calls and uses the latest dated error", async () => {
+  await using f = await fixture();
+  const { id } = await f.service.sessions.create(randomUUID(), "Usage");
+  const pi = await f.service.sessions.piConversation(id);
+  for (const [timestamp, stopReason, durationMs] of [
+    [2000, "aborted", 20],
+    [4000, "stop", 15],
+    [1000, "error", undefined],
+    [1e20, "error", -1],
+  ] as const) {
+    const message = fauxAssistantMessage("", { timestamp, stopReason });
+    if (durationMs !== undefined) message.durationMs = durationMs;
+    await pi.submit(
+      {
+        type: "write",
+        entry: { kind: AssistantEntry.kind, model: [message] },
+      },
+      ctx,
+    );
+  }
+  const [model] = (await f.service.history.usageStatistics({ id }, ctx)).models;
+  assert.ok(model);
+  assert.equal(model.calls, 4);
+  assert.equal(model.errors, 3);
+  assert.equal(model.averageDurationMs, 17.5);
+  assert.equal(model.lastErrorAt, 2000);
+});
+
+test("usage scans yield to cancellation across sessions", async () => {
+  await using f = await fixture();
+  for (let i = 0; i < 10; i++)
+    await f.service.sessions.create(randomUUID(), "Usage");
+  const controller = new AbortController();
+  setImmediate(() => controller.abort());
+  await assert.rejects(
+    f.service.history.usageStatistics(
+      { from: "2026-01-01", to: "2026-01-02", timezone: "UTC" },
+      withAbortSignal(controller.signal, ctx),
+    ),
+    { name: "AbortError" },
+  );
+});
+
 test("period statistics use local dates and count owned tool results across sessions and forks", async () => {
   const f = await fixture();
   try {
@@ -208,6 +256,7 @@ test("period statistics use local dates and count owned tool results across sess
       toolName: string,
       timestamp: string,
       isError = false,
+      durationMs?: number,
     ) {
       await session.submit(
         {
@@ -222,6 +271,7 @@ test("period statistics use local dates and count owned tool results across sess
                 content: [{ type: "text", text: "Sensitive tool output" }],
                 isError,
                 timestamp: Date.parse(timestamp),
+                ...(durationMs === undefined ? {} : { durationMs }),
               },
             ],
             data: { diagnostics: [] },
@@ -231,7 +281,7 @@ test("period statistics use local dates and count owned tool results across sess
       );
     }
     await record(pi, "read", "2026-01-01T14:59:59.999Z");
-    await record(pi, "bash", "2026-01-01T15:00:00.000Z");
+    await record(pi, "bash", "2026-01-01T15:00:00.000Z", false, 0);
     await pi.submit(
       {
         type: "write",
@@ -258,7 +308,7 @@ test("period statistics use local dates and count owned tool results across sess
       "fork",
     );
     const fork = await f.service.sessions.piConversation(branch.id);
-    await record(fork, "bash", "2026-01-02T14:59:59.999Z", true);
+    await record(fork, "bash", "2026-01-02T14:59:59.999Z", true, 15);
     await record(fork, "read", "2026-01-02T15:00:00.000Z");
 
     const range = {
@@ -280,8 +330,16 @@ test("period statistics use local dates and count owned tool results across sess
       all.tools.map(({ name, calls, errors }) => ({ name, calls, errors })),
       [{ name: "bash", calls: 2, errors: 1 }],
     );
+    assert.equal(all.tools[0]?.averageDurationMs, 7.5);
+    assert.equal(
+      all.tools[0]?.lastErrorAt,
+      Date.parse("2026-01-02T14:59:59.999Z"),
+    );
     assert.doesNotMatch(JSON.stringify(all), /Sensitive tool output/);
     const own = await f.service.history.usageStatistics({ id: branch.id }, ctx);
+    assert.equal(own.tools[0]?.averageDurationMs, 15);
+    assert.equal(own.tools[1]?.averageDurationMs, undefined);
+    assert.equal(own.tools[1]?.lastErrorAt, undefined);
     assert.deepEqual(
       own.tools.map(({ name, calls }) => [name, calls]),
       [

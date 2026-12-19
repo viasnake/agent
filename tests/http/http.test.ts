@@ -39,7 +39,7 @@ test("local endpoint configuration rejects public origins and work preview ports
     await rm(directory, { recursive: true });
   }
 });
-test("browsers see only service health and cannot open an API session", async (t) => {
+test("browser diagnostics preserve the health probe and cannot open an API session", async (t) => {
   await using f = await fixture();
   const app = await createServer(f.service);
   const get = (url: string) =>
@@ -48,9 +48,18 @@ test("browsers see only service health and cannot open an API session", async (t
     for (const url of ["/settings", "/sessions", "/terminal", "/app.js"])
       assert.equal((await get(url)).statusCode, 404);
     const root = await get("/");
-    assert.equal(root.statusCode, 302);
-    assert.equal(root.headers.location, "/healthz");
+    assert.equal(root.statusCode, 200);
+    assert.match(root.headers["content-type"]!, /^text\/html/);
+    assert.match(root.body, /正常稼働中/);
+    assert.match(root.body, /使用記録がありません/);
+    assert.equal(root.headers["cache-control"], "no-store");
     assert.equal(root.headers["set-cookie"], undefined);
+    const nonce = root.body.match(/<style nonce="([^"]+)">/)?.[1];
+    assert.ok(nonce);
+    const policy = root.headers["content-security-policy"]!;
+    assert.match(policy, /default-src 'none'; frame-ancestors 'none'/);
+    assert.ok(policy.includes(`style-src 'nonce-${nonce}'`));
+    assert.doesNotMatch(root.body, /<script/i);
     const health = await get("/healthz");
     assert.equal(health.statusCode, 200);
     assert.deepEqual(health.json(), { ok: true });
@@ -60,12 +69,20 @@ test("browsers see only service health and cannot open an API session", async (t
       health.headers["content-security-policy"]!,
       /default-src 'none'/,
     );
-    for (const url of ["/api/session", "/api/conversations"]) {
+    for (const url of [
+      "/api/session",
+      "/api/conversations",
+      "/api/statistics/usage",
+    ]) {
       const blocked = await get(url);
       assert.equal(blocked.statusCode, 403);
       assert.equal(blocked.headers["set-cookie"], undefined);
     }
     t.mock.method(f.service, "healthy", () => false);
+    const unavailable = await get("/");
+    assert.equal(unavailable.statusCode, 503);
+    assert.match(unavailable.body, /サービス異常/);
+    assert.doesNotMatch(unavailable.body, /正常稼働中|使用記録がありません/);
     const offline = await get("/healthz");
     assert.equal(offline.statusCode, 503);
     assert.deepEqual(offline.json(), { ok: false });

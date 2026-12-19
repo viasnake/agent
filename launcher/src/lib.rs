@@ -91,7 +91,7 @@ impl Launcher {
             machine::health(&config).is_some(),
             "診断ページに接続できません。"
         );
-        host::browse(&format!("{}/healthz", config.url())).context("ブラウザーを開けません。")
+        host::browse(&config.url()).context("ブラウザーを開けません。")
     }
 
     pub fn open() -> Result<Self> {
