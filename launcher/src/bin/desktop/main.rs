@@ -59,7 +59,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Agent")
             .with_icon(icon())
-            .with_inner_size([952., 624.])
+            .with_inner_size([1200., 780.])
             .with_min_inner_size([680., 440.]),
         ..Default::default()
     };
