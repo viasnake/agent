@@ -112,9 +112,10 @@ export function transcriptEntries(
     messages: recordedMessages(entry).map(
       ({ message, index: messageIndex }) => {
         const content = output.redact(messageText(message));
+        const visible = isConversationMessage(message);
         return {
           role: message.role,
-          visibleInTranscript: isConversationMessage(message),
+          visibleInTranscript: visible,
           timestamp: message.timestamp,
           ...(message.role === "assistant" && message.model
             ? { model: message.model }
@@ -155,10 +156,8 @@ export function transcriptEntries(
                       ]
                     : [],
                 ),
-          content:
-            message.role === "user"
-              ? content.slice(0, 64000)
-              : content.slice(-16000),
+          // The transcript is authoritative for displayed messages, even after reconnect.
+          content: visible ? content : content.slice(-16000),
         };
       },
     ),

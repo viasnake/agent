@@ -23,8 +23,49 @@ import {
 } from "../fixtures/support.js";
 import { AgentDoc } from "@earendil-works/pi-durable";
 import { requestDeletion } from "../../src/sessions/deletion.js";
-import { ReceiptDoc } from "../../src/sessions/state.js";
+import { ConversationsDoc, ReceiptDoc } from "../../src/sessions/state.js";
 import type { WorkerRequest } from "../../src/execution/protocol.js";
+
+test("deleting one of 1,000 sessions frees exactly one slot and preserves the other 999", async () => {
+  await using f = await fixture();
+  const { service } = f;
+  const { sessions } = service;
+  const first = await sessions.create(randomUUID(), "keep");
+  const template = await sessions.conversation(first.id);
+  // Seed real Pi conversations without rewriting the full index for each one.
+  await service.harness.commit(async (tx) => {
+    const { conversations } = await tx.doc(ConversationsDoc);
+    for (let i = 1; i < 999; i++) {
+      const pi = await tx.createConversation({
+        ownership: { kind: "ownerless" },
+      });
+      conversations.push({
+        ...template,
+        id: randomUUID(),
+        piId: pi.id,
+        title: `keep ${i}`,
+      });
+    }
+  }, ctx);
+  const survivors = await sessions.list();
+  const target = await sessions.create(randomUUID(), "delete");
+  const request = randomUUID();
+  const replace = () => sessions.create(request, "replacement");
+  await assert.rejects(replace(), { statusCode: 413 });
+
+  await service.deleteConversation(target.id);
+  const replacement = await replace();
+  const current = await sessions.list();
+  assert.equal(current.length, 1000);
+  assert.deepEqual(
+    current.filter((item) => item.id !== replacement.id),
+    survivors,
+  );
+  await assert.rejects(sessions.conversation(target.id), { statusCode: 404 });
+  await assert.rejects(sessions.create(randomUUID(), "overflow"), {
+    statusCode: 413,
+  });
+});
 
 test("service termination ignores deletion reopens and settles on normal close", async () => {
   const f = await fixture([answer("still usable")]);

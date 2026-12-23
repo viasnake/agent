@@ -3,6 +3,12 @@ import { ProjectDoc, ProjectEvidenceDoc, type Intent } from "./state.js";
 import { appendPost } from "./timeline.js";
 import { AppError } from "../security.js";
 
+// Allow two UTF-16 units per user character, up to 20 JSON-escaped paths
+// of 240 units each, and a clarification. Drop older context first.
+export function recentDirective(text: string) {
+  return text.slice(-160_000).toWellFormed();
+}
+
 // The timeline belongs to the session. Only the request that started work
 // can continue it through a decision or an explicit resume.
 export async function continueWork(
@@ -19,7 +25,7 @@ export async function continueWork(
       text,
       questionId,
     });
-    p.instruction = (p.instruction.slice(0, 62000) + "\n" + text).slice(-64000);
+    p.instruction = recentDirective(p.instruction + "\n" + text);
   } else
     await appendPost(tx, piId, p, {
       kind: "resume",
@@ -83,7 +89,7 @@ export async function beginWork(
     if (reports.length) p.previousWork = reports;
   } else delete p.previousWork;
   p.revision = revision;
-  const directive = text.slice(0, 64000);
+  const directive = recentDirective(text);
   await appendPost(tx, piId, p, {
     kind: "directive",
     intent,
@@ -92,7 +98,7 @@ export async function beginWork(
   });
   if (!p.brief || intent === "new") p.brief = directive;
   p.instruction = supplement
-    ? (p.instruction + "\n" + directive).slice(-64000)
+    ? recentDirective(p.instruction + "\n" + directive)
     : directive;
   delete p.resultPost;
   delete p.completedAt;

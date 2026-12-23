@@ -42,6 +42,8 @@ jobs:
           changed launcher launcher
           changed app src tests ':!tests/installer' package.json package-lock.json 'tsconfig*.json' build.mjs .node-version
           changed installer install tests/installer
+          changed desktop src/app.ts src/sessions src/http/routes/conversations.ts src/http/routes/events.ts tests/fixtures/desktop.ts launcher/src/bin/desktop
+          changed admission src/app.ts src/sessions/admission.ts src/sessions/lifecycle.ts
       - name: Check launcher
         if: steps.scope.outputs.launcher == 'true'
         working-directory: launcher
@@ -61,15 +63,16 @@ jobs:
             cargo check --locked --target "$target"
           done
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: github.event_name == 'workflow_dispatch' || steps.scope.outputs.app == 'true'
+        if: github.event_name == 'workflow_dispatch' || steps.scope.outputs.app == 'true' || steps.scope.outputs.desktop == 'true'
         with:
           node-version-file: .node-version
           cache: npm
+      - name: Install application dependencies
+        if: steps.scope.outputs.app == 'true' || steps.scope.outputs.desktop == 'true'
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Check application
-        if: steps.scope.outputs.app == 'true'
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm run check
+        if: steps.scope.outputs.app == 'true' && steps.scope.outputs.desktop != 'true'
+        run: npm run check
       - name: Build the application from the launcher archive
         if: github.event_name == 'workflow_dispatch'
         run: |
@@ -83,6 +86,14 @@ jobs:
             node dist/src/main.js --help
           )
           mv "$app/node_modules" "$app/dist" .
+      - name: Test the desktop against the service
+        if: github.event_name == 'workflow_dispatch' || steps.scope.outputs.desktop == 'true'
+        run: npm run test:desktop
+      - name: Test session admission, deployment and credential cleanup
+        if: steps.scope.outputs.admission == 'true'
+        run: |
+          node --test --test-concurrency=1 .test-dist/tests/mcp/admission.test.js \
+            .test-dist/tests/config/deploy.test.js .test-dist/tests/credentials/credentials.test.js
       - name: Test isolated egress policy
         if: inputs.egress_kernel == true
         run: |

@@ -11,6 +11,24 @@ import { conversationView } from "../../sessions/state.js";
 import type { AgentService } from "../../app.js";
 import { identifier, requestId } from "../schema.js";
 
+// Match egui's Unicode scalar count, including for supplementary characters.
+const maxMessageChars = 64_000;
+const messageText = z
+  .string()
+  .min(1)
+  .superRefine((text, ctx) => {
+    if (!text.isWellFormed()) ctx.addIssue({ code: "custom" });
+    else if (
+      text.length > maxMessageChars &&
+      [...text].length > maxMessageChars
+    )
+      ctx.addIssue({
+        code: "too_big",
+        origin: "string",
+        maximum: maxMessageChars,
+        inclusive: true,
+      });
+  });
 const transcriptCursor = z.base64url().min(1).max(3000).optional();
 const modelConnectionId = z.union([z.string().uuid(), z.literal(autoModelId)]);
 const modelSelection = z
@@ -127,37 +145,42 @@ export function registerConversations(
       await service.sessions.selectModel(id, modelId, model, effort),
     );
   });
-  app.post("/api/conversations/:id/messages", async (request, reply) => {
-    const { id } = identifier.parse(request.params),
-      body = z
-        .object({
-          requestId,
-          text: z.string().min(1).max(64000),
-          replacesQuestion: z.number().int().positive().optional(),
-          attachments: z.array(z.string().max(240)).max(20).default([]),
-          source: z
-            .object({
-              sessionId: z.string().uuid(),
-              entryId: z.number().int().positive(),
-            })
-            .strict()
-            .optional(),
-        })
-        .strict()
-        .parse(request.body);
-    return reply
-      .code(202)
-      .send(
-        await service.admission.send(
-          id,
-          body.requestId,
-          body.text,
-          false,
-          body.attachments,
-          { source: body.source, replacesQuestion: body.replacesQuestion },
-        ),
-      );
-  });
+  // Allow escaped surrogate pairs, plus attachment names and metadata.
+  app.post(
+    "/api/conversations/:id/messages",
+    { bodyLimit: 12 * maxMessageChars + 32 * 1024 },
+    async (request, reply) => {
+      const { id } = identifier.parse(request.params),
+        body = z
+          .object({
+            requestId,
+            text: messageText,
+            replacesQuestion: z.number().int().positive().optional(),
+            attachments: z.array(z.string().max(240)).max(20).default([]),
+            source: z
+              .object({
+                sessionId: z.string().uuid(),
+                entryId: z.number().int().positive(),
+              })
+              .strict()
+              .optional(),
+          })
+          .strict()
+          .parse(request.body);
+      return reply
+        .code(202)
+        .send(
+          await service.admission.send(
+            id,
+            body.requestId,
+            body.text,
+            false,
+            body.attachments,
+            { source: body.source, replacesQuestion: body.replacesQuestion },
+          ),
+        );
+    },
+  );
   app.post("/api/conversations/:id/choices", async (request, reply) => {
     const { id } = identifier.parse(request.params);
     const { requestId: key, choice } = z

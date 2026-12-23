@@ -12,6 +12,7 @@
     "build": "node build.mjs --clean && tsc -p tsconfig.build.json && node build.mjs",
     "check": "tsc --noEmit",
     "test": "node build.mjs --prepare-tests && tsc -p tsconfig.test.json && node --test --test-concurrency=1 .test-dist/tests/*/*.test.js",
+    "test:desktop": "node build.mjs --prepare-tests && tsc -p tsconfig.test.json && cargo test --locked --manifest-path launcher/Cargo.toml --bin agent-gui desktop_contract -- --ignored",
     "test:guest": "node tests/guest.mjs",
     "test:live": "node tests/live.mjs",
     "verify": "npm run format:check && npm run check && npm run build && npm run test:install && npm test && node dist/src/main.js --help",

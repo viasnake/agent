@@ -576,6 +576,74 @@ test("OAuth uses PKCE and browser-bound one-time state, refreshes, reauthenticat
     await remote.close();
   }
 });
+test(
+  "concurrent MCP discovery shares rotating OAuth credentials and a queued request can stop",
+  { timeout: 15000 },
+  async () => {
+    const remote = await remoteFixture();
+    try {
+      await using f = await fixture([], { remote: remote.options });
+      const { service } = f;
+      const config = remoteConfig(`${remote.origin}/oauth`, "oauth");
+      const other = remoteConfig(`${remote.origin}/public`);
+      await service.saveSettings({ ...input(service), mcp: [config, other] });
+      const origin = service.config.server.origins[0]!;
+      const host = new URL(origin).host;
+      const ticket = await service.remote.begin(
+        service.mcp.server(config.id),
+        origin,
+      );
+      const { binding, url } = service.remote.handoff(ticket, host);
+      const redirect = await remote.fetch(url);
+      const query = new URL(redirect.headers.get("location")!).searchParams;
+      await service.remote.finish(
+        query.get("state")!,
+        query.get("code")!,
+        binding,
+        host,
+      );
+      const server = service.mcp.server(config.id);
+      const list = (signal?: AbortSignal) =>
+        service.remote.list(server, origin, signal);
+      // Every token in this fixture expires in one second and rotates on refresh.
+      const results = await Promise.all([list(), list()]);
+      assert.deepEqual(
+        results.map((tools) => tools[0]?.name),
+        ["greet", "greet"],
+      );
+      assert.equal(remote.counts().refreshes, 2);
+      assert.equal(
+        service.mcp.server(config.id).oauth?.tokens?.refresh_token,
+        remote.secrets()[1],
+      );
+
+      const entered = Promise.withResolvers<void>();
+      const hold = Promise.withResolvers<void>();
+      const active = service.remote.use(server, origin, async () => {
+        entered.resolve();
+        await hold.promise;
+      });
+      try {
+        await entered.promise;
+        const cancel = new AbortController();
+        const queued = list(cancel.signal);
+        cancel.abort();
+        await assert.rejects(queued, { name: "AbortError" });
+        const tools = await service.remote.list(
+          service.mcp.server(other.id),
+          origin,
+        );
+        assert.equal(tools[0]?.name, "greet");
+        assert.equal(remote.counts().refreshes, 3);
+      } finally {
+        hold.resolve();
+        await active;
+      }
+    } finally {
+      await remote.close();
+    }
+  },
+);
 test("credential destination edits and stale OAuth completions cannot restore or transfer secrets", async () => {
   const f = await fixture();
   try {

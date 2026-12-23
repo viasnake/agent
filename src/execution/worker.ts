@@ -131,7 +131,7 @@ export class Worker {
     }
     return path;
   }
-  async bytes(id: string, name: string): Promise<Buffer> {
+  async bytes(id: string, name: string, checkOnly = false): Promise<Buffer> {
     const path = await this.path(id, name),
       handle = await open(
         path,
@@ -142,6 +142,8 @@ export class Worker {
       const before = await handle.stat();
       if (!before.isFile() || before.nlink !== 1 || before.size > fileLimit)
         throw new Error("Expected a bounded regular file");
+      // Validate a selected non-image without copying its contents to control.
+      if (checkOnly) return Buffer.alloc(0);
       const data = Buffer.alloc(before.size);
       let offset = 0;
       while (offset < data.length) {
@@ -679,15 +681,16 @@ export class Worker {
       }
     }
     const name = safeRelative(z.string().parse(args.path));
-    if (op === "read_attachment") {
-      if (!name.startsWith("attachments/")) throw new Error("Attachments only");
-      return { data: (await this.bytes(id, name)).toString("base64") };
-    }
-    if (op === "download") {
-      if (!name.startsWith("outputs/") && !name.startsWith("attachments/"))
-        throw new Error("Only outputs and attachments are downloadable");
+    if (op === "download" || op === "read_attachment") {
+      if (
+        !name.startsWith("attachments/") &&
+        !(op === "download" && name.startsWith("outputs/"))
+      )
+        throw new Error("Invalid transfer path");
       try {
-        return { data: (await this.bytes(id, name)).toString("base64") };
+        const checkOnly = op === "read_attachment" && args.checkOnly === true;
+        const data = await this.bytes(id, name, checkOnly);
+        return checkOnly ? { path: name } : { data: data.toString("base64") };
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
         throw error;

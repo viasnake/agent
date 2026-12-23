@@ -15,6 +15,7 @@ export class SkillManager {
   constructor(
     private readonly app: Pick<
       AgentService,
+      | "admission"
       | "assertHealthy"
       | "busy"
       | "exclusive"
@@ -71,6 +72,7 @@ export class SkillManager {
       allowWrite &&
       !this.pending.has(id) &&
       this.pending.size +
+        this.app.admission.preparingCount +
         [...this.app.runs.values()].filter((run) => run.skillMaintenance)
           .length <
         SKILL_LIMITS.entries &&

@@ -24,12 +24,14 @@ export class SessionFiles {
   constructor(
     private readonly app: Pick<
       AgentService,
+      | "admission"
       | "assertHealthy"
       | "config"
       | "exclusive"
       | "fail"
       | "harness"
       | "notify"
+      | "redact"
       | "runner"
       | "runs"
       | "sessions"
@@ -109,6 +111,7 @@ export class SessionFiles {
       const conversation = await this.app.sessions.conversation(id);
       if (
         this.app.terminalRun ||
+        this.app.admission.preparing(id) ||
         this.app.runs.has(id) ||
         conversation.status === "running" ||
         conversation.status === "stopping"
@@ -184,12 +187,13 @@ export class SessionFiles {
     });
   }
 
-  async inputImages(
+  async inputAttachments(
     id: string,
     attachments: string[],
     sourceRef?: { sessionId: string; entryId: number },
   ) {
     const images: ImageContent[] = [];
+    const paths: string[] = [];
     let imageBytes = 0;
     if (sourceRef) {
       const source = await this.app.sessions.pi(
@@ -226,13 +230,27 @@ export class SessionFiles {
       if (!safeRelative(path).startsWith("attachments/"))
         throw new AppError(400, "添付ファイルを指定してください");
       const mimeType = imageMime(path);
-      if (!mimeType) continue;
-      if (images.length >= maxMessageImages)
+      if (!mimeType && this.app.redact(path) !== path)
+        throw new AppError(
+          400,
+          "秘密情報を含まないファイル名に変更してください",
+        );
+      if (mimeType && images.length >= maxMessageImages)
         throw new AppError(413, "画像は1回に8枚までです");
       const result = await this.app.runner.call(id, "read_attachment", {
         path,
+        checkOnly: !mimeType,
       });
-      const bytes = Buffer.from(result.data ?? "", "base64");
+      if (!mimeType && result.path === path) {
+        paths.push(path);
+        continue;
+      }
+      if (!mimeType || result.data === undefined)
+        throw new AppError(
+          400,
+          "添付ファイルがありません。一覧を確認してください",
+        );
+      const bytes = Buffer.from(result.data, "base64");
       imageBytes += bytes.length;
       if (imageBytes > maxMessageImageBytes)
         throw new AppError(413, "画像の合計は20 MBまでです");
@@ -243,7 +261,7 @@ export class SessionFiles {
         data: bytes.toString("base64"),
       });
     }
-    return images;
+    return { images, paths };
   }
 
   async image(
