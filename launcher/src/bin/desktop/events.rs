@@ -1,4 +1,4 @@
-use crate::api::{Client, View};
+use crate::api::{Client, Progress, View};
 use anyhow::{Result, ensure};
 use eframe::egui::Context;
 use std::{
@@ -12,7 +12,30 @@ use uuid::Uuid;
 #[derive(Default)]
 struct Buffer {
     latest: Option<Box<View>>,
+    progress: Option<Progress>,
     closed: bool,
+}
+
+enum Event {
+    Snapshot(Box<View>),
+    Progress(Progress),
+}
+
+impl Buffer {
+    fn receive(&mut self, update: Event) -> bool {
+        match update {
+            Event::Snapshot(view) => {
+                let active = view.conversation.status.active();
+                self.latest = Some(view);
+                self.progress = None;
+                active
+            }
+            Event::Progress(progress) => {
+                self.progress = Some(progress);
+                true
+            }
+        }
+    }
 }
 
 pub(super) struct Events(Arc<Mutex<Buffer>>);
@@ -25,12 +48,11 @@ impl Events {
         thread::spawn(move || {
             let _ = client.events(id).and_then(|mut reader| {
                 while slot.strong_count() != 0 {
-                    let Some(view) = snapshot(&mut reader, id)? else {
+                    let Some(update) = read_event(&mut reader, id)? else {
                         continue;
                     };
-                    let active = view.conversation.status.active();
                     let Some(slot) = slot.upgrade() else { break };
-                    slot.lock().unwrap().latest = Some(view);
+                    let active = slot.lock().unwrap().receive(update);
                     ctx.request_repaint();
                     if !active {
                         break;
@@ -48,38 +70,56 @@ impl Events {
 
     #[cfg(test)]
     pub fn buffered(latest: Option<Box<View>>, closed: bool) -> Self {
-        Self(Arc::new(Mutex::new(Buffer { latest, closed })))
+        Self(Arc::new(Mutex::new(Buffer {
+            latest,
+            closed,
+            progress: None,
+        })))
     }
 
-    pub fn poll(&self) -> (Option<Box<View>>, bool) {
+    pub fn poll(&self) -> (Option<Box<View>>, Option<Progress>, bool) {
         let mut slot = self.0.lock().unwrap();
-        (slot.latest.take(), slot.closed)
+        (slot.latest.take(), slot.progress.take(), slot.closed)
     }
 }
 
-// The service emits one JSON data line per snapshot and comment-only heartbeats.
-fn snapshot(reader: &mut impl BufRead, id: Uuid) -> Result<Option<Box<View>>> {
+// The service emits one JSON data line per event and comment-only heartbeats.
+fn read_event(reader: &mut impl BufRead, id: Uuid) -> Result<Option<Event>> {
     let mut frame = reader.take((16 << 20) + 128);
     let mut line = String::new();
-    let mut event = false;
-    let mut view = None;
+    let mut event = String::new();
+    let mut update = None;
     loop {
         line.clear();
         frame.read_line(&mut line)?;
         ensure!(line.ends_with('\n'), "truncated or oversized event");
         let line = line.trim_end_matches(['\r', '\n']);
         if line.is_empty() {
-            return Ok(view);
+            return Ok(update);
         }
         if let Some(name) = line.strip_prefix("event:") {
-            event = name.trim() == "snapshot";
-        } else if event && let Some(data) = line.strip_prefix("data:") {
-            let next: Box<View> = serde_json::from_str(data)?;
-            ensure!(
-                next.conversation.id == id && view.is_none(),
-                "invalid snapshot"
-            );
-            view = Some(next);
+            event = name.trim().to_owned();
+        } else if let Some(data) = line.strip_prefix("data:") {
+            ensure!(update.is_none(), "duplicate event data");
+            update = match event.as_str() {
+                "snapshot" => {
+                    let view: Box<View> = serde_json::from_str(data)?;
+                    ensure!(view.conversation.id == id, "invalid snapshot");
+                    Some(Event::Snapshot(view))
+                }
+                "progress" => {
+                    #[derive(serde::Deserialize)]
+                    struct Update {
+                        id: Uuid,
+                        #[serde(flatten)]
+                        progress: Progress,
+                    }
+                    let update: Update = serde_json::from_str(data)?;
+                    ensure!(update.id == id, "invalid progress");
+                    Some(Event::Progress(update.progress))
+                }
+                _ => None,
+            };
         }
     }
 }
@@ -96,11 +136,94 @@ mod tests {
         let body = format!("event: snapshot\r\ndata: {data}\r\n\r\n");
         let wire = format!(": keep-alive\n\n{body}");
         let mut stream = wire.as_bytes();
-        assert!(snapshot(&mut stream, id).unwrap().is_none());
-        let view = snapshot(&mut stream, id).unwrap().unwrap();
+        assert!(read_event(&mut stream, id).unwrap().is_none());
+        let Some(Event::Snapshot(view)) = read_event(&mut stream, id).unwrap() else {
+            panic!("missing initial snapshot")
+        };
         assert_eq!(view.progress.partial, "生成中");
         assert_eq!(view.usage.total.total_tokens, 1234);
-        assert!(snapshot(&mut body.as_bytes(), Uuid::new_v4()).is_err());
-        assert!(snapshot(&mut &body.as_bytes()[..body.len() - 2], id).is_err());
+        assert!(read_event(&mut body.as_bytes(), Uuid::new_v4()).is_err());
+        assert!(read_event(&mut &body.as_bytes()[..body.len() - 2], id).is_err());
+    }
+
+    #[test]
+    fn progress_is_session_scoped_and_superseded_by_the_final_snapshot() {
+        let id = Uuid::new_v4();
+        let data = serde_json::json!({"id":id,"compacting":false,"partial":"追加の本文"});
+        let wire = format!("event: progress\ndata: {data}\n\n");
+        assert!(read_event(&mut wire.as_bytes(), Uuid::new_v4()).is_err());
+        let mut buffer = Buffer::default();
+        assert!(buffer.receive(read_event(&mut wire.as_bytes(), id).unwrap().unwrap()));
+        assert_eq!(buffer.progress.as_ref().unwrap().partial, "追加の本文");
+        let final_view = serde_json::from_value(serde_json::json!({
+            "conversation":{"id":id,"status":"idle","title":"Done","detail":""},
+            "usage":crate::api::test_usage(40),
+            "transcript":[],"modelConfigured":true,
+            "progress":{"compacting":false,"partial":""},"pendingInputs":[]
+        }))
+        .unwrap();
+        assert!(!buffer.receive(Event::Snapshot(final_view)));
+        assert!(buffer.progress.is_none());
+        assert_eq!(buffer.latest.unwrap().usage.total.total_tokens, 40);
+    }
+
+    #[test]
+    #[ignore = "npm run test:desktop builds the service fixture first"]
+    fn desktop_contract() {
+        let output = std::process::Command::new("node")
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/.."))
+            .arg(".test-dist/tests/fixtures/desktop.js")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = std::str::from_utf8(&output.stdout).unwrap();
+        let (id, wire) = stdout.split_once('\n').unwrap();
+        let id = id.parse().unwrap();
+        let (events, body) = wire.split_at(wire.trim_end().rfind('\n').unwrap() + 1);
+        let mut stream = events.as_bytes();
+        let mut streamed = false;
+        let mut buffer = Buffer::default();
+        while !stream.is_empty() {
+            if let Some(event) = read_event(&mut stream, id).unwrap() {
+                if let Event::Progress(update) = &event {
+                    streamed |= !update.partial.is_empty();
+                }
+                buffer.receive(event);
+            }
+        }
+        assert!(streamed);
+        let http = serde_json::from_str::<View>(body).unwrap();
+        let expected = format!("{}🙂{}", "a".repeat(1999), "x".repeat(15999));
+        for view in [&http, buffer.latest.as_deref().unwrap()] {
+            assert_eq!(view.conversation.id, id);
+            assert!(!view.conversation.status.active());
+            assert!(
+                view.conversation
+                    .skill_notice
+                    .as_ref()
+                    .unwrap()
+                    .contains("desktop-test")
+            );
+            let messages = view
+                .transcript
+                .iter()
+                .flat_map(|e| &e.messages)
+                .filter(|msg| msg.visible_in_transcript)
+                .collect::<Vec<_>>();
+            assert!(
+                messages
+                    .iter()
+                    .any(|msg| msg.role == "user" && msg.content.contains("selected.csv"))
+            );
+            assert!(
+                messages
+                    .iter()
+                    .any(|msg| msg.role == "assistant" && msg.content == expected)
+            );
+        }
     }
 }

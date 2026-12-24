@@ -5,9 +5,10 @@ import {
   BACKGROUND_CONTEXT as ctx,
   withAbortSignal,
 } from "@earendil-works/chord/context";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import {
   AssistantEntry,
+  LiveDoc,
   ToolResultEntry,
   UsageDoc,
   type UsageState,
@@ -44,6 +45,19 @@ test("usage combines model and tool buckets without repricing recorded totals or
     ["provider/model-a", "provider/model-b"],
   );
   assert.equal(result.tools[0]!.name, "nested");
+  const call = {
+    model: "provider/model-a",
+    time: 1,
+    error: false,
+    tokens: usage,
+  };
+  const mixed = conversationUsage(
+    { models: { [call.model]: usage }, tools: {} },
+    [],
+    [call, { ...call, time: 2, inUsageDoc: true }],
+  );
+  assert.equal(mixed.total.totalTokens, 2 * usage.totalTokens);
+  assert.equal(mixed.total.cost, 2 * usage.cost.total);
   assert.equal(conversationUsage(undefined).total.totalTokens, 0);
 });
 
@@ -201,6 +215,144 @@ test("session usage is read-only, cumulative beyond history pages, persistent an
   } finally {
     await f.service.close();
   }
+});
+
+function summaryProvider() {
+  return fauxProvider({
+    tokensPerSecond: Infinity,
+    tokenSize: { min: 1024, max: 1024 },
+    models: [{ id: "faux-1", contextWindow: 16384, maxTokens: 8192 }],
+  });
+}
+
+test("diagnostics count each settled summary once on its model date, including a failed summary", async (t) => {
+  for (const failed of [false, true]) {
+    await t.test(failed ? "failed" : "completed", async () => {
+      const faux = summaryProvider();
+      const midnight = Date.parse("2026-01-01T15:00:00Z");
+      faux.setResponses([
+        fauxAssistantMessage("long answer ".repeat(3000), {
+          timestamp: midnight - 1,
+        }),
+        fauxAssistantMessage("private summary", {
+          timestamp: midnight,
+          stopReason: failed ? "error" : "stop",
+        }),
+        fauxAssistantMessage("final", { timestamp: midnight + 86400000 }),
+      ]);
+      await using f = await fixture([], { provider: faux.provider });
+      const { sessions, history, admission } = f.service;
+      const { id } = await sessions.create(randomUUID(), "summary");
+      await admission.send(id, randomUUID(), "first ".repeat(3200));
+      await until(
+        async () => (await sessions.conversation(id)).status === "idle",
+      );
+      await admission.send(id, randomUUID(), "second");
+      await until(
+        async () =>
+          (await sessions.conversation(id)).status ===
+          (failed ? "interrupted" : "idle"),
+      );
+      const view = await history.view(id);
+      const stats = await history.usageStatistics({ id }, ctx);
+      assert.equal(faux.state.callCount, failed ? 2 : 3);
+      assert.equal(stats.models[0]?.calls, faux.state.callCount);
+      assert.deepEqual(stats.total, view.usage.total);
+      const day = {
+        from: "2026-01-02",
+        to: "2026-01-02",
+        timezone: "Asia/Tokyo",
+      };
+      const summary = await history.usageStatistics(day, ctx);
+      assert.equal(summary.days[0]?.modelCalls, 1);
+      assert.ok(summary.total.totalTokens > 0);
+      assert.equal(summary.models[0]?.errors, Number(failed));
+      assert.equal(
+        summary.models[0]?.lastErrorAt,
+        failed ? midnight : undefined,
+      );
+      assert.doesNotMatch(JSON.stringify(summary), /private summary/);
+      const branch = await sessions.branch(
+        id,
+        randomUUID(),
+        view.transcript[0]!.id,
+        "fork",
+      );
+      assert.deepEqual(
+        (await history.usageStatistics({ id: branch.id }, ctx)).models,
+        [],
+      );
+      await f.service.close();
+      await using reopened = await fixture([], { root: f.root });
+      assert.deepEqual(
+        await reopened.service.history.usageStatistics(day, ctx),
+        summary,
+      );
+      await reopened.service.deleteConversation(id);
+      assert.deepEqual(
+        (await reopened.service.history.usageStatistics(day, ctx)).models,
+        [],
+      );
+    });
+  }
+});
+
+test("diagnostics exclude a pending then cancelled summary while preserving earlier charges", async (t) => {
+  const faux = summaryProvider();
+  faux.setResponses([
+    answer("long answer ".repeat(3000)),
+    answer("first summary"),
+    answer("long answer ".repeat(4500)),
+    answer("second summary"),
+  ]);
+  await using f = await fixture([], { provider: faux.provider });
+  const { sessions, history, admission, lifecycle, harness } = f.service;
+  const { id } = await sessions.create(randomUUID(), "abort");
+  for (const prompt of ["first ".repeat(3200), "second"]) {
+    await admission.send(id, randomUUID(), prompt);
+    await until(
+      async () => (await sessions.conversation(id)).status === "idle",
+    );
+  }
+  const before = await history.usageStatistics({ id }, ctx);
+  assert.equal(before.models[0]?.calls, 3);
+
+  // Hold the second summary after saving its metrics but before Pi charges it.
+  let saved = false;
+  const gate = Promise.withResolvers<void>();
+  const reserve = lifecycle.reserve.bind(lifecycle);
+  t.mock.method(
+    lifecycle,
+    "reserve",
+    async (...args: Parameters<typeof reserve>) => {
+      const record = await reserve(...args);
+      if (!record) return;
+      return async (message: Parameters<typeof record>[0]) => {
+        await record(message);
+        saved = true;
+        await gate.promise;
+      };
+    },
+  );
+  try {
+    await admission.send(id, randomUUID(), "third");
+    await until(async () => saved);
+    assert.deepEqual(await history.usageStatistics({ id }, ctx), before);
+    const { piId } = await sessions.conversation(id);
+    const live = await harness.snapshot(LiveDoc, piId, ctx);
+    const taskId = live?.compactions?.[0]?.taskId;
+    assert.ok(taskId);
+    const stop = lifecycle.stop(id);
+    await until(
+      async () => (await harness.getTask(taskId, ctx))?.abortRequested === true,
+    );
+    gate.resolve();
+    await stop;
+  } finally {
+    gate.resolve();
+  }
+  assert.deepEqual(await history.usageStatistics({ id }, ctx), before);
+  assert.deepEqual((await history.view(id)).usage.total, before.total);
 });
 
 test("model timing averages only measured calls and uses the latest dated error", async () => {

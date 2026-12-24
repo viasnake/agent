@@ -28,6 +28,40 @@ import { assertFileDescriptorPath } from "../../src/execution/worker.js";
 import { resumePrompt } from "../../src/sessions/transcript.js";
 import { browseProjectSources } from "../../src/projects/sources.js";
 
+test("Pi workspace tools preserve a leading @ and distinguish Unicode spaces", async () => {
+  const path = "@notes/会議　メモ.md";
+  await using f = await fixture([
+    call("write", { path, content: "initial" }),
+    call("read", { path }),
+    call("edit", { path, edits: [{ oldText: "initial", newText: "updated" }] }),
+    answer("done"),
+  ]);
+  const { sessions, admission, history, files } = f.service;
+  const { id } = await sessions.create(randomUUID(), "literal paths");
+  await files.workspace(id);
+  const base = join(f.root, "work/conversations", id);
+  for (const dir of ["@notes", "notes"]) {
+    await mkdir(join(base, dir));
+    await writeFile(join(base, dir, "会議 メモ.md"), "untouched");
+  }
+  await admission.send(id, randomUUID(), "Edit the named file");
+  await until(async () => (await sessions.conversation(id)).status === "idle");
+  const messages = (await history.view(id)).transcript.flatMap(
+    (entry) => entry.messages,
+  );
+  assert.equal(
+    messages.find((m) => m.toolName === "read")?.content.trimEnd(),
+    "initial",
+  );
+  assert.equal(await readFile(join(base, path), "utf8"), "updated");
+  for (const dir of ["@notes", "notes"]) {
+    assert.equal(
+      await readFile(join(base, dir, "会議 メモ.md"), "utf8"),
+      "untouched",
+    );
+  }
+});
+
 test("a retried CSV request runs once and a follow-up edits a downloadable Markdown file", async () => {
   const { service, root, faux } = await fixture();
   try {

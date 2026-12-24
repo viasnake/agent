@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { locks } from "node:worker_threads";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
@@ -240,15 +241,33 @@ export class RemoteMcp {
     operation: (client: Client, signal: AbortSignal) => Promise<T>,
     signal?: AbortSignal,
   ): Promise<T> {
+    const bounded = AbortSignal.any([
+      signal ?? new AbortController().signal,
+      AbortSignal.timeout(30000),
+    ]);
+    const connect = () => this.connect(server, origin, operation, bounded);
+    // The SDK may rotate refresh tokens on any 401, including during a tool
+    // call. Serialize just this login and read its latest tokens once admitted.
+    if (server.auth === "oauth")
+      return locks.request(
+        `agent.mcp.oauth.${server.id}.${server.authVersion ?? 0}`,
+        { signal: bounded },
+        connect,
+      );
+    return connect();
+  }
+  private async connect<T>(
+    server: McpConfig,
+    origin: string,
+    operation: (client: Client, signal: AbortSignal) => Promise<T>,
+    bounded: AbortSignal,
+  ): Promise<T> {
+    bounded.throwIfAborted();
     const latest = this.store.snapshot().mcp.find((s) => s.id === server.id);
     if (latest && connectionIdentity(latest) === connectionIdentity(server))
       server = latest;
     if (server.auth === "oauth" && !server.oauth?.tokens)
       throw new UnauthorizedError("Web authorization required");
-    const bounded = AbortSignal.any([
-      signal ?? new AbortController().signal,
-      AbortSignal.timeout(30000),
-    ]);
     const fetcher = this.fetch(server);
     const boundedFetch: typeof fetch = (input, init) =>
       fetcher(input, {
@@ -301,26 +320,35 @@ export class RemoteMcp {
       await transport.close().catch(() => {});
     }
   }
-  async list(server: McpConfig, origin: string): Promise<ToolInfo[]> {
-    return this.use(server, origin, async (client, signal) => {
-      const tools: ToolInfo[] = [];
-      let cursor: string | undefined;
-      do {
-        const page = await client.listTools(cursor ? { cursor } : undefined, {
-          signal,
-          timeout: 30000,
-        });
-        for (const tool of page.tools)
-          tools.push({
-            name: tool.name,
-            description: tool.description ?? "",
-            parameters: tool.inputSchema,
+  async list(
+    server: McpConfig,
+    origin: string,
+    cancel?: AbortSignal,
+  ): Promise<ToolInfo[]> {
+    return this.use(
+      server,
+      origin,
+      async (client, signal) => {
+        const tools: ToolInfo[] = [];
+        let cursor: string | undefined;
+        do {
+          const page = await client.listTools(cursor ? { cursor } : undefined, {
+            signal,
+            timeout: 30000,
           });
-        cursor = page.nextCursor;
-        if (tools.length > 100 || (cursor && page.tools.length === 0))
-          throw new Error("Tool list limit");
-      } while (cursor);
-      return tools;
-    });
+          for (const tool of page.tools)
+            tools.push({
+              name: tool.name,
+              description: tool.description ?? "",
+              parameters: tool.inputSchema,
+            });
+          cursor = page.nextCursor;
+          if (tools.length > 100 || (cursor && page.tools.length === 0))
+            throw new Error("Tool list limit");
+        } while (cursor);
+        return tools;
+      },
+      cancel,
+    );
   }
 }

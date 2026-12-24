@@ -11,6 +11,7 @@ use anyhow::{Context, Result, ensure};
 use eframe::egui::{self, Align, Layout, ScrollArea, Ui, vec2};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 #[cfg(any(windows, target_os = "macos", test))]
 use std::io::Write;
 use std::time::Instant;
@@ -33,7 +34,7 @@ pub struct Listing {
 pub enum Transfer {
     Upload(PathBuf),
     #[cfg(any(windows, target_os = "macos", test))]
-    Download(String, PathBuf),
+    Download(String, PathBuf, Option<String>),
 }
 
 impl Transfer {
@@ -62,8 +63,8 @@ impl Transfer {
                 Ok(false)
             }
             #[cfg(any(windows, target_os = "macos", test))]
-            Self::Download(path, dest) => {
-                let bytes = read(client, session, path)?;
+            Self::Download(path, dest, expected) => {
+                let bytes = read(client, session, path, expected.as_deref())?;
                 save_copy(dest, &bytes)?;
                 Ok(true)
             }
@@ -95,21 +96,40 @@ fn display_name(path: &str) -> &str {
     }
 }
 
-pub(super) fn read(client: &mut Client, session: &str, path: &str) -> Result<Vec<u8>> {
+pub(super) fn read(
+    client: &mut Client,
+    session: &str,
+    path: &str,
+    expected: Option<&str>,
+) -> Result<Vec<u8>> {
     ensure!(
         super::images::valid_session_file(path),
         "ファイルのパスが不正です。"
     );
     let path = utf8_percent_encode(path, NON_ALPHANUMERIC);
-    client.exchange(
-        Method::GET,
-        &format!("{session}/download?path={path}"),
-        None,
-        true,
-    )
+    let mut url = format!("{session}/download?path={path}");
+    if let Some(hash) = expected {
+        url.push_str("&sha256=");
+        url.push_str(hash);
+    }
+    client.exchange(Method::GET, &url, None, true)
 }
 
-pub enum Preview {
+pub struct Preview {
+    pub sha256: String,
+    content: Content,
+}
+
+impl Preview {
+    pub fn new(path: &str, bytes: Vec<u8>) -> Self {
+        Self {
+            sha256: format!("{:x}", Sha256::digest(&bytes)),
+            content: Content::new(path, bytes),
+        }
+    }
+}
+
+enum Content {
     Text(String),
     Document(String, Document),
     Table(String, table::Table),
@@ -119,8 +139,8 @@ pub enum Preview {
     Unsupported,
 }
 
-impl Preview {
-    pub fn new(path: &str, bytes: Vec<u8>) -> Self {
+impl Content {
+    fn new(path: &str, bytes: Vec<u8>) -> Self {
         let ext = path
             .rsplit_once('.')
             .map_or("", |(_, ext)| ext)
@@ -232,7 +252,7 @@ fn size_label(size: u64) -> String {
     }
 }
 
-fn save(ui: &mut Ui, path: &str, free: bool) -> Option<Operation> {
+fn save(ui: &mut Ui, path: &str, free: bool, expected: Option<&str>) -> Option<Operation> {
     let clicked = ui
         .add_enabled_ui(free, |ui| theme::icon(ui, theme::Icon::Download, "保存"))
         .inner
@@ -246,10 +266,11 @@ fn save(ui: &mut Ui, path: &str, free: bool) -> Option<Operation> {
         return Some(Operation::Transfer(Transfer::Download(
             path.to_owned(),
             dest,
+            expected.map(str::to_owned),
         )));
     }
     #[cfg(not(any(windows, target_os = "macos")))]
-    let _ = (path, clicked);
+    let _ = (path, clicked, expected);
     None
 }
 
@@ -266,7 +287,7 @@ fn file_row(
         vec2(ui.available_width(), theme::CONTROL),
         Layout::right_to_left(Align::Center),
         |ui| {
-            if let Some(next) = save(ui, path, free) {
+            if let Some(next) = save(ui, path, free, None) {
                 op = Some(next);
             }
             ui.allocate_ui_with_layout(
@@ -360,8 +381,14 @@ impl Files {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 close = theme::icon(ui, theme::Icon::Close, "ファイルを閉じる").clicked();
                 if let Some(path) = &self.path {
-                    op = save(ui, path, free);
-                    if self.preview.as_ref().and_then(Preview::source).is_some() {
+                    let preview = self.preview.as_ref();
+                    op = save(
+                        ui,
+                        path,
+                        free && preview.is_some(),
+                        preview.map(|p| p.sha256.as_str()),
+                    );
+                    if preview.and_then(|p| p.content.source()).is_some() {
                         let (icon, label) = if self.source {
                             (theme::Icon::Preview, "プレビューを表示")
                         } else {
@@ -402,10 +429,10 @@ impl Files {
         }
         self.transfer.show(ui);
         if let Some(path) = &self.path {
-            if let Some(content) = &mut self.preview {
+            if let Some(preview) = &mut self.preview {
                 let next = ui
                     .push_id((path, self.source), |ui| {
-                        content.show(ui, images, self.source)
+                        preview.content.show(ui, images, self.source)
                     })
                     .inner;
                 if free {
@@ -455,6 +482,19 @@ impl Files {
                     }
                     if self.listing.truncated {
                         ui.weak("一覧の一部を表示しています。");
+                    }
+                    // A deleted or unlisted file must still be removable from the draft.
+                    if self.next_list.is_some() {
+                        attachments.retain(|path| {
+                            if self.listing.files.iter().any(|file| &file.path == path) {
+                                return true;
+                            }
+                            let mut selected = true;
+                            let label = format!("一覧にない添付　{}", display_name(path));
+                            ui.add_enabled(free, egui::Checkbox::new(&mut selected, label))
+                                .on_hover_text(path);
+                            selected
+                        });
                     }
                 });
         }
@@ -539,6 +579,51 @@ mod tests {
     }
 
     #[test]
+    fn missing_attachment_can_be_unchecked_without_dropping_other_files() {
+        let ctx = egui::Context::default();
+        let mut files = Files {
+            next_list: Some(Instant::now()),
+            ..Default::default()
+        };
+        files.listing.files.push(Entry {
+            path: "attachments/keep.csv".into(),
+            size: 42,
+        });
+        let mut selected = vec!["attachments/keep.csv".into(), "attachments/gone.csv".into()];
+        let mut frame = |events| {
+            let mut frame = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    files.show(ui, true, &mut selected, &mut Default::default());
+                },
+            );
+            frame.textures_delta.clear();
+            frame
+                .shapes
+                .into_iter()
+                .find_map(|shape| match shape.shape {
+                    egui::Shape::Text(t) if t.galley.text().contains("gone.csv") => {
+                        Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+                    }
+                    _ => None,
+                })
+        };
+        let pos = frame(vec![]).expect("selection visible after file was removed");
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos), click(true)]);
+        frame(vec![click(false)]);
+        assert_eq!(selected, ["attachments/keep.csv"]);
+    }
+
+    #[test]
     fn names_share_a_left_edge_and_sizes_share_a_right_edge() {
         let ctx = egui::Context::default();
         for width in [292., 550.] {
@@ -620,12 +705,12 @@ mod tests {
     #[test]
     fn text_previews_are_bounded_and_selected_by_extension() {
         assert!(matches!(
-            Preview::new("outputs/demo.MD", b"**x**".to_vec()),
-            Preview::Document(_, _)
+            Content::new("outputs/demo.MD", b"**x**".to_vec()),
+            Content::Document(_, _)
         ));
         assert!(matches!(
-            Preview::new("outputs/demo.json", b"{}".to_vec()),
-            Preview::Json(_, _)
+            Content::new("outputs/demo.json", b"{}".to_vec()),
+            Content::Json(_, _)
         ));
         for (ext, text) in [
             ("html", "<p>あ</p>"),
@@ -634,7 +719,7 @@ mod tests {
             ("json", "{\"n\":1}"),
         ] {
             let input = format!("\u{feff}{text}");
-            let preview = Preview::new(&format!("attachments/x.{ext}"), input.as_bytes().to_vec());
+            let preview = Content::new(&format!("attachments/x.{ext}"), input.as_bytes().to_vec());
             assert_eq!(preview.source(), Some(input.as_str()));
         }
         for (ext, text) in [
@@ -643,13 +728,13 @@ mod tests {
             ("txt", "<p>literal</p>"),
         ] {
             assert!(
-                matches!(Preview::new(&format!("outputs/x.{ext}"), text.as_bytes().to_vec()), Preview::Text(original) if original == text)
+                matches!(Content::new(&format!("outputs/x.{ext}"), text.as_bytes().to_vec()), Content::Text(original) if original == text)
             );
         }
         for bytes in [vec![0], vec![255], vec![b'x'; 256 * 1024 + 1]] {
             assert!(matches!(
-                Preview::new("outputs/demo", bytes),
-                Preview::Unsupported
+                Content::new("outputs/demo", bytes),
+                Content::Unsupported
             ));
         }
         for path in [
@@ -676,7 +761,7 @@ mod tests {
         );
         let dest = tempfile::tempdir().unwrap();
         assert!(
-            Transfer::Download("repo/secret".into(), dest.path().join("save"))
+            Transfer::Download("repo/secret".into(), dest.path().join("save"), None)
                 .execute(&mut client, "conversations")
                 .is_err()
         );

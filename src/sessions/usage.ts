@@ -1,10 +1,20 @@
 import { setImmediate } from "node:timers/promises";
-import { ProjectEvidenceDoc, type MemberUsage } from "../projects/state.js";
+import { copyJson } from "@earendil-works/chord/json";
+import { ProjectEvidenceDoc } from "../projects/state.js";
 import { assignmentUsage, WorkDoc, type Work } from "../parallel/state.js";
-import type { Usage } from "@earendil-works/pi-ai";
-import type { Context } from "@earendil-works/chord/context";
+import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
+import {
+  BACKGROUND_CONTEXT as ctx,
+  type Context,
+} from "@earendil-works/chord/context";
 import {
   AssistantEntry,
+  defineDoc,
+  recordUsage,
+  type Tx,
+  type CompactionResult,
+  type TaskId,
+  type TaskOutcome,
   ToolResultEntry,
   type ConversationId,
   type Cursor,
@@ -12,6 +22,36 @@ import {
   type UsageState,
 } from "@earendil-works/pi-durable";
 import { AppError } from "../security.js";
+
+export type DelegatedUsage = {
+  time: number;
+  model: string;
+  tokens: UsageState["models"][string];
+  error: boolean;
+  durationMs?: number;
+  inUsageDoc?: true;
+};
+
+// These calls run outside Pi's generation task. Commit their cumulative
+// charge and the dated record used by diagnostics in the same transaction.
+export async function recordDelegatedUsage(
+  tx: Tx,
+  id: ConversationId,
+  message: AssistantMessage,
+): Promise<DelegatedUsage> {
+  const model = `${message.provider}/${message.model}`;
+  await recordUsage(tx, id, "models", model, message.usage);
+  return {
+    model,
+    time: message.timestamp,
+    tokens: copyJson(message.usage, {
+      omitUndefinedProperties: true,
+    }) as DelegatedUsage["tokens"],
+    error: message.stopReason !== "stop",
+    ...(message.durationMs !== undefined && { durationMs: message.durationMs }),
+    inUsageDoc: true,
+  };
+}
 
 export type UsageTotals = {
   input: number;
@@ -74,6 +114,78 @@ function usageTotals(usage: Usage): UsageTotals {
   };
 }
 
+// Pi adds summaries to UsageDoc, but summary entries omit the model and usage.
+// The provider returns before Pi commits its charge. Only the latest call can
+// be pending because this app disables background summaries and retries.
+type SummaryCall = {
+  taskId: TaskId<CompactionResult>;
+  model: string;
+  time: number;
+  totals: UsageTotals;
+  durationMs?: number;
+  error?: boolean;
+};
+const SummaryUsage = defineDoc<{ calls: SummaryCall[] }>({
+  kind: "agent.summary-usage",
+  version: 1,
+  scope: "conversation",
+  history: "latest",
+  fork: "initial",
+  initial: () => ({ calls: [] }),
+  checkpointWhen: (_value, _ops, info) => info.deltasSinceBase >= 32,
+});
+
+// Skip cancelled, unfinished and uncharged tasks (e.g. a restart limit).
+function summaryError(outcome?: TaskOutcome<unknown>): boolean | undefined {
+  if (outcome?.status === "completed") {
+    const { result } = outcome;
+    if (result && typeof result === "object" && "entryId" in result)
+      return false;
+  }
+  if (outcome?.status === "failed") {
+    const { detail } = outcome.error;
+    if (
+      detail &&
+      typeof detail === "object" &&
+      "reason" in detail &&
+      detail.reason === "model_error"
+    )
+      return true;
+  }
+}
+
+export function compactionRecorder(
+  harness: Harness,
+  id: ConversationId,
+  taskId: TaskId<CompactionResult>,
+) {
+  return async (message: AssistantMessage) => {
+    const call: SummaryCall = {
+      taskId,
+      model: `${message.provider}/${message.model}`,
+      time: message.timestamp,
+      totals: usageTotals(message.usage),
+      ...(message.durationMs !== undefined && {
+        durationMs: message.durationMs,
+      }),
+    };
+    await harness.commit(async (tx) => {
+      const task = await tx.task(taskId);
+      if (task?.state.status !== "running" || task.abortRequested) return;
+      const { calls } = await tx.doc(SummaryUsage, id);
+      const previous = calls.at(-1);
+      if (previous) {
+        const error = summaryError(
+          (await tx.task(previous.taskId))?.state.outcome,
+        );
+        if (error === undefined) calls.pop();
+        else previous.error = error;
+      }
+      calls.push(call);
+    }, ctx);
+  };
+}
+
 function addTotals(total: UsageTotals, row: UsageTotals): void {
   total.input += row.input;
   total.output += row.output;
@@ -88,7 +200,7 @@ function addTotals(total: UsageTotals, row: UsageTotals): void {
 export function conversationUsage(
   state: Readonly<UsageState> | undefined,
   work: readonly Work[] = [],
-  team: readonly MemberUsage[] = [],
+  team: readonly DelegatedUsage[] = [],
 ): ConversationUsage {
   const rows = (bucket: UsageState["models"]) =>
     Object.entries(bucket).map(([name, usage]) => ({
@@ -96,7 +208,9 @@ export function conversationUsage(
       ...usageTotals(usage),
     }));
   const models = rows(state?.models ?? {});
+  // Only add dated calls that are absent from Pi's cumulative counters.
   for (const a of [...assignmentUsage(work), ...team]) {
+    if (a.inUsageDoc) continue;
     const row = models.find((m) => m.name === a.model);
     if (row) addTotals(row, usageTotals(a.tokens));
     else models.push({ name: a.model, ...usageTotals(a.tokens) });
@@ -138,7 +252,7 @@ export async function recordedUsage(
     name: string,
     timestamp: number,
     error: boolean,
-    usage?: Usage,
+    usage?: UsageTotals,
     label?: string,
     durationMs?: number,
   ) {
@@ -183,7 +297,7 @@ export async function recordedUsage(
       const mean = row.averageDurationMs ?? 0;
       row.averageDurationMs = mean + (durationMs - mean) / count;
     }
-    if (usage) addTotals(row, usageTotals(usage));
+    if (usage) addTotals(row, usage);
     bucket.set(name, row);
     if (day) {
       if (model) day.modelCalls++;
@@ -204,7 +318,33 @@ export async function recordedUsage(
       ...((await harness.snapshot(ProjectEvidenceDoc, id, context))?.usage ??
         []),
     ])
-      record(true, a.model, a.time, a.error, a.tokens);
+      record(
+        true,
+        a.model,
+        a.time,
+        a.error,
+        usageTotals(a.tokens),
+        undefined,
+        a.durationMs,
+      );
+    const summaries = await harness.snapshot(SummaryUsage, id, context);
+    for (const call of summaries?.calls ?? []) {
+      const error =
+        call.error ??
+        summaryError(
+          (await harness.getTask(call.taskId, context))?.state.outcome,
+        );
+      if (error === undefined) continue;
+      record(
+        true,
+        call.model,
+        call.time,
+        error,
+        call.totals,
+        undefined,
+        call.durationMs,
+      );
+    }
     const pi = await harness.conversation(id, context);
     if (!pi) throw new AppError(503, "保存されたセッションがありません");
     let cursor: Cursor | undefined;
@@ -248,7 +388,7 @@ export async function recordedUsage(
           name,
           message.timestamp,
           error,
-          message.usage,
+          message.usage && usageTotals(message.usage),
           label,
           message.durationMs,
         );

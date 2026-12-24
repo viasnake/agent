@@ -9,6 +9,7 @@ import {
   type FauxResponseFactory,
 } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { UsageDoc } from "@earendil-works/pi-durable";
 import { workFixture } from "../fixtures/parallel-work-fixture.js";
 import { fixture, call, answer, until } from "../fixtures/support.js";
 import {
@@ -16,6 +17,7 @@ import {
   projectReviewSources,
   type ProjectSource,
 } from "../../src/projects/sources.js";
+import { beginWork, continueWork } from "../../src/projects/input.js";
 import { appendPost, filteredPosts } from "../../src/projects/timeline.js";
 import { presentQuestion, questionInput } from "../../src/sessions/choices.js";
 import { ProjectDoc, type Member } from "../../src/projects/state.js";
@@ -172,13 +174,18 @@ test("the lead delegates competing solutions, specialists investigate and repair
   assert.match(patch, /\+A\n/);
   assert.doesNotMatch(patch, /\+B\n/);
   assert.equal((await f.service.sessions.conversation(f.id)).requests, 16);
+  const stats = await f.service.history.usageStatistics({ id: f.id }, ctx);
   assert.equal(
-    (await f.service.history.usageStatistics({ id: f.id }, ctx)).models.reduce(
-      (n, m) => n + m.calls,
-      0,
-    ),
+    stats.models.reduce((n, m) => n + m.calls, 0),
     16,
   );
+  const pi = await f.service.sessions.piConversation(f.id);
+  const ledger = await f.service.harness.snapshot(UsageDoc, pi.id, ctx);
+  assert.equal(
+    ledger?.models["faux/faux-1"]?.totalTokens,
+    stats.total.totalTokens,
+  );
+  assert.deepEqual(view.usage.total, stats.total);
   const old = p.members[0]!;
   f.faux.setResponses([
     call("project_report", {
@@ -812,6 +819,62 @@ test("recommendations need a valid index and a reason", () => {
     assert.equal(ask(recommendation).recommendation, undefined);
   const suggestion = { index: 1, reason: "前月分は集計済みです。" };
   assert.deepEqual(ask(suggestion).recommendation, suggestion);
+});
+
+test("a long clarified request keeps the full text and selected paths when delegated", async () => {
+  const ask = () =>
+    call("request_user_input", {
+      question: "Which region?",
+      options: ["East", "West"],
+    });
+  await using f = await fixture([
+    ask(),
+    call("project_report", {
+      revision: 1,
+      stage: "working",
+      summary: "Checking",
+    }),
+    ask(),
+  ]);
+  const { sessions, files, admission, history, team, harness } = f.service;
+  const { id } = await sessions.create(randomUUID(), "Long request");
+  const owner = await sessions.conversation(id);
+  const { path } = await files.upload(
+    id,
+    randomUUID(),
+    "sales.csv",
+    Buffer.from("sales"),
+  );
+  const text = "🙂".repeat(63_999) + "集";
+  const wait = () =>
+    until(async () => (await sessions.conversation(id)).status !== "running");
+  await admission.send(id, randomUUID(), text, false, [path]);
+  await wait();
+  const choice = {
+    entryId: (await history.view(id)).question!.entryId,
+    option: 0,
+  };
+  await admission.send(id, randomUUID(), "", false, [], { choice });
+  await wait();
+  const initial = await team.read(owner);
+  assert.ok(initial.brief.startsWith(text));
+  assert.ok(initial.brief.includes(path));
+  assert.ok(initial.brief.endsWith("選択：East"));
+
+  // Supplementing an already long instruction cuts into an older surrogate pair.
+  const latest = text + "\n" + path;
+  await harness.commit(async (tx) => {
+    await beginWork(
+      tx,
+      owner.piId,
+      { text: latest, revision: 2 },
+      "supplement",
+    );
+    await continueWork(tx, owner.piId, "West", 2);
+  }, ctx);
+  const { instruction } = await team.read(owner);
+  assert.ok(instruction.isWellFormed() && instruction.length <= 160_000);
+  assert.ok(instruction.endsWith(latest + "\nWest"));
 });
 
 test("supplements preserve prior findings but require fresh proposals and versioned directives", async (t) => {

@@ -19,7 +19,7 @@ export function registerEvents(
     const { id } = identifier.parse(request.params),
       pi = await service.sessions.piConversation(id);
     const harness = service.harness,
-      watch = await pi.watch(ctx, { min: 20, max: 40 }),
+      watch = await pi.watch(ctx, { min: 1, max: 1 }),
       token = request.cookies.agent_session!;
     if (isClosing()) {
       await watch.stop();
@@ -52,6 +52,9 @@ export function registerEvents(
     };
     const valid = () =>
       service.healthy() && service.harness === harness && sessionValid(token);
+    let refresh = true;
+    let lastEntry = watch.value.entries.at(-1)?.id;
+    let lastProgress: string | undefined;
     const send = async () => {
       if (closed) return;
       if (sending) {
@@ -63,7 +66,27 @@ export function registerEvents(
         do {
           pending = false;
           if (!valid()) return close();
-          const wire = `event: snapshot\ndata: ${JSON.stringify(service.sanitize(await service.history.view(id)))}\n\n`;
+          const entry = watch.value.entries.at(-1)?.id;
+          const full = refresh || entry !== lastEntry;
+          refresh = false;
+          lastEntry = entry;
+          let wire: string;
+          if (full) {
+            lastProgress = undefined;
+            const view = await service.history.view(id);
+            wire = `event: snapshot\ndata: ${JSON.stringify(service.sanitize(view))}\n\n`;
+          } else {
+            // Only the changing text and compaction indicator are rendered between entries.
+            const { partial, compacting } = await service.history.progress(
+              pi.id,
+            );
+            const data = JSON.stringify(
+              service.sanitize({ id, partial, compacting }),
+            );
+            if (data === lastProgress) continue;
+            lastProgress = data;
+            wire = `event: progress\ndata: ${data}\n\n`;
+          }
           if (closed) return;
           if (!valid() || reply.raw.writableLength > 512 * 1024) {
             close();
@@ -88,7 +111,11 @@ export function registerEvents(
     };
     const changed = (changedId?: string) => {
       if (!valid()) return close();
-      if (!changedId || changedId === id) void send();
+      if (!changedId || changedId === id) {
+        // Session status, pending inputs and project updates can change without an entry.
+        refresh = true;
+        void send();
+      }
     };
     const heartbeat = setInterval(() => {
       if (!valid()) return close();

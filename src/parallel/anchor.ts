@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import type { ConversationId, Harness } from "@earendil-works/pi-durable";
+import { recordDelegatedUsage } from "../sessions/usage.js";
+import type { ConversationId, Harness, Tx } from "@earendil-works/pi-durable";
 import { z } from "zod";
 import type { Runner } from "../execution/protocol.js";
 import { WorkerCleanupError } from "../execution/client.js";
@@ -85,13 +86,17 @@ export class WorkAnchor {
     if (!item) throw new AppError(404, "作業がありません");
     return item;
   }
-  private async change<T>(owner: Owner, id: string, fn: (work: Work) => T) {
+  private async change<T>(
+    owner: Owner,
+    id: string,
+    fn: (work: Work, tx: Tx) => T | Promise<T>,
+  ) {
     const result = await this.options.harness().commit(async (tx) => {
       const work = (await tx.doc(WorkDoc, owner.piId)).items.find(
         (work) => work.id === id,
       );
       if (!work) throw new AppError(404, "作業がありません");
-      const result = fn(work);
+      const result = await fn(work, tx);
       work.revision = (work.revision ?? 0) + 1;
       return result;
     }, ctx);
@@ -432,13 +437,9 @@ export class WorkAnchor {
             }),
             signal,
           );
-          await this.change(owner, id, (work) => {
-            work.assignments[i]!.attempts.at(-1)!.usage = {
-              time: Date.now(),
-              model: response.provider + "/" + response.model,
-              tokens: response.usage,
-              error: response.stopReason !== "stop",
-            };
+          await this.change(owner, id, async (work, tx) => {
+            work.assignments[i]!.attempts.at(-1)!.usage =
+              await recordDelegatedUsage(tx, owner.piId, response);
           });
           signal.throwIfAborted();
           if (response.stopReason !== "stop")

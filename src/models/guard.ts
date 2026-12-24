@@ -35,7 +35,10 @@ export function hasImage({ content }: Pick<Message, "content">) {
 // Generation hooks may be skipped on failure. The provider boundary must refuse dispatch itself.
 export function guardedProvider(
   provider: Provider,
-  reserve: (sessionId: string | undefined, modelId: string) => Promise<void>,
+  reserve: (
+    sessionId: string | undefined,
+    modelId: string,
+  ) => Promise<void | ((message: AssistantMessage) => Promise<void>)>,
   effort?: ModelThinkingLevel,
 ): Provider {
   function limits(
@@ -67,14 +70,21 @@ export function guardedProvider(
     const stream = createAssistantMessageEventStream();
     void (async () => {
       try {
-        await reserve(sessionId, modelId);
+        const record = await reserve(sessionId, modelId);
         const upstream = start();
+        // A terminal event resolves result() too. Publish it only after saving
+        // the same result Pi will consume, including streams that only end().
+        let terminal;
         for await (const event of upstream) {
-          stream.push(event);
+          if (event.type === "done" || event.type === "error") terminal = event;
+          else stream.push(event);
         }
-        stream.end(await upstream.result());
+        const message = await upstream.result();
+        if (record) await record(message);
+        if (terminal) stream.push(terminal);
+        stream.end(message);
       } catch {
-        // No request was dispatched when admission fails; don't expose host exceptions to prompts.
+        // Don't expose host exceptions to prompts.
         const error: AssistantMessage = {
           role: "assistant",
           api: "host-gate",

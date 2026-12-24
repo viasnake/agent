@@ -71,6 +71,7 @@ pub struct Sessions {
     focus_search: bool,
     filter: String,
     create: bool,
+    confirm_delete: Option<Uuid>,
     title: String,
     picker: ModelPicker,
     setup: Option<setup::Setup>,
@@ -114,6 +115,7 @@ impl Sessions {
         self.queued = None;
         self.keep_history = false;
         self.images = Default::default();
+        self.confirm_delete = None;
         self.selected = id;
         self.files = None;
         self.events = None;
@@ -124,6 +126,11 @@ impl Sessions {
     }
 
     fn start(&mut self, ctx: &Context, config: &Config, op: Operation) {
+        if matches!(op, Operation::ConfirmDelete) {
+            self.confirm_delete = self.selected;
+            ctx.request_repaint();
+            return;
+        }
         if matches!(op, Operation::Terminal) {
             self.terminal = Some(super::terminal::Terminal::open(ctx, config));
             return;
@@ -195,6 +202,7 @@ impl Sessions {
 
     fn invalidate(&mut self) {
         self.queued = None;
+        self.confirm_delete = None;
         self.stale = true;
         if self.create {
             // Keep the draft title, but let the user recover before creating a session.
@@ -224,7 +232,7 @@ impl Sessions {
 
     fn poll_events(&mut self) {
         let Some(events) = &self.events else { return };
-        let (latest, closed) = events.poll();
+        let (latest, progress, closed) = events.poll();
         if let Some(view) = latest
             && Some(view.conversation.id) == self.selected
         {
@@ -242,6 +250,13 @@ impl Sessions {
                 self.refresh = None;
                 return;
             }
+        }
+        if let Some(progress) = progress
+            && let Some(view) = &mut self.view
+            && Some(view.conversation.id) == self.selected
+            && view.conversation.status.active()
+        {
+            view.progress = progress;
         }
         if closed {
             self.events = None;
@@ -382,6 +397,12 @@ impl Sessions {
                     view.conversation = conversation;
                     view.model_configured = true;
                 }
+            }
+            Ok(Reply::Deleted(id)) => {
+                self.rows.retain(|r| r.id != id);
+                self.drafts.remove(&id);
+                self.select(None);
+                self.close_search();
             }
             Ok(Reply::Created(id)) => {
                 self.title.clear();
@@ -568,7 +589,10 @@ impl Sessions {
     }
 
     fn modal(&self) -> bool {
-        self.create || self.setup.is_some() || self.terminal.is_some()
+        self.create
+            || self.confirm_delete.is_some()
+            || self.setup.is_some()
+            || self.terminal.is_some()
     }
 
     pub fn open_setup(&mut self, section: setup::Section) {
@@ -581,6 +605,7 @@ impl Sessions {
 
     pub(super) fn can_navigate(&self) -> bool {
         !self.writing
+            && self.confirm_delete.is_none()
             && self.queued.is_none()
             && self.setup.as_ref().is_none_or(setup::Setup::can_navigate)
     }
@@ -647,7 +672,12 @@ impl Sessions {
             ));
             self.reconnect_at = None;
         }
-        if interactive && !self.modal() && self.pending.is_none() && !self.refresh_paused() {
+        // Other sessions can finish while the deletion confirmation is open.
+        if interactive
+            && (!self.modal() || self.confirm_delete.is_some())
+            && self.pending.is_none()
+            && !self.refresh_paused()
+        {
             let wait = self.refresh.map_or(Duration::ZERO, |t| {
                 t.saturating_duration_since(Instant::now())
             });
@@ -847,6 +877,33 @@ impl Sessions {
             if dialog.should_close() && free {
                 self.create = false;
                 op = None;
+            }
+        }
+        if let Some(id) = self.confirm_delete
+            && let Some(view) = self.view.as_ref().filter(|v| v.conversation.id == id)
+        {
+            let enabled = interactive
+                && !self.stale
+                && (self.pending.is_none() || self.refreshing)
+                && !self.rows.iter().any(|r| r.status.active())
+                && !view.conversation.status.active();
+            let mut cancel = false;
+            let mut accept = false;
+            let dialog = theme::modal(ui.ctx(), "delete-session").show(ui.ctx(), |ui| {
+                theme::form(ui);
+                ui.set_width(390.);
+                theme::title(ui, "セッションを削除しますか？");
+                ui.strong(&view.conversation.title);
+                ui.label("会話と作業フォルダー（添付・出力・未保存の変更を含む）を削除します。元に戻せません。");
+                ui.weak("すべての作業が終了し、ターミナルを閉じているときに削除できます。");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    accept = theme::danger(ui, enabled, "削除").clicked();
+                    cancel = ui.add(theme::quiet("キャンセル")).clicked();
+                });
+            });
+            if accept || cancel || dialog.should_close() {
+                self.confirm_delete = None;
+                op = accept.then_some(Operation::Delete(id));
             }
         }
         if let Some(term) = &mut self.terminal
@@ -1421,6 +1478,50 @@ mod tests {
             );
             assert_eq!(view.cursor.as_deref(), (latest == [7, 6]).then_some("new"));
         }
+    }
+
+    #[test]
+    fn deletion_clears_only_the_confirmed_session_after_success() {
+        let id = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "ID":"0".repeat(32),"Arch":"x86_64","CPUs":4,"MemoryMiB":8192,"Port":8080
+        }))
+        .unwrap();
+        let mut sessions = Sessions {
+            selected: Some(id),
+            ..Default::default()
+        };
+        for key in [id, other] {
+            sessions.drafts.entry(key).or_default().instruction = "保存前".into();
+            sessions.rows.push(
+                serde_json::from_value(serde_json::json!({
+                    "id":key,"title":"Test","status":"idle","detail":""
+                }))
+                .unwrap(),
+            );
+        }
+        sessions.start(&Context::default(), &config, Operation::ConfirmDelete);
+        assert!(sessions.modal() && !sessions.can_navigate() && !sessions.pending());
+        sessions.select(Some(other));
+        assert!(sessions.confirm_delete.is_none());
+        assert_eq!(sessions.drafts.len(), 2);
+        sessions.select(Some(id));
+        let (tx, rx) = mpsc::channel();
+        sessions.pending = Some(rx);
+        tx.send(Completion {
+            client: Client::new(&config),
+            op: Operation::Delete(id),
+            selected: Some(id),
+            result: Ok(Reply::Deleted(id)),
+        })
+        .unwrap();
+        sessions.poll();
+        assert!(sessions.selected.is_none());
+        assert_eq!(sessions.rows.len(), 1);
+        assert_eq!(sessions.rows[0].id, other);
+        assert!(!sessions.drafts.contains_key(&id));
+        assert_eq!(sessions.drafts[&other].instruction, "保存前");
     }
 
     #[test]

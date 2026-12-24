@@ -238,6 +238,7 @@ export function diagnosticsPage(data: Diagnostics, css: string, nonce: string) {
     <span>${range}（日本時間）</span>
     <nav aria-label="集計期間">${periods.map((d) => `<a href="/?days=${d}"${days === d ? ' aria-current="page"' : ""}>${d === "1" ? "今日" : `${d}日間`}</a>`).join("")}</nav>
   </div>
+  <p class="note">削除されていないセッションの利用量を集計します。履歴の要約は呼び出し日時が記録されている分を含みます。</p>
   ${report(data)}
 </main>
 </body>

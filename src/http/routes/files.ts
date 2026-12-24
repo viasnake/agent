@@ -108,7 +108,10 @@ export async function registerFiles(
         .parse(request.query);
     const bytes = await service.files.download(id, path);
     if (sha256 && byteHash(bytes) !== sha256)
-      throw new AppError(409, "作成後にファイルが更新されています。");
+      throw new AppError(
+        409,
+        "ファイルが更新されました。開き直して内容を確認してください。",
+      );
     const name = path.startsWith("attachments/")
       ? path
           .split("/")

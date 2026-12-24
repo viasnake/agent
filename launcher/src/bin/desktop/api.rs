@@ -7,6 +7,8 @@ use std::{collections::HashMap, time::Duration};
 use ureq::http::{Method, Request};
 use uuid::Uuid;
 
+pub const MAX_MESSAGE_CHARS: usize = 64_000;
+
 #[derive(Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
@@ -37,6 +39,7 @@ pub struct Summary {
     pub title: String,
     pub status: Status,
     pub detail: String,
+    pub skill_notice: Option<String>,
     pub model_config_id: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -227,6 +230,8 @@ pub enum Operation {
     Setup(super::setup::Request),
     Models,
     Create(String),
+    ConfirmDelete,
+    Delete(Uuid),
     Message(Value),
     Answer(Value),
     Stop,
@@ -246,6 +251,7 @@ pub enum Reply {
     Models(Models),
     Selected(Summary),
     Created(Uuid),
+    Deleted(Uuid),
     Changed,
 }
 
@@ -453,6 +459,19 @@ impl Client {
         body: Option<Value>,
     ) -> Result<T> {
         let data = body.as_ref().map(serde_json::to_vec).transpose()?;
+        if method == Method::POST && path.ends_with("/messages") {
+            ensure!(
+                body.as_ref()
+                    .and_then(|b| b["text"].as_str())
+                    .is_some_and(|text| (1..=MAX_MESSAGE_CHARS).contains(&text.chars().count())),
+                "指示は 1〜64,000 文字で入力してください。"
+            );
+            ensure!(
+                data.as_ref()
+                    .is_some_and(|bytes| bytes.len() <= 12 * MAX_MESSAGE_CHARS + 32 * 1024),
+                "送信できるサイズを超えています。指示を短くするか、添付を減らしてください。"
+            );
+        }
         let bytes = self.exchange(method, path, data.as_deref(), false)?;
         match serde_json::from_slice(&bytes) {
             Err(err) if err.is_data() => Err(anyhow::Error::new(err).context(ResponseFormat)),
@@ -574,7 +593,7 @@ impl Client {
             }
             Operation::Preview(path) => {
                 let id = selected.context("セッションを選択してください。")?;
-                let bytes = super::files::read(self, &format!("{LIST}/{id}"), path)?;
+                let bytes = super::files::read(self, &format!("{LIST}/{id}"), path, None)?;
                 Ok(Reply::Preview(super::files::Preview::new(path, bytes)))
             }
             Operation::Files | Operation::Transfer(_) => {
@@ -591,7 +610,9 @@ impl Client {
                     None,
                 )?))
             }
-            Operation::Configure(..) | Operation::Terminal => unreachable!("local navigation"),
+            Operation::Configure(..) | Operation::Terminal | Operation::ConfirmDelete => {
+                unreachable!("local navigation")
+            }
             Operation::Setup(request) => Ok(Reply::Setup(request.execute(self)?)),
             Operation::Older(cursor) => {
                 let id = selected.context("セッションを選択してください。")?;
@@ -639,6 +660,19 @@ impl Client {
                 )?;
                 ensure!(reply.conversation.id == id, "セッションが一致しません。");
                 Ok(Reply::Selected(reply.conversation))
+            }
+            Operation::Delete(id) => {
+                ensure!(
+                    selected == Some(*id),
+                    "削除対象のセッションが変わりました。"
+                );
+                #[derive(Deserialize)]
+                struct Deleted {
+                    id: Uuid,
+                }
+                let deleted: Deleted = self.send(Method::DELETE, &format!("{LIST}/{id}"), None)?;
+                ensure!(deleted.id == *id, "セッションが一致しません。");
+                Ok(Reply::Deleted(*id))
             }
             Operation::Create(title) => {
                 #[derive(Deserialize)]
@@ -728,6 +762,11 @@ mod tests {
                 }
                 assert!(headers.contains(&format!("origin: {origin}\r\n")));
                 assert!(!headers.contains("sec-fetch-site:"));
+                if headers.starts_with("delete ") {
+                    assert!(headers.contains(&format!("cookie: agent_session={}", "a".repeat(64))));
+                    assert!(headers.contains(&format!("x-csrf-token: {}", "b".repeat(64))));
+                    writes.push(json!(headers.lines().next().unwrap()));
+                }
                 if headers.starts_with("post ") || headers.starts_with("put ") {
                     assert!(headers.contains(&format!("cookie: agent_session={}", "a".repeat(64))));
                     assert!(headers.contains(&format!("x-csrf-token: {}", "b".repeat(64))));
@@ -762,7 +801,7 @@ mod tests {
         });
         let id = Uuid::new_v4();
         let task = thread::spawn(move || {
-            for step in 0..3 {
+            for step in 0..4 {
                 let (socket, _) = server.accept().unwrap();
                 socket
                     .set_read_timeout(Some(Duration::from_secs(4)))
@@ -779,23 +818,30 @@ mod tests {
                 }
                 assert!(headers.contains(&format!("cookie: agent_session={}", "a".repeat(64))));
                 assert!(headers.contains(&format!("x-csrf-token: {}", "b".repeat(64))));
-                let (mime, body) =
-                    if step == 0 {
-                        assert!(headers.starts_with(&format!(
+                let (mime, body) = if step == 0 {
+                    assert!(
+                        headers.starts_with(&format!(
                             "post /api/conversations/{id}/uploads?requestid="
-                        )));
-                        assert!(headers.contains("name=a%20b%2ebin"));
-                        assert!(headers.contains("content-type: application/octet-stream"));
-                        let mut bytes = [0; 3];
-                        reader.read_exact(&mut bytes).unwrap();
-                        assert_eq!(bytes, [0, 255, 42]);
-                        ("application/json", b"{}".as_slice())
-                    } else {
-                        assert!(headers.starts_with(&format!(
-                            "get /api/conversations/{id}/download?path=outputs%2fresult%2ebin "
-                        )));
-                        ("application/octet-stream", b"\0\xff*".as_slice())
-                    };
+                        ))
+                    );
+                    assert!(headers.contains("name=a%20b%2ebin"));
+                    assert!(headers.contains("content-type: application/octet-stream"));
+                    let mut bytes = [0; 3];
+                    reader.read_exact(&mut bytes).unwrap();
+                    assert_eq!(bytes, [0, 255, 42]);
+                    ("application/json", b"{}".as_slice())
+                } else {
+                    let url =
+                        format!("get /api/conversations/{id}/download?path=outputs%2fresult%2ebin");
+                    if step == 3 {
+                        let digest = Sha256::digest([0, 255, 42]);
+                        assert!(headers.starts_with(&format!("{url}&sha256={digest:x} ")));
+                        write!(reader.get_mut(), "HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}").unwrap();
+                        continue;
+                    }
+                    assert!(headers.starts_with(&format!("{url} ")));
+                    ("application/octet-stream", b"\0\xff*".as_slice())
+                };
                 write!(reader.get_mut(),"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\r\n",body.len()).unwrap();
                 reader.get_mut().write_all(body).unwrap();
             }
@@ -810,12 +856,26 @@ mod tests {
                 .execute(&mut client, &session)
                 .unwrap()
         );
-        let download = Transfer::Download("outputs/result.bin".into(), dest.clone());
+        let download = Transfer::Download("outputs/result.bin".into(), dest.clone(), None);
         assert!(download.execute(&mut client, &session).unwrap());
         assert_eq!(std::fs::read(&dest).unwrap(), [0, 255, 42]);
         std::fs::write(&dest, "edited").unwrap();
         assert!(download.execute(&mut client, &session).is_err());
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "edited");
+        let preview = crate::files::Preview::new("outputs/result.bin", vec![0, 255, 42]);
+        let changed = dir.path().join("changed.bin");
+        let save = Transfer::Download(
+            "outputs/result.bin".into(),
+            changed.clone(),
+            Some(preview.sha256),
+        );
+        assert!(
+            save.execute(&mut client, &session)
+                .unwrap_err()
+                .to_string()
+                .contains("409")
+        );
+        assert!(!changed.exists());
         task.join().unwrap();
     }
 
@@ -852,6 +912,33 @@ mod tests {
             Reply::Snapshot(_, Some(view)) if view.conversation.id == id
         ));
         assert!(task.join().unwrap().is_empty());
+    }
+
+    #[test]
+    fn deletion_requires_the_confirmed_session_and_authenticates_the_request() {
+        let id = Uuid::new_v4();
+        let other = Uuid::new_v4();
+        let (mut client, task) = exchange(vec![
+            (200, json!({"csrf":"b".repeat(64)})),
+            (409, json!({"error":"作業中"})),
+            (200, json!({"id":id})),
+        ]);
+        let op = Operation::Delete(id);
+        assert!(client.execute(Some(other), &op).is_err());
+        assert!(client.execute(None, &op).is_err());
+        assert!(
+            client
+                .execute(Some(id), &op)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("作業中")
+        );
+        assert!(
+            matches!(client.execute(Some(id), &op), Ok(Reply::Deleted(target)) if target == id)
+        );
+        let path = json!(format!("delete /api/conversations/{id} http/1.1"));
+        assert_eq!(task.join().unwrap(), [path.clone(), path]);
     }
 
     #[test]
@@ -949,6 +1036,34 @@ mod tests {
         );
         assert_eq!(sent[0], sent[1]);
         assert_ne!(sent[1]["requestId"], sent[2]["requestId"]);
+    }
+
+    #[test]
+    fn message_limits_are_checked_on_the_final_json_before_sending() {
+        let (mut client, task) = exchange(vec![
+            (200, json!({"csrf":"b".repeat(64)})),
+            (202, json!({})),
+        ]);
+        let id = Some(Uuid::new_v4());
+        let message =
+            |text: &str, path: &str| Operation::Message(json!({"text":text,"attachments":[path]}));
+        let text = "🙂あ\n\"".repeat(16_000);
+        assert!(
+            client
+                .execute(id, &message(&format!("{text}a"), "a"))
+                .is_err()
+        );
+        assert!(
+            client
+                .execute(id, &message("text", &"x".repeat(810_000)))
+                .is_err()
+        );
+        client
+            .execute(id, &message(&text, "attachments/資料.csv"))
+            .unwrap();
+        let sent = task.join().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["text"], text);
     }
 
     #[test]

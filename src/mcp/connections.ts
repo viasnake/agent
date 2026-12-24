@@ -1,5 +1,5 @@
 import type { Extension } from "@earendil-works/pi-durable";
-import type { McpConfig } from "../config/settings.js";
+import type { McpConfig, Settings } from "../config/settings.js";
 import type { McpStatus } from "./remote.js";
 import { AppError } from "../security.js";
 import { mcpTools } from "./tools.js";
@@ -9,9 +9,11 @@ export class McpConnections {
   constructor(
     private readonly app: Pick<
       AgentService,
+      | "admission"
       | "assertHealthy"
       | "config"
       | "exclusive"
+      | "fail"
       | "management"
       | "mcp"
       | "notify"
@@ -50,15 +52,24 @@ export class McpConnections {
     };
   }
 
-  private async discover(server: McpConfig, id: string) {
+  private async discover(server: McpConfig, id: string, signal?: AbortSignal) {
     if (server.transport === "http")
-      return this.app.remote.list(server, this.app.config.server.origins[0]!);
+      return this.app.remote.list(
+        server,
+        this.app.config.server.origins[0]!,
+        signal,
+      );
     return (
       (
-        await this.app.runner.call(id, "mcp_list", {
-          server: this.stdio(server),
-          commandSeconds: 30,
-        })
+        await this.app.runner.call(
+          id,
+          "mcp_list",
+          {
+            server: this.stdio(server),
+            commandSeconds: 30,
+          },
+          signal,
+        )
       ).tools ?? []
     );
   }
@@ -66,7 +77,7 @@ export class McpConnections {
   async test(id: string) {
     return this.app.exclusive(async () => {
       this.app.assertHealthy();
-      if (this.app.runs.size)
+      if (this.app.runs.size || this.app.admission.preparingCount)
         throw new AppError(
           409,
           "実行中です。接続テストは応答終了後に行ってください",
@@ -96,31 +107,74 @@ export class McpConnections {
     });
   }
 
-  async prepare(id: string, servers: McpConfig[]) {
+  // A new OAuth login changes authVersion even when the settings revision
+  // stays the same. Token refresh within an existing login is still valid.
+  checkSettings(settings: Settings) {
+    const current = this.app.settings.snapshot();
+    if (
+      current.revision !== settings.revision ||
+      settings.mcp.some(
+        (server, index) =>
+          server.enabled &&
+          server.authVersion !== current.mcp[index]?.authVersion,
+      )
+    )
+      throw new AppError(
+        409,
+        "MCP の準備中に設定が変更されました。もう一度送信してください",
+      );
+  }
+
+  async prepare(
+    id: string,
+    settings: Settings,
+    signal: AbortSignal,
+    deadline: number,
+  ) {
     const extensions: Extension[] = [];
-    for (const server of servers.filter((s) => s.enabled)) {
+    const statuses = new Map<string, McpStatus>();
+    const servers = settings.mcp.filter((s) => s.enabled);
+    // A slow server must leave time for the remaining servers.
+    for (const [index, server] of servers.entries()) {
+      signal.throwIfAborted();
+      this.checkSettings(settings);
+      const remaining = Math.floor(
+        (deadline - performance.now()) / (servers.length - index),
+      );
+      statuses.set(server.id, {
+        state: "error",
+        message: "接続失敗",
+        tools: [],
+      });
+      if (remaining <= 0) continue;
       try {
-        const tools = await this.discover(server, id);
+        const bounded = AbortSignal.any([
+          signal,
+          AbortSignal.timeout(remaining),
+        ]);
+        const tools = await this.discover(server, id, bounded);
+        bounded.throwIfAborted();
         extensions.push(mcpTools(this.app, tools, server, id));
-        this.statuses.set(server.id, {
+        statuses.set(server.id, {
           state: "ready",
           message: "接続済み",
           tools,
         });
       } catch {
-        if (
-          server.transport === "stdio" &&
-          !(await this.app.runner.call(id, "cleanup", {})).cleanup
-        )
-          throw new AppError(503, "MCP の子プロセス回収を確認できません");
-        this.statuses.set(server.id, {
-          state: "error",
-          message: "接続失敗",
-          tools: [],
-        });
+        if (server.transport === "stdio") {
+          const confirmed = await this.app.runner.call(id, "cleanup", {}).then(
+            (result) => result.cleanup,
+            () => false,
+          );
+          if (!confirmed) {
+            this.app.fail();
+            throw new AppError(503, "MCP の子プロセス回収を確認できません");
+          }
+        }
+        signal.throwIfAborted();
       }
     }
-    return extensions;
+    return { extensions, statuses };
   }
 
   async call(

@@ -163,14 +163,26 @@ export class SessionHistory {
 
   private async readTranscript(conversation: Conversation, cursor?: string) {
     const pi = await this.app.sessions.pi(conversation);
-    const entries = await pi.entries(
-      { order: "descending" },
-      40,
-      transcriptCursor(cursor),
-      ctx,
+    const start = transcriptCursor(cursor);
+    let size = 40;
+    let entries = await pi.entries({ order: "descending" }, size, start, ctx);
+    let transcript = transcriptEntries(
+      conversation.id,
+      entries.items,
+      this.app,
     );
+    // Leave room for the rest of the 16 MiB desktop response. Keep messages
+    // intact and use Pi's own cursor when a page needs fewer entries.
+    while (
+      size > 1 &&
+      Buffer.byteLength(JSON.stringify(transcript)) > 8 * 1024 * 1024
+    ) {
+      size = Math.max(1, Math.floor(entries.items.length / 2));
+      entries = await pi.entries({ order: "descending" }, size, start, ctx);
+      transcript = transcriptEntries(conversation.id, entries.items, this.app);
+    }
     return {
-      transcript: transcriptEntries(conversation.id, entries.items, this.app),
+      transcript,
       cursor: encodeCursor(entries.next),
       setup:
         cursor === undefined && conversation.status === "idle"
@@ -198,13 +210,12 @@ export class SessionHistory {
   async view(id: string): Promise<View> {
     const conversation = await this.app.sessions.conversation(id);
     const page = await this.readTranscript(conversation);
-    const live = await this.app.harness.snapshot(
-        LiveDoc,
-        conversation.piId,
-        ctx,
-      ),
-      inbox = await this.app.harness.snapshot(InboxDoc, conversation.piId, ctx);
-    const generatingParts = live?.generation?.message?.content ?? [];
+    const progress = await this.progress(conversation.piId);
+    const inbox = await this.app.harness.snapshot(
+      InboxDoc,
+      conversation.piId,
+      ctx,
+    );
     const work =
       (await this.app.harness.snapshot(WorkDoc, conversation.piId, ctx))
         ?.items ?? [];
@@ -250,32 +261,36 @@ export class SessionHistory {
         this.app.redact(messageText(item)).slice(0, 2000),
       ),
       command: this.app.runs.get(id)?.command?.snapshot(),
-      progress: {
-        generating: !!live?.generation,
-        compacting: !!live?.compactions?.length,
-        reasoning: this.app
-          .redact(reasoningText(generatingParts))
-          .slice(-16000),
-        // Once the model starts a tool call, its narration belongs to the
-        // activity record for this step. Plain answers can continue streaming.
-        partial: generatingParts.some((block) => block.type === "toolCall")
-          ? ""
-          : this.app
-              .redact(
-                generatingParts
-                  .filter((block) => block.type === "text")
-                  .map((block) => block.text)
-                  .join(""),
-              )
-              .slice(-16000),
-        tools:
-          live?.tools?.map((tool) => ({
-            callId: tool.callId,
-            name: tool.name,
-            status: tool.status,
-            output: this.app.redact(tool.output ?? "").slice(-2000),
-          })) ?? [],
-      },
+      progress,
+    };
+  }
+
+  async progress(piId: Conversation["piId"]): Promise<View["progress"]> {
+    const live = await this.app.harness.snapshot(LiveDoc, piId, ctx);
+    const generatingParts = live?.generation?.message?.content ?? [];
+    return {
+      generating: !!live?.generation,
+      compacting: !!live?.compactions?.length,
+      reasoning: this.app.redact(reasoningText(generatingParts)).slice(-16000),
+      // Once the model starts a tool call, its narration belongs to the
+      // activity record for this step. Plain answers can continue streaming.
+      partial: generatingParts.some((block) => block.type === "toolCall")
+        ? ""
+        : this.app
+            .redact(
+              generatingParts
+                .filter((block) => block.type === "text")
+                .map((block) => block.text)
+                .join(""),
+            )
+            .slice(-16000),
+      tools:
+        live?.tools?.map((tool) => ({
+          callId: tool.callId,
+          name: tool.name,
+          status: tool.status,
+          output: this.app.redact(tool.output ?? "").slice(-2000),
+        })) ?? [],
     };
   }
 }

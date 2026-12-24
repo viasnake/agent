@@ -102,7 +102,7 @@ class HotUpdateChecks(unittest.TestCase):
             for relative, content, error in [
                 ("install/systemd/agent.service", "changed unit", "Installation files"),
                 ("package.json", '{"agentHotDeployEpoch": 2}', "Storage or configuration"),
-                ("package-lock.json", '{"packages":{"node_modules/@earendil-works/pi-durable":{"version":"1.7.0"}}}', "Pi Durable"),
+                ("package-lock.json", '{"packages":{"node_modules/@earendil-works/pi-durable":{"version":"1.11.0"}}}', "Pi Durable"),
             ]:
                 file = staged / relative
                 original = file.read_text()

@@ -78,6 +78,13 @@ pub(super) fn show(
                                 ui.close();
                             }
                         }
+                        ui.separator();
+                        if theme::danger(ui, ready && !c.status.active(), "セッションを削除")
+                            .clicked()
+                        {
+                            op = Some(Operation::ConfirmDelete);
+                            ui.close();
+                        }
                     });
             }
             usage::show(ui, &view.usage);
@@ -215,6 +222,18 @@ pub(super) fn show(
                 egui::CollapsingHeader::new("前の依頼の成果物")
                     .id_salt((c.id, result.revision, "previous"))
                     .show(ui, |ui| result_body(ui, result, &mut markdown));
+            }
+            if let Some(notice) = &c.skill_notice {
+                ui.add_space(6.);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(notice);
+                    if ui
+                        .add_enabled(ready, egui::Link::new("Skills を開く"))
+                        .clicked()
+                    {
+                        op = Some(Operation::Configure(setup::Section::Skills, None));
+                    }
+                });
             }
             if ui.data(|d| d.get_temp::<bool>(applied_id(view)).unwrap_or_default()) {
                 ui.colored_label(theme::GREEN, "設定を適用しました");
@@ -368,7 +387,11 @@ fn composer(
                             .desired_rows(1)
                             .desired_width(f32::INFINITY)
                             .hint_text(placeholder)
-                            .char_limit(if answer { 2000 } else { 64000 }),
+                            .char_limit(if answer {
+                                2000
+                            } else {
+                                super::api::MAX_MESSAGE_CHARS
+                            }),
                     )
                 });
             ui.horizontal(|ui| {

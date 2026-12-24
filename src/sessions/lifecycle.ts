@@ -16,6 +16,7 @@ import { ConversationsDoc } from "./state.js";
 import type { Interruption } from "./state.js";
 import { AppError, hash } from "../security.js";
 import { messageText } from "./transcript.js";
+import { compactionRecorder } from "./usage.js";
 import type { Active } from "./run-state.js";
 import type { AgentService } from "../app.js";
 
@@ -23,6 +24,7 @@ export class RunLifecycle {
   constructor(
     private readonly app: Pick<
       AgentService,
+      | "admission"
       | "assertHealthy"
       | "exclusive"
       | "fail"
@@ -143,6 +145,8 @@ export class RunLifecycle {
                   content:
                     "Agent 自動進行：依頼の完了報告がありません。直近の担当報告・検証・差し戻しを読み、残った作業を進めてください。成果物の中身を確認し、根拠とともに project_report で納品してください。依頼の範囲で解決できない判断のみ request_user_input で質問してください。",
                   entry: { kind: "agent.project-followup" },
+                  // This reminder belongs to this run only. User inputs stay queued.
+                  onAbort: "withdraw",
                   requestId: randomUUID(),
                 });
                 return new Set([...(prior ?? []), ...evidence]);
@@ -239,7 +243,7 @@ export class RunLifecycle {
     detail = "応答を停止しました",
     cause: Interruption = "manual",
   ): Promise<{ id: string }> {
-    return this.app.exclusive(async () => {
+    const result = await this.app.exclusive(async () => {
       this.app.assertHealthy();
       const conversation = await this.app.sessions.conversation(id);
       const active = this.app.runs.get(id);
@@ -248,7 +252,7 @@ export class RunLifecycle {
         (conversation.status === "idle" ||
           conversation.status === "interrupted")
       )
-        return { id };
+        return { id, pending: this.app.admission.cancel(id) };
       await this.app.harness.commit(async (tx) => {
         const value = (await tx.doc(ConversationsDoc)).conversations.find(
           (item) => item.id === id,
@@ -300,17 +304,19 @@ export class RunLifecycle {
       this.app.notify(id);
       return { id };
     });
+    if (result.pending) {
+      await result.pending.catch(() => {});
+      this.app.assertHealthy();
+    }
+    return { id };
   }
 
-  async reserve(
-    id: string,
-    sessionId: string | undefined,
-    modelId: string,
-  ): Promise<void> {
+  async reserve(id: string, sessionId: string | undefined, modelId: string) {
     this.app.assertHealthy();
     const active = this.app.runs.get(id);
     if (!active) throw new Error("No active conversation");
-    await this.app.harness.commit(async (tx) => {
+    const harness = this.app.harness;
+    const taskId = await harness.commit(async (tx) => {
       const conversation = (await tx.doc(ConversationsDoc)).conversations.find(
         (item) => item.id === active.id,
       )!;
@@ -326,6 +332,11 @@ export class RunLifecycle {
       )
         throw new Error("Dispatch limit reached");
       conversation.requests++;
+      // Only blocking summaries run on the conversation's model dispatch path.
+      const live = await tx.doc(LiveDoc, conversation.piId);
+      return live.compactions?.find((item) => item.blocking)?.taskId;
     }, ctx);
+    if (taskId !== undefined)
+      return compactionRecorder(harness, active.piId, taskId);
   }
 }

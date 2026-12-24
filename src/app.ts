@@ -324,7 +324,9 @@ export class AgentService {
   }
 
   sanitize<T>(value: T): T {
-    if (typeof value === "string") return this.redact(value) as T;
+    // Bounded previews or partial provider chunks can end in a split surrogate.
+    if (typeof value === "string")
+      return this.redact(value).toWellFormed() as T;
     if (Array.isArray(value))
       return value.map((item) => this.sanitize(item)) as T;
     if (value && typeof value === "object")
@@ -345,6 +347,7 @@ export class AgentService {
 
   get busy() {
     return (
+      this.admission.preparingCount > 0 ||
       this.work.busy ||
       this.runs.size > 0 ||
       this.terminalRun !== undefined ||
@@ -447,7 +450,12 @@ export class AgentService {
   async close(): Promise<void> {
     if (this.closing) return;
     try {
-      await this.exclusive(() => this.work.close());
+      const pending = await this.exclusive(async () => {
+        const pending = this.admission.close();
+        await this.work.close();
+        return pending;
+      });
+      await Promise.allSettled(pending);
       for (const active of this.runs.values()) {
         if (!this.fatal)
           await this.lifecycle.stop(

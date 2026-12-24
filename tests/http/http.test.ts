@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { byteHash } from "../../src/security.js";
 import { fixture, answer, call, until } from "../fixtures/support.js";
 import { createServer } from "../../src/http/server.js";
 import { loadConfig } from "../../src/config/config.js";
@@ -152,6 +153,69 @@ test("explicit editor preparation initializes only the selected session as work"
       (await f.service.sessions.conversation(other.id)).workspaceCreated,
       false,
     );
+  } finally {
+    await app.close();
+  }
+});
+
+test("message limits count Unicode scalars and allow UTF-8 and JSON expansion only on send", async (t) => {
+  await using f = await fixture();
+  const app = await createServer(f.service);
+  const host = "127.0.0.1:8080",
+    origin = "http://" + host;
+  try {
+    const session = await app.inject({
+      url: "/api/session",
+      headers: { host, origin },
+    });
+    const headers = {
+      host,
+      origin,
+      cookie: session.headers["set-cookie"]!.toString().split(";")[0]!,
+      "x-csrf-token": session.json().csrf,
+    };
+    const id = randomUUID();
+    const send = t.mock.method(f.service.admission, "send", async () => ({
+      id,
+    }));
+    const post = (text: string, url = `/api/conversations/${id}/messages`) =>
+      app.inject({
+        method: "POST",
+        url,
+        headers,
+        payload: {
+          requestId: randomUUID(),
+          text,
+          attachments: ["attachments/文書.csv"],
+        },
+      });
+    for (const text of [
+      "あ".repeat(45000),
+      '🙂あ\n"'.repeat(16000),
+      "🙂".repeat(64000),
+      "\u0001".repeat(64000),
+    ]) {
+      assert.equal((await post(text)).statusCode, 202);
+      assert.equal(send.mock.calls.at(-1)!.arguments[2], text);
+    }
+    const escaped = await app.inject({
+      method: "POST",
+      url: `/api/conversations/${id}/messages`,
+      headers: { ...headers, "content-type": "application/json" },
+      payload: JSON.stringify({
+        requestId: randomUUID(),
+        text: "🙂".repeat(64000),
+      }).replaceAll("🙂", "\\ud83d\\ude42"),
+    });
+    assert.equal(escaped.statusCode, 202);
+    assert.equal(send.mock.calls.at(-1)!.arguments[2], "🙂".repeat(64000));
+    assert.equal((await post("🙂".repeat(64001))).statusCode, 400);
+    assert.equal((await post("\ud800")).statusCode, 400);
+    assert.equal(
+      (await post("あ".repeat(45000), "/api/conversations")).statusCode,
+      413,
+    );
+    assert.equal(send.mock.callCount(), 5);
   } finally {
     await app.close();
   }
@@ -311,6 +375,19 @@ test("local automatic session, Host/Origin/CSRF, idempotent requests, attachment
       headers,
     });
     assert.equal(download.body, "result");
+    const previewUrl = `/api/conversations/${id}/download?path=outputs%2Ffile.txt&sha256=${byteHash(download.rawPayload)}`;
+    assert.equal(
+      (await app.inject({ url: previewUrl, headers })).body,
+      "result",
+    );
+    await writeFile(
+      join(f.root, "work/conversations", id, "outputs/file.txt"),
+      "updated",
+    );
+    assert.equal(
+      (await app.inject({ url: previewUrl, headers })).statusCode,
+      409,
+    );
     assert.match(
       download.headers["content-disposition"]!.toString(),
       /^attachment/,

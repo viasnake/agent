@@ -10,6 +10,7 @@ import { createRequire } from "node:module";
 import { BedrockRuntimeClient } from "@aws-sdk/client-bedrock-runtime";
 import {
   fauxProvider,
+  fauxAssistantMessage,
   normalizeContext,
   type TranscriptContext,
   type ImageContent,
@@ -68,7 +69,65 @@ function eventFrame(name: string, payload: unknown): Buffer {
   return frame;
 }
 
-test("stopped inputs retain images and request IDs until a compatible model accepts them", async () => {
+test("a text-only request identifies just the selected files without copying their contents", async () => {
+  await using f = await fixture();
+  const { sessions, admission, files, history } = f.service;
+  const { id } = await sessions.create(randomUUID(), "File selection");
+  const upload = () =>
+    files.upload(
+      id,
+      randomUUID(),
+      "明細.csv",
+      Buffer.from("private CSV contents"),
+    );
+  const other = await upload(),
+    selected = await upload();
+  const request = randomUUID();
+  for (const path of [
+    "attachments/missing.csv",
+    "outputs/report.txt",
+    "attachments/../outputs/report.txt",
+  ]) {
+    await assert.rejects(
+      admission.send(id, request, "集計して", false, [path]),
+    );
+  }
+  await symlink(
+    selected.path.split("/")[1]!,
+    join(f.root, "work/conversations", id, "attachments/link.csv"),
+  );
+  await assert.rejects(
+    admission.send(id, request, "集計して", false, ["attachments/link.csv"]),
+  );
+  assert.equal(f.faux.state.callCount, 0);
+  let seen = "";
+  f.faux.setResponses([
+    (context) => {
+      seen = JSON.stringify(context.messages);
+      return fauxAssistantMessage("OK");
+    },
+  ]);
+  await admission.send(id, request, "集計して", false, [selected.path]);
+  await until(async () => (await sessions.conversation(id)).status === "idle");
+  const saved = (await history.export(id)).toString();
+  for (const text of [
+    seen,
+    saved,
+    JSON.stringify((await history.view(id)).transcript),
+  ]) {
+    assert.ok(text.includes(selected.path));
+    assert.ok(!text.includes(other.path));
+    assert.ok(!text.includes("private CSV contents"));
+  }
+  await admission.send(id, request, "集計して", false, [selected.path]);
+  await assert.rejects(
+    admission.send(id, request, "集計して", false, [other.path]),
+    /requestId/,
+  );
+  assert.equal(f.faux.state.callCount, 1);
+});
+
+test("stopped inputs retain images, file selections and request IDs until a compatible model accepts them", async () => {
   const faux = fauxProvider({
     tokensPerSecond: Infinity,
     models: [
@@ -110,7 +169,18 @@ test("stopped inputs retain images and request IDs until a compatible model acce
       () => false,
     ),
   );
-  await admission.send(id, randomUUID(), "check image", false, [file.path]);
+  const csv = await files.upload(
+    id,
+    randomUUID(),
+    "data.csv",
+    Buffer.from("test"),
+  );
+  await admission.send(id, randomUUID(), "check image", false, [
+    file.path,
+    csv.path,
+  ]);
+  const [pending] = (await history.view(id)).pendingInputs;
+  assert.ok(pending?.includes("check image") && pending.includes(csv.path));
   await lifecycle.stop(id);
   await sessions.selectModel(id, connection, "gpt-4.1");
   const request = randomUUID();
@@ -120,7 +190,7 @@ test("stopped inputs retain images and request IDs until a compatible model acce
       /画像入力/,
     );
     assert.equal((await sessions.conversation(id)).status, "interrupted");
-    assert.deepEqual((await history.view(id)).pendingInputs, ["check image"]);
+    assert.deepEqual((await history.view(id)).pendingInputs, [pending]);
     assert.equal(faux.state.callCount, 1);
   }
   await sessions.selectModel(id, connection, "faux-1");
@@ -134,7 +204,7 @@ test("stopped inputs retain images and request IDs until a compatible model acce
     .flatMap((e) => e.messages.filter((m) => m.role === "user"));
   assert.deepEqual(
     inputs.map((m) => m.content),
-    ["wait", "check image", "proceed"],
+    ["wait", pending, "proceed"],
   );
   assert.equal(inputs[1]!.images.length, 1);
   assert.equal(faux.state.callCount, 2);
