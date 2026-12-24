@@ -1,5 +1,6 @@
 import { setImmediate } from "node:timers/promises";
-import { ProjectEvidenceDoc, type MemberUsage } from "../projects/state.js";
+import { copyJson } from "@earendil-works/chord/json";
+import { ProjectEvidenceDoc } from "../projects/state.js";
 import { assignmentUsage, WorkDoc, type Work } from "../parallel/state.js";
 import type { AssistantMessage, Usage } from "@earendil-works/pi-ai";
 import {
@@ -9,6 +10,8 @@ import {
 import {
   AssistantEntry,
   defineDoc,
+  recordUsage,
+  type Tx,
   type CompactionResult,
   type TaskId,
   type TaskOutcome,
@@ -19,6 +22,36 @@ import {
   type UsageState,
 } from "@earendil-works/pi-durable";
 import { AppError } from "../security.js";
+
+export type DelegatedUsage = {
+  time: number;
+  model: string;
+  tokens: UsageState["models"][string];
+  error: boolean;
+  durationMs?: number;
+  inUsageDoc?: true;
+};
+
+// These calls run outside Pi's generation task. Commit their cumulative
+// charge and the dated record used by diagnostics in the same transaction.
+export async function recordDelegatedUsage(
+  tx: Tx,
+  id: ConversationId,
+  message: AssistantMessage,
+): Promise<DelegatedUsage> {
+  const model = `${message.provider}/${message.model}`;
+  await recordUsage(tx, id, "models", model, message.usage);
+  return {
+    model,
+    time: message.timestamp,
+    tokens: copyJson(message.usage, {
+      omitUndefinedProperties: true,
+    }) as DelegatedUsage["tokens"],
+    error: message.stopReason !== "stop",
+    ...(message.durationMs !== undefined && { durationMs: message.durationMs }),
+    inUsageDoc: true,
+  };
+}
 
 export type UsageTotals = {
   input: number;
@@ -167,7 +200,7 @@ function addTotals(total: UsageTotals, row: UsageTotals): void {
 export function conversationUsage(
   state: Readonly<UsageState> | undefined,
   work: readonly Work[] = [],
-  team: readonly MemberUsage[] = [],
+  team: readonly DelegatedUsage[] = [],
 ): ConversationUsage {
   const rows = (bucket: UsageState["models"]) =>
     Object.entries(bucket).map(([name, usage]) => ({
@@ -175,7 +208,9 @@ export function conversationUsage(
       ...usageTotals(usage),
     }));
   const models = rows(state?.models ?? {});
+  // Only add dated calls that are absent from Pi's cumulative counters.
   for (const a of [...assignmentUsage(work), ...team]) {
+    if (a.inUsageDoc) continue;
     const row = models.find((m) => m.name === a.model);
     if (row) addTotals(row, usageTotals(a.tokens));
     else models.push({ name: a.model, ...usageTotals(a.tokens) });
@@ -283,7 +318,15 @@ export async function recordedUsage(
       ...((await harness.snapshot(ProjectEvidenceDoc, id, context))?.usage ??
         []),
     ])
-      record(true, a.model, a.time, a.error, usageTotals(a.tokens));
+      record(
+        true,
+        a.model,
+        a.time,
+        a.error,
+        usageTotals(a.tokens),
+        undefined,
+        a.durationMs,
+      );
     const summaries = await harness.snapshot(SummaryUsage, id, context);
     for (const call of summaries?.calls ?? []) {
       const error =

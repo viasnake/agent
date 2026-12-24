@@ -1,5 +1,5 @@
 import { defineDoc } from "@earendil-works/pi-durable";
-import type { Usage } from "@earendil-works/pi-ai";
+import type { DelegatedUsage } from "../sessions/usage.js";
 import { z } from "zod";
 import { sourceCitation } from "./sources.js";
 import { edit, planInput, objectId } from "../parallel/state.js";
@@ -147,12 +147,6 @@ export const ProjectDoc = defineDoc<Project>({
   }),
   checkpointWhen: (_v, _ops, info) => info.deltasSinceBase >= 32,
 });
-export type MemberUsage = {
-  time: number;
-  model: string;
-  tokens: Pick<Usage, keyof Usage>;
-  error: boolean;
-};
 export const ProjectEvidenceDoc = defineDoc<{
   patches: Record<
     string,
@@ -164,7 +158,7 @@ export const ProjectEvidenceDoc = defineDoc<{
       repo: string;
     }
   >;
-  usage: MemberUsage[];
+  usage: DelegatedUsage[];
 }>({
   kind: "agent.project-evidence",
   version: 1,

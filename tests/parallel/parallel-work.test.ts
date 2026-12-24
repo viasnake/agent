@@ -9,6 +9,7 @@ import {
   type FauxResponseFactory,
 } from "@earendil-works/pi-ai";
 import { fixture, call, answer, until } from "../fixtures/support.js";
+import { UsageDoc } from "@earendil-works/pi-durable";
 import { WorkDoc, planInput } from "../../src/parallel/state.js";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { workFixture } from "../fixtures/parallel-work-fixture.js";
@@ -113,6 +114,16 @@ test("normal Pi request overlaps both producers, checks a frozen patch, repairs 
       7,
     );
 
+    const ledger = await f.service.harness.snapshot(UsageDoc, owner.piId, ctx);
+    assert.equal(
+      ledger?.models["faux/faux-1"]?.totalTokens,
+      stats.total.totalTokens,
+    );
+    assert.deepEqual(
+      (await f.service.history.view(f.id)).usage.total,
+      stats.total,
+    );
+
     const bytes = await f.service.work.download(
       owner,
       second.id,
@@ -188,9 +199,19 @@ test("normal Pi request overlaps both producers, checks a frozen patch, repairs 
       }).trim(),
       second.candidate!.tree,
     );
+    const total = (await f.service.history.view(f.id)).usage.total;
     await f.service.close();
     const reopened = await fixture([], { root: f.root });
     try {
+      assert.deepEqual(
+        (await reopened.service.history.view(f.id)).usage.total,
+        total,
+      );
+      assert.deepEqual(
+        (await reopened.service.history.usageStatistics({ id: f.id }, ctx))
+          .total,
+        total,
+      );
       assert.deepEqual(
         await reopened.service.work.download(
           owner,

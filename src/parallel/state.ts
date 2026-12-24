@@ -1,4 +1,5 @@
-import type { ModelThinkingLevel, Usage } from "@earendil-works/pi-ai";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { DelegatedUsage } from "../sessions/usage.js";
 import { z } from "zod";
 import { defineDoc } from "@earendil-works/pi-durable";
 
@@ -69,12 +70,7 @@ export type Attempt = {
   detail?: string;
   content?: string | null;
   guidance?: string;
-  usage?: {
-    time: number;
-    model: string;
-    tokens: Pick<Usage, keyof Usage>;
-    error: boolean;
-  };
+  usage?: DelegatedUsage;
 };
 export type Candidate = {
   id: string;

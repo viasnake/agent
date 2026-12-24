@@ -6,6 +6,7 @@ import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import type { Harness } from "@earendil-works/pi-durable";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { z } from "zod";
+import { recordDelegatedUsage } from "../sessions/usage.js";
 import type { Conversation } from "../sessions/state.js";
 import { AppError, byteHash } from "../security.js";
 import { gitWorkInput, gitWorkResult } from "../parallel/state.js";
@@ -92,12 +93,8 @@ export class ProjectTeam {
     signal.throwIfAborted();
     const response = await generate(system, prompt, signal);
     await this.options.harness().commit(async (tx) => {
-      (await tx.doc(ProjectEvidenceDoc, owner.piId)).usage.push({
-        time: Date.now(),
-        model: response.provider + "/" + response.model,
-        tokens: response.usage,
-        error: response.stopReason !== "stop",
-      });
+      const usage = await recordDelegatedUsage(tx, owner.piId, response);
+      (await tx.doc(ProjectEvidenceDoc, owner.piId)).usage.push(usage);
     }, ctx);
     signal.throwIfAborted();
     if (response.stopReason !== "stop")

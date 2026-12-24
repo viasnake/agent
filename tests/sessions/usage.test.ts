@@ -45,6 +45,19 @@ test("usage combines model and tool buckets without repricing recorded totals or
     ["provider/model-a", "provider/model-b"],
   );
   assert.equal(result.tools[0]!.name, "nested");
+  const call = {
+    model: "provider/model-a",
+    time: 1,
+    error: false,
+    tokens: usage,
+  };
+  const mixed = conversationUsage(
+    { models: { [call.model]: usage }, tools: {} },
+    [],
+    [call, { ...call, time: 2, inUsageDoc: true }],
+  );
+  assert.equal(mixed.total.totalTokens, 2 * usage.totalTokens);
+  assert.equal(mixed.total.cost, 2 * usage.cost.total);
   assert.equal(conversationUsage(undefined).total.totalTokens, 0);
 });
 

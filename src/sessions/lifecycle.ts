@@ -145,6 +145,8 @@ export class RunLifecycle {
                   content:
                     "Agent 自動進行：依頼の完了報告がありません。直近の担当報告・検証・差し戻しを読み、残った作業を進めてください。成果物の中身を確認し、根拠とともに project_report で納品してください。依頼の範囲で解決できない判断のみ request_user_input で質問してください。",
                   entry: { kind: "agent.project-followup" },
+                  // This reminder belongs to this run only. User inputs stay queued.
+                  onAbort: "withdraw",
                   requestId: randomUUID(),
                 });
                 return new Set([...(prior ?? []), ...evidence]);

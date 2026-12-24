@@ -23,9 +23,9 @@
   },
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "3.1189.0",
-    "@earendil-works/chord": "1.10.0",
-    "@earendil-works/pi-ai": "1.10.0",
-    "@earendil-works/pi-durable": "1.10.0",
+    "@earendil-works/chord": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-durable": "1.11.0",
     "@fastify/cookie": "11.1.5",
     "@fastify/rate-limit": "11.3.0",
     "@fastify/websocket": "11.3.8",

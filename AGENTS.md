@@ -185,7 +185,7 @@ systemd and enforcing SELinux. Windows x64 and macOS run it in a local QEMU VM.
 - Keep API keys and ChatGPT OAuth separate. Use public Pi OAuth, session-bound
   single-use ten-minute login, loopback callback and explicit full URL submission.
   Serialize refresh, persist installation UUID and reject stale writes. Never
-  infer account identity from Pi 1.10.0. Use Pi Copilot Device Flow with empty
+  infer account identity from Pi OAuth credentials. Use Pi Copilot Device Flow with empty
   Enterprise domain, no callback port, getAuth and getAvailable. Reject missing
   permissions. Require explicit confirmation for inference tests and use granted models.
 - Auto is explicit. Use one generation connection and a compatible explicit

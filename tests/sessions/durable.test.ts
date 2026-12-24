@@ -28,6 +28,49 @@ test("a rejected admission leaves the Pi agent, session and request ID untouched
   assert.equal((await sessions.conversation(id)).requests, 1);
 });
 
+test("stopping withdraws run-only input and preserves the user's queued instruction exactly once", async (t) => {
+  await using f = await fixture([answer("resumed")]);
+  const { sessions, harness, admission, lifecycle, history } = f.service;
+  const { id } = await sessions.create(randomUUID(), "pending inputs");
+  const pi = await sessions.piConversation(id);
+  t.mock.method(sessions, "pi", async () => pi);
+  const abort = t.mock.method(pi, "abort");
+  // Queue both inputs at the same boundary, before the first dispatch.
+  const paused = t.mock.method(harness, "resume", () => {});
+  await admission.send(id, randomUUID(), "first");
+  const request = randomUUID();
+  await admission.send(id, request, "queued");
+  const reminder = await harness.commit(
+    (tx) =>
+      pi.admit(tx, {
+        type: "input",
+        content: "internal reminder",
+        entry: { kind: "agent.project-followup" },
+        whenBusy: "followUp",
+        onAbort: "withdraw",
+        requestId: randomUUID(),
+      }),
+    ctx,
+  );
+  paused.mock.restore();
+  await lifecycle.stop(id);
+  const { withdrawn } = (await abort.mock.calls[0]!.result)!;
+  assert.deepEqual(
+    withdrawn.map((item) => [item.conversationId, item.id]),
+    [[pi.id, reminder]],
+  );
+  await admission.send(id, request, "queued");
+  assert.equal(f.faux.state.callCount, 0);
+  assert.deepEqual((await history.view(id)).pendingInputs, ["queued"]);
+  await admission.send(id, randomUUID(), "", true);
+  await until(async () => (await sessions.conversation(id)).status === "idle");
+  const view = await history.view(id);
+  assert.deepEqual(view.pendingInputs, []);
+  const messages = view.transcript.flatMap((entry) => entry.messages);
+  assert.equal(messages.filter((m) => m.content === "queued").length, 1);
+  assert.equal(f.faux.state.callCount, 1);
+});
+
 function smallProvider() {
   return fauxProvider({
     tokensPerSecond: Infinity,

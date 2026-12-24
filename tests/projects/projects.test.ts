@@ -9,6 +9,7 @@ import {
   type FauxResponseFactory,
 } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import { UsageDoc } from "@earendil-works/pi-durable";
 import { workFixture } from "../fixtures/parallel-work-fixture.js";
 import { fixture, call, answer, until } from "../fixtures/support.js";
 import {
@@ -173,13 +174,18 @@ test("the lead delegates competing solutions, specialists investigate and repair
   assert.match(patch, /\+A\n/);
   assert.doesNotMatch(patch, /\+B\n/);
   assert.equal((await f.service.sessions.conversation(f.id)).requests, 16);
+  const stats = await f.service.history.usageStatistics({ id: f.id }, ctx);
   assert.equal(
-    (await f.service.history.usageStatistics({ id: f.id }, ctx)).models.reduce(
-      (n, m) => n + m.calls,
-      0,
-    ),
+    stats.models.reduce((n, m) => n + m.calls, 0),
     16,
   );
+  const pi = await f.service.sessions.piConversation(f.id);
+  const ledger = await f.service.harness.snapshot(UsageDoc, pi.id, ctx);
+  assert.equal(
+    ledger?.models["faux/faux-1"]?.totalTokens,
+    stats.total.totalTokens,
+  );
+  assert.deepEqual(view.usage.total, stats.total);
   const old = p.members[0]!;
   f.faux.setResponses([
     call("project_report", {
