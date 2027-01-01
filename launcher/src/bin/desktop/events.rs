@@ -191,7 +191,15 @@ mod tests {
         let stdout = std::str::from_utf8(&output.stdout).unwrap();
         let (id, wire) = stdout.split_once('\n').unwrap();
         let id = id.parse().unwrap();
-        let (events, body) = wire.split_at(wire.trim_end().rfind('\n').unwrap() + 1);
+        let (wire, body) = wire.trim_end().rsplit_once('\n').unwrap();
+        let (events, record) = wire.split_at(wire.rfind('\n').unwrap() + 1);
+        let detail: crate::api::ActivityDetail = serde_json::from_str(record).unwrap();
+        assert_eq!(detail.session_id, id);
+        assert_eq!(
+            detail.command.as_deref(),
+            Some("printf 'example %s\\n' result; exit 7")
+        );
+        assert!(detail.output.as_deref().unwrap().contains("example result"));
         let mut stream = events.as_bytes();
         let mut streamed = false;
         let mut running_read = false;
@@ -245,6 +253,26 @@ mod tests {
                     .unwrap()
                     .contains("desktop-test")
             );
+            let command = view
+                .transcript
+                .iter()
+                .find(|e| e.id == detail.key.entry)
+                .unwrap();
+            let call = command
+                .messages
+                .iter()
+                .flat_map(|m| &m.tool_calls)
+                .find(|t| t.detail == Some(detail.key.call))
+                .unwrap();
+            assert_eq!(call.name, "bash");
+            let result = view
+                .transcript
+                .iter()
+                .find(|e| Some(e.id) == detail.key.result)
+                .unwrap();
+            assert!(result.messages.iter().any(|m| m.is_error
+                && m.content.is_empty()
+                && m.tool_call_id.as_ref() == Some(&call.id)));
             let messages = view
                 .transcript
                 .iter()

@@ -157,15 +157,23 @@ function toolTarget(
 export function transcriptEntries(
   id: string,
   entries: readonly EntryRecord[],
-  output: { redact(text: string): string; sanitize(value: unknown): unknown },
+  output: { redact(text: string): string },
   labels: ReadonlyMap<string, string> = new Map(),
+  desktop = false,
 ) {
   return entries.map((entry) => ({
     id: entry.id,
     messages: recordedMessages(entry).map(
       ({ message, index: messageIndex }) => {
-        const content = output.redact(messageText(message));
         const visible = isConversationMessage(message);
+        const narration =
+          message.role === "assistant" &&
+          message.content.some((p) => p.type === "toolCall");
+        // The desktop requests an individual result only when it is expanded.
+        const content =
+          !desktop || visible || narration
+            ? output.redact(messageText(message))
+            : "";
         return {
           role: message.role,
           visibleInTranscript: visible,
@@ -182,7 +190,7 @@ export function transcriptEntries(
           toolName: message.role === "toolResult" ? message.toolName : null,
           toolCallId: message.role === "toolResult" ? message.toolCallId : null,
           reasoning:
-            message.role === "assistant"
+            !desktop && message.role === "assistant"
               ? output.redact(reasoningText(message.content)).slice(-16000)
               : "",
           toolCalls:
@@ -198,13 +206,10 @@ export function transcriptEntries(
                       output,
                       labels,
                     ),
-                    argsText: output
-                      .redact(JSON.stringify(output.sanitize(block.arguments)))
-                      .slice(0, 2000),
                   }))
               : [],
           images:
-            typeof message.content === "string"
+            (desktop && !visible) || typeof message.content === "string"
               ? []
               : message.content.flatMap((block, blockIndex) =>
                   block.type === "image"

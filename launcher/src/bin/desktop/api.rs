@@ -79,6 +79,25 @@ pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub target: Option<String>,
+    pub detail: Option<usize>,
+}
+
+#[derive(Clone, Copy, Deserialize, Debug, PartialEq, Eq, Hash)]
+pub struct ActivityKey {
+    pub entry: u64,
+    pub call: usize,
+    pub result: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityDetail {
+    pub session_id: Uuid,
+    #[serde(flatten)]
+    pub key: ActivityKey,
+    pub command: Option<String>,
+    pub output: Option<String>,
+    pub duration_ms: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -279,6 +298,7 @@ pub enum Operation {
     Preview(String),
     Transfer(super::files::Transfer),
     Older(String),
+    Inspect(ActivityKey),
     Configure(super::setup::Section, Option<Value>),
     Setup(super::setup::Request),
     Models,
@@ -308,6 +328,7 @@ pub enum Reply {
     List(Vec<Summary>),
     Snapshot(Vec<Summary>, Option<Box<View>>),
     Older(Page),
+    Inspected(ActivityDetail),
     Setup(Value),
     Models(Models),
     Selected(Summary),
@@ -684,6 +705,20 @@ impl Client {
                 unreachable!("local navigation")
             }
             Operation::Setup(request) => Ok(Reply::Setup(request.execute(self)?)),
+            Operation::Inspect(key) => {
+                let id = selected.context("セッションを選択してください。")?;
+                let mut path =
+                    format!("{LIST}/{id}/activity?entry={}&call={}", key.entry, key.call);
+                if let Some(result) = key.result {
+                    path.push_str(&format!("&result={result}"));
+                }
+                let detail: ActivityDetail = self.send(Method::GET, &path, None)?;
+                ensure!(
+                    detail.session_id == id && detail.key == *key,
+                    "操作の詳細が一致しません。"
+                );
+                Ok(Reply::Inspected(detail))
+            }
             Operation::Older(cursor) => {
                 let id = selected.context("セッションを選択してください。")?;
                 ensure!(
@@ -1049,6 +1084,31 @@ mod tests {
         assert!(matches!(client.execute(Some(open), &op),Ok(Reply::Deleted(found)) if found==id));
         let request = json!(format!("delete /api/conversations/{id} http/1.1"));
         assert_eq!(task.join().unwrap(), [request.clone(), request]);
+    }
+
+    #[test]
+    fn the_activity_inspector_only_accepts_the_selected_session_and_result() {
+        let id = Uuid::new_v4();
+        let receipt = |session, result| json!({"sessionId":session,"entry":6,"call":1,"result":result,"command":"git log -1","output":"example"});
+        let (mut client, task) = exchange(vec![
+            (200, json!({"csrf":"b".repeat(64)})),
+            (200, receipt(Uuid::new_v4(), 7)),
+            (200, receipt(id, 8)),
+            (200, receipt(id, 7)),
+        ]);
+        let op = Operation::Inspect(ActivityKey {
+            entry: 6,
+            call: 1,
+            result: Some(7),
+        });
+        assert!(client.execute(None, &op).is_err());
+        assert!(client.execute(Some(id), &op).is_err());
+        assert!(client.execute(Some(id), &op).is_err());
+        assert!(matches!(
+            client.execute(Some(id), &op),
+            Ok(Reply::Inspected(_))
+        ));
+        assert!(task.join().unwrap().is_empty());
     }
 
     #[test]

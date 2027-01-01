@@ -35,6 +35,13 @@ model.setResponses([
   },
   () =>
     fauxAssistantMessage(
+      fauxToolCall("bash", {
+        command: "printf 'example %s\\n' result; exit 7",
+      }),
+      { stopReason: "toolUse" },
+    ),
+  () =>
+    fauxAssistantMessage(
       fauxToolCall("skill_save", {
         name: "desktop-test",
         content:
@@ -123,6 +130,7 @@ try {
         if (complete) break;
         start.resolve();
       } else if (line.startsWith("data: ")) {
+        assert.doesNotMatch(line, /example result|exit 7|Verified procedure/);
         const event = JSON.parse(line.slice(6));
         const progress = event.progress ?? event;
         if (
@@ -166,6 +174,34 @@ try {
     assert.ok(complete);
     const final = await app.inject({ url, headers });
     assert.equal(final.statusCode, 200);
+    assert.doesNotMatch(
+      final.body,
+      /example result|exit 7|Verified procedure|argsText|"reasoning"/,
+    );
+    const { transcript } = final.json();
+    let command: number | undefined, result: number | undefined;
+    for (const entry of transcript)
+      for (const message of entry.messages) {
+        for (const call of message.toolCalls) {
+          if (call.name === "bash") {
+            command = entry.id;
+            assert.equal(call.detail, 0);
+            result = transcript.find(
+              (record: { messages: { toolCallId: string }[] }) =>
+                record.messages.some((m) => m.toolCallId === call.id),
+            )?.id;
+          }
+          if (call.name === "skill_save") assert.equal(call.detail, undefined);
+        }
+      }
+    assert.ok(command && result);
+    const detail = await app.inject({
+      url: `${url}/activity?entry=${command}&call=0&result=${result}`,
+      headers,
+    });
+    assert.equal(detail.statusCode, 200);
+    assert.match(detail.json().output, /example result/);
+    console.log(detail.body);
     console.log(final.body);
   } finally {
     start.resolve();

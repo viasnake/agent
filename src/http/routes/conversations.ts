@@ -9,6 +9,8 @@ import {
 } from "@earendil-works/chord/context";
 import { conversationView } from "../../sessions/state.js";
 import type { AgentService } from "../../app.js";
+import { activityDetail, activityQuery } from "../../sessions/activity.js";
+import { desktopPage, desktopView } from "../desktop.js";
 import { identifier, requestId } from "../schema.js";
 
 // Match egui's Unicode scalar count, including for supplementary characters.
@@ -77,9 +79,19 @@ export function registerConversations(
       { cursor } = z.object({ cursor: transcriptCursor }).parse(request.query);
     return service.sanitize(
       cursor === undefined
-        ? await service.history.view(id)
-        : await service.history.page(id, cursor),
+        ? desktopView(await service.history.view(id, "desktop"))
+        : desktopPage(await service.history.page(id, cursor, "desktop")),
     );
+  });
+  app.get("/api/conversations/:id/activity", async (request) => {
+    const { id } = identifier.parse(request.params);
+    const query = activityQuery.parse(request.query);
+    const detail = await activityDetail(
+      await service.sessions.piConversation(id),
+      query,
+      (value) => service.redact(value),
+    );
+    return { sessionId: id, ...detail };
   });
   app.get("/api/conversations/:id/usage", async (request) =>
     service.sanitize(

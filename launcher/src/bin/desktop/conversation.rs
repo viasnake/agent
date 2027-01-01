@@ -1,4 +1,6 @@
 mod activity;
+mod scrollback;
+pub(super) use scrollback::Reader;
 
 use super::api::{Operation, Status, Summary, View};
 use super::{document::Renderer, images::Images, setup, theme, usage};
@@ -16,6 +18,8 @@ pub(super) fn applied_id(view: &View) -> egui::Id {
 }
 
 pub(super) struct Input<'a> {
+    pub reader: &'a mut Reader,
+    pub can_load: bool,
     pub draft: &'a mut String,
     pub attachments: &'a [String],
     pub ready: bool,
@@ -33,6 +37,8 @@ pub(super) fn show(
     show_notice: impl FnOnce(&mut Ui),
 ) -> Option<Operation> {
     let Input {
+        reader,
+        can_load,
         draft,
         attachments,
         ready,
@@ -183,39 +189,14 @@ pub(super) fn show(
             }
         });
     show_notice(ui);
-    ScrollArea::vertical()
-        .id_salt(("history", c.id))
-        .stick_to_bottom(true)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            if let Some(cursor) = &view.cursor
-                && ui
-                    .add_enabled(ready, Button::new("以前の履歴を読み込む"))
-                    .clicked()
-            {
-                op = Some(Operation::Older(cursor.clone()));
-            }
-            let mut markdown = Renderer::new(ui, images, compact);
-            for row in activity::rows(view) {
-                match row {
-                    activity::Row::Note(text) => activity::note(ui, text),
-                    activity::Row::Group(id, steps) => activity::group(ui, id, &steps),
-                    activity::Row::Message(id, msg) => {
-                        let user = msg.role == "user";
-                        ui.add_space(if compact { 6. } else { 12. });
-                        if !msg.content.is_empty() {
-                            if user {
-                                user_message(ui, &msg.content, compact);
-                            } else {
-                                markdown.show(ui, &msg.content);
-                            }
-                        }
-                        for image in msg.images.iter().take(8) {
-                            markdown.images.message(ui, id, &image.url, user);
-                        }
-                    }
-                }
-            }
+    let mut markdown = Renderer::new(ui, images, compact);
+    let load = reader.show(
+        ui,
+        view,
+        &mut markdown,
+        compact,
+        can_load,
+        |ui, markdown| {
             if c.status == Status::Running {
                 if let Some(note) = &view.progress.note {
                     activity::note(ui, note);
@@ -230,7 +211,7 @@ pub(super) fn show(
                     if !p.summary.is_empty() && result.deliverable.as_deref() != Some(&p.summary) {
                         markdown.show(ui, &p.summary);
                     }
-                    result_body(ui, result, &mut markdown);
+                    result_body(ui, result, markdown);
                 } else {
                     if !p.summary.is_empty() {
                         ui.strong(if p.status == "delivered" {
@@ -244,7 +225,7 @@ pub(super) fn show(
             } else if let Some(result) = view.delivery() {
                 egui::CollapsingHeader::new("前の依頼の成果物")
                     .id_salt((c.id, result.revision, "previous"))
-                    .show(ui, |ui| result_body(ui, result, &mut markdown));
+                    .show(ui, |ui| result_body(ui, result, markdown));
             }
             if let Some(notice) = &c.skill_notice {
                 ui.add_space(6.);
@@ -297,11 +278,12 @@ pub(super) fn show(
                     }
                 }
             }
-            if ready && let Some(path) = markdown.open_file {
+            if ready && let Some(path) = markdown.open_file.take() {
                 op = Some(Operation::Preview(path));
             }
-        });
-    op
+        },
+    );
+    op.or(load)
 }
 
 fn result_body(ui: &mut Ui, result: &super::api::Post, markdown: &mut Renderer<'_>) {
@@ -761,6 +743,8 @@ fn narrow_header_keeps_actions_visible_and_opens_pending_inputs_on_click() {
                     ui,
                     &view,
                     Input {
+                        reader: &mut Default::default(),
+                        can_load: true,
                         draft: &mut String::new(),
                         attachments: &[],
                         ready: true,
