@@ -132,6 +132,17 @@ export class SessionHistory {
     throw new AppError(413, "会話の保存上限を超えています");
   }
 
+  private toolLabels() {
+    const labels = new Map<string, string>();
+    for (const server of this.app.settings.snapshot().mcp)
+      for (const tool of this.app.mcp.statuses.get(server.id)?.tools ?? [])
+        labels.set(
+          mcpToolName(server.id, tool.name),
+          mcpToolLabel(server, tool.name),
+        );
+    return labels;
+  }
+
   async usageStatistics(
     target: { id: string } | UsagePeriod,
     context: Context,
@@ -141,18 +152,11 @@ export class SessionHistory {
       "id" in target
         ? [await this.app.sessions.conversation(target.id)]
         : await this.app.sessions.visibleRecords();
-    const labels = new Map<string, string>();
-    for (const server of this.app.settings.snapshot().mcp)
-      for (const tool of this.app.mcp.statuses.get(server.id)?.tools ?? [])
-        labels.set(
-          mcpToolName(server.id, tool.name),
-          mcpToolLabel(server, tool.name),
-        );
     const result = await recordedUsage(
       harness,
       sessions.map((session) => session.piId),
       context,
-      labels,
+      this.toolLabels(),
       "id" in target ? undefined : target,
     );
     this.app.assertHealthy();
@@ -164,12 +168,14 @@ export class SessionHistory {
   private async readTranscript(conversation: Conversation, cursor?: string) {
     const pi = await this.app.sessions.pi(conversation);
     const start = transcriptCursor(cursor);
+    const labels = this.toolLabels();
     let size = 40;
     let entries = await pi.entries({ order: "descending" }, size, start, ctx);
     let transcript = transcriptEntries(
       conversation.id,
       entries.items,
       this.app,
+      labels,
     );
     // Leave room for the rest of the 16 MiB desktop response. Keep messages
     // intact and use Pi's own cursor when a page needs fewer entries.
@@ -179,7 +185,12 @@ export class SessionHistory {
     ) {
       size = Math.max(1, Math.floor(entries.items.length / 2));
       entries = await pi.entries({ order: "descending" }, size, start, ctx);
-      transcript = transcriptEntries(conversation.id, entries.items, this.app);
+      transcript = transcriptEntries(
+        conversation.id,
+        entries.items,
+        this.app,
+        labels,
+      );
     }
     return {
       transcript,
@@ -268,29 +279,42 @@ export class SessionHistory {
   async progress(piId: Conversation["piId"]): Promise<View["progress"]> {
     const live = await this.app.harness.snapshot(LiveDoc, piId, ctx);
     const generatingParts = live?.generation?.message?.content ?? [];
+    const preparing = generatingParts.findLast(
+      (part) => part.type === "toolCall",
+    );
+    const text = this.app
+      .redact(
+        generatingParts
+          .filter((block) => block.type === "text")
+          .map((block) => block.text)
+          .join(""),
+      )
+      .slice(-16000);
     return {
       generating: !!live?.generation,
       compacting: !!live?.compactions?.length,
       reasoning: this.app.redact(reasoningText(generatingParts)).slice(-16000),
-      // Once the model starts a tool call, its narration belongs to the
-      // activity record for this step. Plain answers can continue streaming.
-      partial: generatingParts.some((block) => block.type === "toolCall")
-        ? ""
-        : this.app
-            .redact(
-              generatingParts
-                .filter((block) => block.type === "text")
-                .map((block) => block.text)
-                .join(""),
-            )
-            .slice(-16000),
+      // Keep public narration visible while the model prepares a call. Never
+      // treat narration as a final answer or read the unfinished arguments.
+      partial: preparing ? "" : text,
+      ...(preparing && text ? { note: text } : {}),
+      // Arguments may still be incomplete. A planned call is not an execution.
       tools:
-        live?.tools?.map((tool) => ({
-          callId: tool.callId,
-          name: tool.name,
-          status: tool.status,
-          output: this.app.redact(tool.output ?? "").slice(-2000),
-        })) ?? [],
+        preparing?.name && preparing.id
+          ? [
+              {
+                callId: preparing.id,
+                name: preparing.name,
+                status: "preparing",
+                output: "",
+              },
+            ]
+          : (live?.tools?.map((tool) => ({
+              callId: tool.callId,
+              name: tool.name,
+              status: tool.status,
+              output: this.app.redact(tool.output ?? "").slice(-2000),
+            })) ?? []),
     };
   }
 }

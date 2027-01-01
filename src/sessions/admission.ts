@@ -5,6 +5,7 @@ import {
 } from "../projects/input.js";
 import { compaction, hasImage } from "../models/guard.js";
 import { autoModelId } from "../models/routing.js";
+import { initialTitle } from "./title.js";
 import type { Choice } from "./choices.js";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
@@ -139,6 +140,7 @@ Working directory: ${join(this.app.config.dataRoot, "work/conversations", id)}. 
 Shared persistent directory: ${join(this.app.config.dataRoot, "work/shared")}. Every session can read and reuse shared files through the standard tools using absolute paths. Shared files are live mutable files, not session snapshots. Work under the shared directory survives session deletion; session-local files and checkouts do not.
 Keep Git checkouts inside the session workspace. Reuse an existing session checkout or clone from the authorized upstream. Create linked worktrees from the session's own clone inside this session.
 Before using a repository for current upstream work, fetch the relevant branch from its authorized upstream through the standard bash tool in the session clone. For example, run git fetch --no-tags --no-recurse-submodules --no-prune --no-prune-tags --refmap= origin refs/heads/<branch>, then use FETCH_HEAD for current code reads and as the base for new edits. A fresh clone directly from upstream already supplies the refs it fetched. Keep existing branches and edits intact; never pull automatically. If a fetch fails or the branch is unavailable, tell the user and do not treat cached content as current. Use local state when the task explicitly concerns local changes or a pinned revision.
+For multi-step work, briefly tell the user in Japanese what you are about to do before acting and when your plan changes or you hit a blocker. Keep updates useful for intervention; do not include private reasoning, credentials or raw tool output. Skip routine narration for simple replies.
 When resuming interrupted work, inspect the history and actual state with ordinary commands/API before repeating a command or external change. If the result is uncertain, ask the user in this conversation. A tool failure or missing evidence must be stated honestly. A finished response is not proof that the result is correct.
 Answer questions directly. A request for an explanation or a plan does not authorize implementing it. Use ordinary tools and verify changes with appropriate checks. Delegate only if independent work benefits the request. For independent edits to 2–6 disjoint files, use parallel_work with a pinned base and a local test; inspect the frozen diff and use the exact parallel_work_export patch for authorized integration. Use parallel_work_retry for failed checks. Do not resume paused or cancelled work without a user decision.
 Use project_team for distinct roles or competing proposals and project_report when a requested deliverable needs independent review. Do not routinely invoke either for simple answers or edits. Only when using these tools, read project_status for the current revision before starting or after new input. On the first team or report call, use intent change to revise the previous request, supplement to extend unfinished work, or new for a separate request. Treat prior results as context and recheck affected evidence. For competing changes inspect project_review, select a passing project_adopt patch and verify the integrated result. After starting team work or reporting progress, finish with project_report(stage=delivered) including the actual deliverable, verification evidence and primary sources. Correct unsupported claims and resubmit if the reviewer requests changes. Ask request_user_input only for a blocking decision, missing authority or essential input.
@@ -540,10 +542,21 @@ ${this.app.config.instructions}${this.app.redact(catalog)}`;
                 record.status === "interrupted",
               );
             }
+            // Commit the title with the first accepted instruction, not with a draft,
+            // a resume prompt or attachment metadata.
+            if (
+              record.awaitingTitle &&
+              inputEntry.kind === "agent.user-input" &&
+              !options.continuing
+            ) {
+              record.title = initialTitle(this.app.redact(text));
+              delete record.awaitingTitle;
+            }
             record.status = "running";
             record.detail = "";
             delete record.interruption;
             record.updatedAt = Date.now();
+            record.activityAt = record.updatedAt;
             if (starting) {
               delete record.skillNotice;
               record.skills = skillState;

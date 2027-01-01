@@ -1,8 +1,66 @@
 import type { FastifyInstance } from "fastify";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import type { View } from "../../api/contracts.js";
 import type { AgentService } from "../../app.js";
 import { AppError } from "../../security.js";
 import { identifier } from "../schema.js";
+
+function publicProgress({
+  partial,
+  note,
+  compacting,
+  generating,
+  tools,
+}: View["progress"]) {
+  return {
+    partial,
+    note,
+    compacting,
+    generating,
+    tools: tools.map(({ callId, name, status }) => ({ callId, name, status })),
+  };
+}
+
+// Reconnects and entry changes use full snapshots. Keep the same disclosure
+// boundary on these events as on the incremental progress stream.
+function snapshot({ progress, transcript, command, work, ...view }: View) {
+  return {
+    ...view,
+    progress: publicProgress(progress),
+    command: command && { state: command.state },
+    work: work.map(({ id, status, assignments }) => ({
+      id,
+      status,
+      assignments: assignments.map(({ path }) => ({ path })),
+    })),
+    transcript: transcript.map(({ id, messages }) => ({
+      id,
+      messages: messages.map(
+        ({
+          role,
+          visibleInTranscript,
+          content,
+          images,
+          toolCalls,
+          toolCallId,
+          isError,
+        }) => ({
+          role,
+          visibleInTranscript,
+          content: visibleInTranscript || toolCalls.length ? content : "",
+          images: visibleInTranscript ? images : [],
+          toolCalls: toolCalls.map(({ id, name, target }) => ({
+            id,
+            name,
+            target,
+          })),
+          toolCallId,
+          isError,
+        }),
+      ),
+    })),
+  };
+}
 
 export function registerEvents(
   app: FastifyInstance,
@@ -74,14 +132,12 @@ export function registerEvents(
           if (full) {
             lastProgress = undefined;
             const view = await service.history.view(id);
-            wire = `event: snapshot\ndata: ${JSON.stringify(service.sanitize(view))}\n\n`;
+            wire = `event: snapshot\ndata: ${JSON.stringify(service.sanitize(snapshot(view)))}\n\n`;
           } else {
-            // Only the changing text and compaction indicator are rendered between entries.
-            const { partial, compacting } = await service.history.progress(
-              pi.id,
-            );
+            // Send only public reply text and state between entries.
+            const progress = await service.history.progress(pi.id);
             const data = JSON.stringify(
-              service.sanitize({ id, partial, compacting }),
+              service.sanitize({ id, ...publicProgress(progress) }),
             );
             if (data === lastProgress) continue;
             lastProgress = data;

@@ -45,7 +45,10 @@ export function registerConversations(
 ) {
   app.get("/api/conversations", async () =>
     service.sanitize({
-      conversations: (await service.sessions.summaries()).reverse(),
+      // Stable sort: most recent creation wins ties within one millisecond.
+      conversations: (await service.sessions.summaries())
+        .reverse()
+        .sort((a, b) => b.activityAt - a.activityAt),
     }),
   );
   app.post("/api/conversations", async (request, reply) => {
@@ -53,8 +56,9 @@ export function registerConversations(
       .partial()
       .extend({
         requestId,
-        title: z.string().min(1).max(200),
+        title: z.string().min(1).max(200).optional(),
       })
+      .strict()
       .parse(request.body);
     return reply
       .code(201)

@@ -57,7 +57,7 @@ fn current(c: &Summary) -> (&str, &str) {
 const CATALOG_TTL: Duration = Duration::from_secs(60);
 
 fn selector(label: &str, expandable: bool) -> egui::Button<'static> {
-    let text = egui::RichText::new(label).size(14.);
+    let text = egui::RichText::new(label).size(theme::UI);
     if !expandable {
         return theme::quiet(text).truncate();
     }

@@ -99,7 +99,7 @@ export class SessionStore {
 
   async create(
     requestId: string,
-    title: string,
+    title?: string,
     modelId?: string,
     model?: string,
     effort?: ModelThinkingLevel,
@@ -134,7 +134,8 @@ export class SessionStore {
         state.conversations.push({
           id,
           piId: pi.id,
-          title,
+          title: title ?? "新しいセッション",
+          ...(title === undefined && { awaitingTitle: true }),
           status: "idle",
           detail: "",
           updatedAt: Date.now(),
@@ -170,7 +171,10 @@ export class SessionStore {
           (item) => item.id === id && !item.deletedAt,
         );
         if (!record) throw new AppError(404, "セッションがありません");
-        if (change.title !== undefined) record.title = change.title;
+        if (change.title !== undefined) {
+          record.title = change.title;
+          delete record.awaitingTitle;
+        }
         if (change.pinned !== undefined) record.pinned = change.pinned;
       }, ctx);
       this.app.notify(id);
@@ -355,6 +359,8 @@ export class SessionStore {
         else delete record.effort;
         if (conversation.modelConfigId !== modelId)
           delete record.autoResolvedModel;
+        // Preserve the original activity time on a first model-only change.
+        record.activityAt ??= record.updatedAt;
         record.updatedAt = Date.now();
         return selectedModel
           ? promoteRecentModel(state, {

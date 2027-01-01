@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { byteHash } from "../../src/security.js";
@@ -666,5 +667,76 @@ test("VM forwarding enforces browser protections independently of the socket pee
   } finally {
     await app.close();
     await f.service.close();
+  }
+});
+
+test("session list follows accepted messages and completed replies, not model or name changes", async () => {
+  const gate = Promise.withResolvers<void>();
+  await using f = await fixture([
+    async () => {
+      await gate.promise;
+      return fauxAssistantMessage("回答");
+    },
+  ]);
+  const { sessions, admission } = f.service;
+  const connection = randomUUID();
+  await f.service.saveSettings({
+    revision: 0,
+    models: [{ id: connection, provider: "openai", key: "test-key" }],
+    mcp: [],
+    instructions: "",
+    limits: { modelRequests: 5, runSeconds: 60, commandSeconds: 10 },
+  });
+  const app = await createServer(f.service);
+  const host = "127.0.0.1:8080",
+    origin = "http://" + host;
+  try {
+    const session = await app.inject({
+      url: "/api/session",
+      headers: { host, origin },
+    });
+    const headers = {
+      host,
+      origin,
+      cookie: session.headers["set-cookie"]!.toString().split(";")[0]!,
+      "x-csrf-token": session.json().csrf,
+    };
+    const list = async () => {
+      const result = await app.inject({ url: "/api/conversations", headers });
+      assert.equal(result.statusCode, 200);
+      return result.json().conversations.map((r: { id: string }) => r.id);
+    };
+    const nextTick = async (id: string) => {
+      const { updatedAt } = await sessions.conversation(id);
+      await until(async () => Date.now() > updatedAt);
+    };
+    const { id: a } = await sessions.create(randomUUID(), "A");
+    const { id: b } = await sessions.create(randomUUID(), "B");
+    assert.deepEqual(await list(), [b, a]);
+    await nextTick(b);
+    const request = randomUUID();
+    await admission.send(a, request, "質問");
+    assert.deepEqual(await list(), [a, b]);
+    await nextTick(a);
+    const { id: c } = await sessions.create(randomUUID(), "C");
+    assert.deepEqual(await list(), [c, a, b]);
+    await nextTick(c);
+    gate.resolve();
+    await until(async () => (await sessions.conversation(a)).status === "idle");
+    assert.deepEqual(await list(), [a, c, b]);
+    await nextTick(a);
+    await sessions.rename(b, "改名");
+    await sessions.selectModel(b, connection, "gpt-4.1");
+    assert.deepEqual(await list(), [a, c, b]);
+    assert.deepEqual(
+      (await sessions.list()).map((r) => r.id),
+      [a, b, c],
+    );
+    await f.service.deleteConversation(c);
+    assert.deepEqual(await list(), [a, b]);
+    assert.equal(f.faux.state.callCount, 1);
+  } finally {
+    gate.resolve();
+    await app.close();
   }
 });

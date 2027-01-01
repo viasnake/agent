@@ -36,9 +36,9 @@ fn summary(tokens: u64, cost: Option<f64>, precision: usize) -> String {
 fn line(ui: &mut Ui, label: &str, value: String) {
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(value).size(14.));
+            ui.label(RichText::new(value).size(theme::UI));
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.add(egui::Label::new(RichText::new(label).weak().size(14.)).truncate())
+                ui.add(egui::Label::new(RichText::new(label).weak().size(theme::UI)).truncate())
                     .on_hover_text(label);
             });
         });
@@ -81,7 +81,7 @@ fn details(ui: &mut Ui, usage: &Usage) {
 
 pub(super) fn show(ui: &mut Ui, usage: &Usage) {
     let text = RichText::new(summary(usage.total.total_tokens, usage.total.cost, 4))
-        .size(13.)
+        .size(theme::SMALL)
         .color(theme::MUTED);
     let chart = egui::Atom::paint(vec2(14., 14.), |ui, args| {
         let origin = args.rect.left_bottom();

@@ -17,58 +17,94 @@ pub const STRONG: Color32 = rgb(0xf6f7fa);
 pub const MUTED: Color32 = rgb(0xa0a5ae);
 const BORDER: Color32 = rgb(0x3b3e44);
 const BUTTON: Color32 = rgb(0x303237);
-const HOVER: Color32 = rgb(0x35383e);
-const SELECTED: Color32 = rgb(0x2b2e33);
+pub const HOVER: Color32 = rgb(0x35383e);
+pub const SELECTED: Color32 = rgb(0x2b2e33);
 
 pub const RAIL_WIDTH: f32 = 56.;
 pub const CONTROL: f32 = 36.;
 pub const GUTTER: i8 = 24;
 pub const TOP: i8 = 14;
-pub const TITLE: f32 = 18.;
+// Logical points only: eframe applies the monitor's native scale and user zoom.
+pub const UI: f32 = 13.;
+pub const SMALL: f32 = 12.;
+pub const BODY: f32 = 14.;
+pub const TITLE: f32 = 16.;
+pub const HEADING: f32 = 18.;
 
-// Use the same local UI face for Japanese and Latin text. Keep eframe's
-// fallback chain when the language pack is unavailable.
-#[cfg(any(windows, target_os = "macos"))]
-fn system_typeface(ctx: &egui::Context) {
-    #[cfg(windows)]
-    let (file, bold, index) = {
-        let Some(root) = std::env::var_os("SystemRoot") else {
-            return;
-        };
-        let root = std::path::PathBuf::from(root).join("Fonts");
-        (root.join("YuGothM.ttc"), root.join("YuGothB.ttc"), 1)
+pub fn message_size(compact: bool) -> f32 {
+    if compact { UI } else { BODY }
+}
+
+pub fn line_height(size: f32, compact: bool) -> f32 {
+    size + if compact { 6. } else { 7. }
+}
+
+// Ask the platform for its UI face and Japanese fallback. Font collections can
+// contain multiple faces; use the index returned by the platform, not a filename.
+fn system_typefaces(mut collection: fontique::Collection) -> egui::FontDefinitions {
+    use fontique::{
+        Attributes, FallbackKey, FontWeight, GenericFamily, Language, QueryStatus, Script,
+        SourceCache,
     };
-    #[cfg(target_os = "macos")]
-    let (file, bold, index) = (
-        std::path::PathBuf::from("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"),
-        std::path::PathBuf::from("/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc"),
-        0,
-    );
-    if let Ok(bytes) = std::fs::read(file) {
-        let mut data = egui::FontData::from_owned(bytes);
-        data.index = index;
-        let mut fonts = egui::FontDefinitions::default();
-        fonts.font_data.insert("agent-ui".into(), data.into());
-        fonts
-            .families
-            .entry(egui::FontFamily::Proportional)
-            .or_default()
-            .insert(0, "agent-ui".into());
-        if let Ok(bytes) = std::fs::read(bold) {
-            let mut face = egui::FontData::from_owned(bytes);
-            face.index = index;
-            let mut names = fonts.families[&egui::FontFamily::Proportional].clone();
-            fonts.font_data.insert("agent-bold".into(), face.into());
-            names.insert(0, "agent-bold".into());
-            fonts.families.insert(bold_family(), names);
+    let mut cache = SourceCache::default();
+    let mut fonts = egui::FontDefinitions::default();
+    let base = fonts.families[&egui::FontFamily::Proportional].clone();
+    let ja = Language::parse("ja").ok();
+    for (family, weight, prefix) in [
+        (egui::FontFamily::Proportional, FontWeight::NORMAL, "ui"),
+        (bold_family(), FontWeight::SEMI_BOLD, "strong"),
+    ] {
+        let mut chain = Vec::new();
+        let mut query = collection.query(&mut cache);
+        query.set_families([GenericFamily::SystemUi]);
+        query.set_attributes(Attributes {
+            weight,
+            ..Default::default()
+        });
+        query.set_fallbacks(FallbackKey::new(Script::from_bytes(*b"Hani"), ja.as_ref()));
+        let mut latin = false;
+        let mut japanese = false;
+        query.matches_with(|font| {
+            let Some(map) = font.charmap() else {
+                return QueryStatus::Continue;
+            };
+            let covers = |c: char| map.map(c).is_some_and(|id| id != 0);
+            let ui = !latin && covers('A');
+            let jp = !japanese && covers('あ') && covers('日');
+            if ui || jp {
+                let (blob, _) = font.blob.clone().into_raw_parts();
+                let mut data = egui::FontData::from_blob(blob, font.index);
+                data.tweak.coords.push(b"wght", weight.value());
+                let name = format!("agent-{prefix}-{}", chain.len());
+                fonts.font_data.insert(name.clone(), data.into());
+                if jp && weight == FontWeight::NORMAL {
+                    fonts
+                        .families
+                        .entry(egui::FontFamily::Monospace)
+                        .or_default()
+                        .push(name.clone());
+                }
+                chain.push(name);
+                latin |= ui;
+                japanese |= jp;
+            }
+            if latin && japanese {
+                QueryStatus::Stop
+            } else {
+                QueryStatus::Continue
+            }
+        });
+        // Some Latin-only UI fonts have a blank missing-glyph symbol. Keep
+        // eframe's fallback chain intact if the Japanese UI cannot be rendered.
+        if !japanese && weight == FontWeight::NORMAL {
+            return egui::FontDefinitions::default();
         }
-        fonts
-            .families
-            .entry(egui::FontFamily::Monospace)
-            .or_default()
-            .insert(1, "agent-ui".into());
-        ctx.set_fonts(fonts);
+        if japanese {
+            chain.extend(base.iter().cloned());
+            fonts.families.insert(family, chain);
+        }
     }
+    fonts
 }
 
 pub fn bold_family() -> egui::FontFamily {
@@ -76,8 +112,9 @@ pub fn bold_family() -> egui::FontFamily {
 }
 
 pub fn style(ctx: &egui::Context) {
-    #[cfg(any(windows, target_os = "macos"))]
-    system_typeface(ctx);
+    static FONTS: std::sync::LazyLock<egui::FontDefinitions> =
+        std::sync::LazyLock::new(|| system_typefaces(fontique::Collection::default()));
+    ctx.set_fonts(FONTS.clone());
     ctx.set_theme(egui::Theme::Dark);
     ctx.global_style_mut(|style| {
         let v = &mut style.visuals;
@@ -121,9 +158,9 @@ pub fn style(ctx: &egui::Context) {
         style.animation_time = 0.1;
         style.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
         for (key, size) in [
-            (egui::TextStyle::Body, 15.),
-            (egui::TextStyle::Button, 15.),
-            (egui::TextStyle::Small, 13.),
+            (egui::TextStyle::Body, UI),
+            (egui::TextStyle::Button, UI),
+            (egui::TextStyle::Small, SMALL),
             (egui::TextStyle::Heading, TITLE),
         ] {
             style
@@ -131,6 +168,38 @@ pub fn style(ctx: &egui::Context) {
                 .insert(key, egui::FontId::proportional(size));
         }
     });
+}
+
+#[test]
+fn missing_system_faces_leave_the_builtin_fonts_intact() {
+    let fonts = system_typefaces(fontique::Collection::new(fontique::CollectionOptions {
+        system_fonts: false,
+        ..Default::default()
+    }));
+    assert_eq!(fonts.families, egui::FontDefinitions::default().families);
+}
+
+#[test]
+fn desktop_text_uses_logical_points_at_native_monitor_scales() {
+    let ctx = egui::Context::default();
+    style(&ctx);
+    for scale in [1., 1.5, 2.] {
+        let mut input = egui::RawInput::default();
+        input
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(scale);
+        ctx.run_ui(input, |ui| {
+            assert_eq!(ui.ctx().pixels_per_point(), scale);
+            assert_eq!(egui::TextStyle::Body.resolve(ui.style()).size, 13.);
+            assert_eq!(egui::TextStyle::Button.resolve(ui.style()).size, 13.);
+            assert_eq!(message_size(false), 14.);
+            assert_eq!(CONTROL, 36.);
+        })
+        .textures_delta
+        .clear();
+    }
 }
 
 #[test]
@@ -220,6 +289,7 @@ pub enum Icon {
     Add,
     Attachments(usize),
     Close,
+    Trash,
     More,
     Download,
     Source,
@@ -238,7 +308,7 @@ pub fn sidebar_item(
     height: f32,
 ) -> egui::Response {
     let text = RichText::new(label)
-        .size(14.)
+        .size(UI)
         .color(if selected { STRONG } else { TEXT });
     let item = Button::selectable(selected, text).min_size(vec2(ui.available_width(), height));
     let item = if selected {
@@ -251,7 +321,7 @@ pub fn sidebar_item(
     response
 }
 
-fn focus_ring(ui: &Ui, response: &egui::Response) {
+pub fn focus_ring(ui: &Ui, response: &egui::Response) {
     if response.has_focus() {
         ui.painter().rect_stroke(
             response.rect,
@@ -424,6 +494,22 @@ pub fn glyph(paint: &egui::Painter, icon: Icon, center: egui::Pos2, color: Color
         Icon::Close => {
             line(vec2(-5., -5.), vec2(5., 5.));
             line(vec2(-5., 5.), vec2(5., -5.));
+        }
+        Icon::Trash => {
+            line(vec2(-7., -5.), vec2(7., -5.));
+            line(vec2(-2., -8.), vec2(2., -8.));
+            paint.add(egui::Shape::line(
+                vec![
+                    center + vec2(-5., -3.),
+                    center + vec2(-4., 7.),
+                    center + vec2(4., 7.),
+                    center + vec2(5., -3.),
+                ],
+                stroke,
+            ));
+            for x in [-1.5, 1.5] {
+                line(vec2(x, -1.5), vec2(x, 4.));
+            }
         }
         Icon::More => {
             for x in [-6., 0., 6.] {

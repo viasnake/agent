@@ -219,6 +219,7 @@ export class RunLifecycle {
               },
             );
           conversation.updatedAt = Date.now();
+          if (!failure) conversation.activityAt = conversation.updatedAt;
         }, ctx);
         if (continued) {
           active.projectFollowup = { version, evidence: continued };

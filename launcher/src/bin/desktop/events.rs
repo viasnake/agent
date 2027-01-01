@@ -155,6 +155,14 @@ mod tests {
         let mut buffer = Buffer::default();
         assert!(buffer.receive(read_event(&mut wire.as_bytes(), id).unwrap().unwrap()));
         assert_eq!(buffer.progress.as_ref().unwrap().partial, "追加の本文");
+        let data = serde_json::json!({"id":id,"compacting":false,"partial":"","note":"添付を確認します。",
+            "tools":[{"callId":"a","name":"read","status":"preparing"}]});
+        let wire = format!("event: progress\ndata: {data}\n\n");
+        assert!(buffer.receive(read_event(&mut wire.as_bytes(), id).unwrap().unwrap()));
+        let progress = buffer.progress.as_ref().unwrap();
+        assert_eq!(progress.note.as_deref(), Some("添付を確認します。"));
+        assert_eq!(progress.tools[0].status, "preparing");
+        assert!(progress.partial.is_empty());
         let final_view = serde_json::from_value(serde_json::json!({
             "conversation":{"id":id,"status":"idle","title":"Done","detail":""},
             "usage":crate::api::test_usage(40),
@@ -186,21 +194,50 @@ mod tests {
         let (events, body) = wire.split_at(wire.trim_end().rfind('\n').unwrap() + 1);
         let mut stream = events.as_bytes();
         let mut streamed = false;
+        let mut running_read = false;
+        let mut saw_note = false;
         let mut buffer = Buffer::default();
         while !stream.is_empty() {
             if let Some(event) = read_event(&mut stream, id).unwrap() {
-                if let Event::Progress(update) = &event {
-                    streamed |= !update.partial.is_empty();
-                }
+                let progress = match &event {
+                    Event::Progress(update) => {
+                        streamed |= update.generating && !update.partial.is_empty();
+                        update
+                    }
+                    Event::Snapshot(view) => {
+                        saw_note |= view.conversation.status.active()
+                            && view
+                                .transcript
+                                .iter()
+                                .flat_map(|entry| &entry.messages)
+                                .any(|msg| {
+                                    !msg.visible_in_transcript
+                                        && msg.content == "添付を確認します。"
+                                        && msg.tool_calls.iter().any(|t| {
+                                            t.name == "read"
+                                                && t.target.as_deref()
+                                                    == Some("attachments/selected.csv")
+                                        })
+                                });
+                        &view.progress
+                    }
+                };
+                running_read |= progress
+                    .tools
+                    .iter()
+                    .any(|t| t.name == "read" && t.status == "running");
                 buffer.receive(event);
             }
         }
-        assert!(streamed);
+        assert!(streamed && running_read && saw_note);
         let http = serde_json::from_str::<View>(body).unwrap();
         let expected = format!("{}🙂{}", "a".repeat(1999), "x".repeat(15999));
         for view in [&http, buffer.latest.as_deref().unwrap()] {
             assert_eq!(view.conversation.id, id);
             assert!(!view.conversation.status.active());
+            assert_eq!(view.conversation.title, "選択したファイルを確認");
+            assert!(view.conversation.activity_at > 0);
+            assert!(view.progress.tools.is_empty());
             assert!(
                 view.conversation
                     .skill_notice

@@ -1,3 +1,5 @@
+mod list;
+
 use super::api::{Client, Operation, Reply, ResponseFormat, Status, Summary, View};
 use super::{Tab, conversation, model_picker::ModelPicker, notice::Notice, setup, theme};
 use agent_launcher::{Config, Launcher};
@@ -70,9 +72,8 @@ pub struct Sessions {
     searching: bool,
     focus_search: bool,
     filter: String,
-    create: bool,
+    first: conversation::FirstMessage,
     confirm_delete: Option<Uuid>,
-    title: String,
     picker: ModelPicker,
     setup: Option<setup::Setup>,
     files: Option<super::files::Files>,
@@ -103,12 +104,19 @@ impl Sessions {
         // Keep unsent text across a VM restart, never reuse the connection.
         *self = Self {
             drafts: std::mem::take(&mut self.drafts),
+            first: std::mem::take(&mut self.first),
             ..Self::default()
         };
     }
     fn close_search(&mut self) {
         self.filter.clear();
         self.searching = false;
+    }
+
+    fn compose(&mut self) {
+        self.select(None);
+        self.close_search();
+        self.first.focus = true;
     }
 
     fn select(&mut self, id: Option<Uuid>) {
@@ -204,11 +212,6 @@ impl Sessions {
         self.queued = None;
         self.confirm_delete = None;
         self.stale = true;
-        if self.create {
-            // Keep the draft title, but let the user recover before creating a session.
-            self.create = false;
-            self.close_search();
-        }
     }
 
     fn failed(&mut self, message: String) {
@@ -219,6 +222,7 @@ impl Sessions {
     }
 
     fn replace_view(&mut self, mut view: Box<View>) {
+        list::update(&mut self.rows, &view.conversation);
         if self.keep_history
             && let Some(prev) = &mut self.view
             && let Some(tail) = view.transcript.last()
@@ -236,10 +240,6 @@ impl Sessions {
         if let Some(view) = latest
             && Some(view.conversation.id) == self.selected
         {
-            if let Some(row) = self.rows.iter_mut().find(|r| r.id == view.conversation.id) {
-                row.status = view.conversation.status;
-                row.detail.clone_from(&view.conversation.detail);
-            }
             let done = !view.conversation.status.active();
             self.replace_view(view);
             if done {
@@ -367,8 +367,12 @@ impl Sessions {
                 }
                 self.refresh = Some(Instant::now() + Duration::from_secs(3));
             }
-            Ok(Reply::List(rows)) => {
+            Ok(Reply::List(mut rows)) => {
                 self.load_error = None;
+                // A periodic list read may have started before the last SSE reply.
+                if let Some(view) = &self.view {
+                    list::update(&mut rows, &view.conversation);
+                }
                 self.rows = rows;
                 if !self.rows.iter().any(|r| Some(r.id) == self.selected) {
                     self.select(None);
@@ -378,6 +382,9 @@ impl Sessions {
             }
             Ok(Reply::Snapshot(rows, view)) => {
                 self.load_error = None;
+                if !self.loaded && self.selected.is_none() {
+                    self.first.focus = true;
+                }
                 self.loaded = true;
                 self.rows = rows;
                 self.stale = false;
@@ -401,14 +408,49 @@ impl Sessions {
             Ok(Reply::Deleted(id)) => {
                 self.rows.retain(|r| r.id != id);
                 self.drafts.remove(&id);
-                self.select(None);
-                self.close_search();
+                if self.selected == Some(id) {
+                    self.select(None);
+                }
+                if self.rows.is_empty() {
+                    self.close_search();
+                }
             }
             Ok(Reply::Created(id)) => {
-                self.title.clear();
+                let Operation::Create {
+                    instruction,
+                    upload,
+                    ..
+                } = done.op
+                else {
+                    unreachable!()
+                };
                 self.close_search();
-                self.create = false;
                 self.select(Some(id));
+                // A retry after a lost receipt can find a session the user has
+                // since opened. Do not replace its draft or submit a second turn.
+                if self.drafts.contains_key(&id)
+                    || self
+                        .rows
+                        .iter()
+                        .any(|row| row.id == id && row.status != Status::Idle)
+                {
+                    self.error = Some("作成済みのセッションを開きました。履歴を確認してください。指示は新規画面に残っています。".into());
+                    return;
+                }
+                // Transfer ownership only after a confirmed create. A failed or
+                // ambiguous send keeps the text in this session for manual retry.
+                self.first.instruction.clear();
+                self.drafts
+                    .entry(id)
+                    .or_default()
+                    .instruction
+                    .clone_from(&instruction);
+                self.queued = Some(match upload {
+                    Some(file) => Operation::Transfer(file),
+                    None => {
+                        Operation::Message(serde_json::json!({"text":instruction,"attachments":[]}))
+                    }
+                });
             }
             Ok(Reply::Changed) => {
                 if matches!(done.op, Operation::Message(_) | Operation::Answer(_))
@@ -439,11 +481,7 @@ impl Sessions {
                 && !self.stale
                 && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N))
             {
-                if self.rows.is_empty() && self.selected.is_none() {
-                    ui.memory_mut(|m| m.request_focus(egui::Id::unique("session-name")));
-                } else {
-                    self.create = true;
-                }
+                self.compose();
             }
             if !self.writing
                 && !self.rows.is_empty()
@@ -461,8 +499,7 @@ impl Sessions {
         if self.rows.is_empty() || (self.files.is_some() && width < 1100.) {
             return false;
         }
-        self.selected.is_none()
-            || (self.view.is_none() && (self.error.is_some() || self.load_error.is_some()))
+        (self.view.is_none() && (self.error.is_some() || self.load_error.is_some()))
             || if narrow {
                 self.narrow_list
             } else {
@@ -472,11 +509,14 @@ impl Sessions {
 
     pub fn sidebar(&mut self, ui: &mut Ui) {
         let free = self.free();
+        if self.modal() {
+            ui.disable();
+        }
         let mut reset_scroll = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.;
             ui.spacing_mut().button_padding.x = 6.;
-            if self.view.is_some()
+            if (self.view.is_some() || self.selected.is_none())
                 && theme::icon(ui, theme::Icon::Sidebar, "一覧を閉じる").clicked()
             {
                 if ui.ctx().content_rect().width() < 800. {
@@ -519,7 +559,7 @@ impl Sessions {
                     )
                     .clicked()
                     {
-                        self.create = true;
+                        self.compose();
                     }
                 });
                 if theme::icon(
@@ -540,7 +580,7 @@ impl Sessions {
         });
         ui.add_space(8.);
         let needle = self.filter.trim().to_lowercase();
-        let mut select = None;
+        let mut action = None;
         let rows = self
             .rows
             .iter()
@@ -550,7 +590,7 @@ impl Sessions {
             ui.weak("一致するセッションがありません");
         }
         ui.spacing_mut().item_spacing.y = 3.;
-        let height = 38.;
+        let height = list::HEIGHT;
         let mut list = ScrollArea::vertical()
             .id_salt("list")
             .auto_shrink([false, false]);
@@ -562,37 +602,82 @@ impl Sessions {
                 let draft = self.drafts.get(&row.id).is_some_and(Draft::has_text);
                 let selected = self.selected == Some(row.id);
                 let view = self.view.as_deref().filter(|_| selected);
-                if ui
-                    .push_id(row.id, |ui| {
-                        session_row(
-                            ui,
-                            row,
-                            selected,
-                            view,
-                            draft && !selected,
-                            !self.writing,
-                            height,
-                        )
-                    })
-                    .inner
-                {
-                    select = Some(row.id);
+                let enabled = !self.writing && self.queued.is_none();
+                if let Some(clicked) = list::row(
+                    ui,
+                    row,
+                    selected,
+                    view,
+                    draft && !selected,
+                    enabled,
+                    free && !self.stale,
+                ) {
+                    action = Some(clicked);
                 }
             }
         });
-        if let Some(id) = select {
-            self.narrow_list = false;
-            if self.selected != Some(id) {
-                self.select(Some(id));
+        match action {
+            Some(list::Action::Select(id)) => {
+                self.narrow_list = false;
+                if self.selected != Some(id) {
+                    self.select(Some(id));
+                }
             }
+            Some(list::Action::Remove(id)) => self.confirm_delete = Some(id),
+            None => {}
         }
     }
 
+    fn deletion_dialog(&mut self, ctx: &Context, interactive: bool) -> Option<Operation> {
+        let id = self.confirm_delete?;
+        let Some(row) = self.rows.iter().find(|r| r.id == id) else {
+            self.confirm_delete = None;
+            return None;
+        };
+        let busy = self.rows.iter().any(|r| r.status.active())
+            || self.view.as_ref().is_some_and(|v| {
+                v.conversation.status.active()
+                    || v.work
+                        .iter()
+                        .any(|w| matches!(w.status.as_str(), "running" | "pausing" | "cancelling"))
+            });
+        let enabled =
+            interactive && !self.stale && self.pending.is_none() && self.queued.is_none() && !busy;
+        let mut cancel = false;
+        let mut accept = false;
+        let dialog = theme::modal(ctx, "delete-session").show(ctx, |ui| {
+            theme::form(ui);
+            ui.set_width(390.);
+            theme::title(ui, "セッションを削除しますか？");
+            ui.strong(&row.title);
+            if let Some(time) = list::timestamp(row.activity_at) {
+                ui.weak(format!("最終更新：{}", time.full));
+            }
+            ui.label("会話と作業フォルダー（添付・出力・未保存の変更を含む）を削除します。元に戻せません。");
+            if self.drafts.get(&id).is_some_and(Draft::has_text) {
+                ui.colored_label(ui.visuals().warn_fg_color, "このセッションには未送信の下書きがあります。下書きも削除されます。");
+            }
+            if busy {
+                ui.colored_label(ui.visuals().warn_fg_color, "すべての作業が終了してから削除してください。");
+            } else {
+                ui.weak("すべての作業が終了し、ターミナルを閉じているときに削除できます。");
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                accept = theme::danger(ui, enabled, "削除").clicked();
+                cancel = ui.add(theme::quiet("キャンセル")).clicked();
+            });
+        });
+        if accept || cancel || dialog.should_close() {
+            self.confirm_delete = None;
+        }
+        (accept && enabled).then_some(Operation::Delete {
+            id,
+            from: self.selected,
+        })
+    }
+
     fn modal(&self) -> bool {
-        self.create
-            || self.confirm_delete.is_some()
-            || self.setup.is_some()
-            || self.terminal.is_some()
+        self.confirm_delete.is_some() || self.setup.is_some() || self.terminal.is_some()
     }
 
     pub fn open_setup(&mut self, section: setup::Section) {
@@ -690,14 +775,23 @@ impl Sessions {
         let free = (self.pending.is_none() || self.refreshing)
             && self.queued.is_none()
             && interactive
-            && (!self.modal() || self.create);
+            && !self.modal();
         let mut op = None;
         let load_message = self.load_error.as_ref().map(ToString::to_string);
         let notice = match (&self.error, load_message.as_deref()) {
-            _ if self.create => None,
             (_, Some(message)) if self.refresh_paused() => Some(Notice::Retry(message)),
             (Some(error), _) => Some(Notice::Dismissible(error)),
             (_, Some(message)) => Some(Notice::Reconnecting(message)),
+            _ if self.reconnect_at.is_some()
+                && self
+                    .view
+                    .as_ref()
+                    .is_some_and(|v| v.conversation.status.active()) =>
+            {
+                Some(Notice::Reconnecting(
+                    "進捗に再接続しています。表示は直前の状態です。",
+                ))
+            }
             _ => reconnecting.then_some(Notice::Reconnecting("VM に再接続しています…")),
         };
         let mut clicked = false;
@@ -799,29 +893,47 @@ impl Sessions {
                                     ui.ctx().request_discard("Expand sidebar");
                                 }
                             });
-                        } else if !self.create {
-                            ui.add_space((ui.available_height() * 0.38).max(0.));
+                        } else if notice.is_some() || self.selected.is_some() || !self.loaded {
+                            ui.add_space((ui.available_height() * 0.35).max(0.));
                             ui.vertical_centered(|ui| {
                                 if notice.is_some() {
                                     show_notice(ui);
-                                } else if self.selected.is_some() || !self.loaded {
-                                    ui.spinner();
-                                    ui.label("読み込み中…");
-                                } else if self.rows.is_empty() {
-                                    ui.label(theme::heading(ui, "新しいセッション", 22.));
-                                    ui.add_space(8.);
-                                    op = new_session(ui, free && !self.stale, &mut self.title);
-                                    if ui
-                                        .add_enabled(free, theme::quiet("モデル接続を設定"))
-                                        .clicked()
-                                    {
-                                        op = Some(Operation::Configure(
-                                            setup::Section::Models,
-                                            None,
-                                        ));
-                                    }
                                 } else {
-                                    ui.weak("セッションを選択してください");
+                                    ui.spinner();
+                                    ui.label(if self.writing {
+                                        "送信中…"
+                                    } else {
+                                        "読み込み中…"
+                                    });
+                                }
+                            });
+                        } else {
+                            if !sidebar_visible
+                                && !self.rows.is_empty()
+                                && theme::icon(ui, theme::Icon::Sidebar, "一覧を開く").clicked()
+                            {
+                                self.narrow_list = narrow;
+                                self.collapsed = false;
+                                ui.ctx().request_discard("Expand sidebar");
+                            }
+                            ui.add_space(((ui.available_height() - 245.) * 0.42).max(0.));
+                            ui.vertical_centered(|ui| {
+                                ui.set_max_width(ui.available_width().min(700.));
+                                ui.label(theme::heading(ui, "何をしましょうか？", theme::HEADING));
+                                ui.add_space(14.);
+                                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                                    op = self.first.show(
+                                        ui,
+                                        free && !self.stale,
+                                        self.writing || self.queued.is_some(),
+                                        &mut self.picker,
+                                    );
+                                });
+                                if ui
+                                    .add_enabled(free, theme::quiet("モデル接続を設定"))
+                                    .clicked()
+                                {
+                                    op = Some(Operation::Configure(setup::Section::Models, None));
                                 }
                             });
                         }
@@ -853,58 +965,8 @@ impl Sessions {
                 ui.ctx().request_repaint_after(wait);
             }
         }
-        if self.create {
-            let dialog = theme::modal(ui.ctx(), "new").show(ui.ctx(), |ui| {
-                ui.set_width(360.);
-                ui.horizontal(|ui| {
-                    theme::title(ui, "新しいセッション");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add_enabled_ui(free, |ui| {
-                                theme::icon(ui, theme::Icon::Close, "キャンセル")
-                            })
-                            .inner
-                            .clicked()
-                        {
-                            self.create = false;
-                        }
-                    });
-                });
-                if self.create {
-                    op = new_session(ui, free && !self.stale, &mut self.title);
-                }
-            });
-            if dialog.should_close() && free {
-                self.create = false;
-                op = None;
-            }
-        }
-        if let Some(id) = self.confirm_delete
-            && let Some(view) = self.view.as_ref().filter(|v| v.conversation.id == id)
-        {
-            let enabled = interactive
-                && !self.stale
-                && (self.pending.is_none() || self.refreshing)
-                && !self.rows.iter().any(|r| r.status.active())
-                && !view.conversation.status.active();
-            let mut cancel = false;
-            let mut accept = false;
-            let dialog = theme::modal(ui.ctx(), "delete-session").show(ui.ctx(), |ui| {
-                theme::form(ui);
-                ui.set_width(390.);
-                theme::title(ui, "セッションを削除しますか？");
-                ui.strong(&view.conversation.title);
-                ui.label("会話と作業フォルダー（添付・出力・未保存の変更を含む）を削除します。元に戻せません。");
-                ui.weak("すべての作業が終了し、ターミナルを閉じているときに削除できます。");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    accept = theme::danger(ui, enabled, "削除").clicked();
-                    cancel = ui.add(theme::quiet("キャンセル")).clicked();
-                });
-            });
-            if accept || cancel || dialog.should_close() {
-                self.confirm_delete = None;
-                op = accept.then_some(Operation::Delete(id));
-            }
+        if self.confirm_delete.is_some() {
+            op = self.deletion_dialog(ui.ctx(), interactive);
         }
         if let Some(term) = &mut self.terminal
             && term.show(ui.ctx())
@@ -915,110 +977,6 @@ impl Sessions {
             self.start(ui.ctx(), config, op);
         }
     }
-}
-
-fn new_session(ui: &mut Ui, ready: bool, title: &mut String) -> Option<Operation> {
-    let size = vec2(ui.available_width().min(360.), theme::CONTROL);
-    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
-        let field = ui.add_enabled(
-            ready,
-            TextEdit::singleline(title)
-                .id(egui::Id::unique("session-name"))
-                .hint_text("セッション名")
-                .char_limit(200)
-                .margin(Margin::symmetric(12, 8))
-                .desired_width(ui.available_width() - theme::CONTROL - ui.spacing().item_spacing.x),
-        );
-        let submit = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if ready
-            && !submit
-            && ui.memory(|m| m.focused().is_none())
-            && !ui.input(|i| i.pointer.any_click())
-        {
-            field.request_focus();
-        }
-        let name = title.trim();
-        let enabled = ready && !name.is_empty();
-        let create = ui
-            .add_enabled_ui(enabled, |ui| {
-                theme::icon(ui, theme::Icon::Send, "セッションを作成  Enter")
-            })
-            .inner;
-        (enabled && (create.clicked() || submit)).then(|| Operation::Create(name.to_owned()))
-    })
-    .inner
-}
-
-fn session_row(
-    ui: &mut Ui,
-    row: &Summary,
-    selected: bool,
-    view: Option<&View>,
-    draft: bool,
-    enabled: bool,
-    height: f32,
-) -> bool {
-    let response = theme::sidebar_item(ui, enabled, selected, "", height);
-    let (status, color) = conversation::status(ui, row.status, view);
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::Role::Button,
-            enabled,
-            selected,
-            format!(
-                "{} {status}{}",
-                row.title,
-                if draft { " 下書き" } else { "" }
-            ),
-        )
-    });
-    let rect = response.rect;
-    let v = ui.visuals();
-    let paint = ui.painter_at(rect);
-    let mut right = rect.right() - 12.;
-    let mut note = |label: &str, color| {
-        let bounds = paint.text(
-            egui::pos2(right, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            label,
-            egui::FontId::proportional(12.),
-            color,
-        );
-        right = bounds.left() - 8.;
-    };
-    if draft {
-        note("下書き", v.hyperlink_color);
-    }
-    if row.status == Status::Running {
-        paint.circle_filled(egui::pos2(right - 4., rect.center().y), 3.5, color);
-        right -= 16.;
-    } else if row.status != Status::Idle || view.is_some_and(|v| v.question().is_some()) {
-        note(status, color);
-    }
-    let title_color = if selected || response.hovered() {
-        theme::STRONG
-    } else {
-        theme::TEXT
-    };
-    let mut job = egui::text::LayoutJob::simple_singleline(
-        row.title.replace(['\r', '\n'], " "),
-        egui::FontId::proportional(14.),
-        title_color,
-    );
-    job.wrap.max_width = right - rect.left() - 12.;
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    let title = paint.layout_job(job);
-    let origin = rect.left_center() + vec2(12., -title.size().y * 0.5);
-    paint.galley(origin, title, title_color);
-    response
-        .on_hover_ui(|ui| {
-            ui.label(&row.title);
-            if row.status != Status::Idle {
-                ui.colored_label(color, status);
-            }
-        })
-        .clicked()
 }
 
 #[cfg(test)]
@@ -1044,9 +1002,12 @@ mod tests {
         ] {
             let (tx, rx) = mpsc::channel();
             sessions.pending = Some(rx);
-            sessions.create = true;
-            sessions.title = "unsent title".into();
-            sessions.queued = Some(Operation::Create(sessions.title.clone()));
+            sessions.first.instruction = "unsent first instruction".into();
+            sessions.queued = Some(Operation::Create {
+                model: serde_json::json!({}),
+                instruction: sessions.first.instruction.clone(),
+                upload: None,
+            });
             tx.send(Completion {
                 client: Client::new(&config),
                 op: Operation::Refresh,
@@ -1055,8 +1016,8 @@ mod tests {
             })
             .unwrap();
             sessions.poll();
-            assert!(sessions.queued.is_none() && sessions.stale && !sessions.create);
-            assert_eq!(sessions.title, "unsent title");
+            assert!(sessions.queued.is_none() && sessions.stale);
+            assert_eq!(sessions.first.instruction, "unsent first instruction");
             assert_eq!(sessions.refresh_paused(), pause);
             assert_eq!(sessions.refresh.is_none(), pause);
         }
@@ -1291,9 +1252,10 @@ mod tests {
     }
 
     #[test]
-    fn session_name_requires_an_explicit_submit_and_non_empty_text() {
+    fn new_session_submits_the_full_multiline_instruction_only_on_explicit_send() {
         let ctx = Context::default();
-        let mut title = String::new();
+        let mut first = conversation::FirstMessage::default();
+        first.focus = true;
         let mut frame = |ready, events| {
             let mut action = None;
             ctx.run_ui(
@@ -1302,27 +1264,37 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    action = new_session(ui, ready, &mut title);
+                    action = first.show(ui, ready, !ready, &mut Default::default());
                 },
             )
             .textures_delta
             .clear();
             action
         };
-        let enter = || egui::Event::Key {
+        let enter = |modifiers| egui::Event::Key {
             key: egui::Key::Enter,
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: egui::Modifiers::NONE,
+            modifiers,
         };
-        assert!(frame(false, vec![egui::Event::Text("ignored".into()), enter()]).is_none());
+        assert!(frame(false, vec![egui::Event::Text("ignored".into())]).is_none());
         assert!(frame(true, vec![]).is_none());
-        assert!(frame(true, vec![egui::Event::Text("   ".into()), enter()]).is_none());
-        assert!(frame(true, vec![]).is_none());
-        assert!(frame(true, vec![egui::Event::Text(" Report ".into())]).is_none());
+        assert!(frame(true, vec![enter(egui::Modifiers::COMMAND)]).is_none());
         assert!(
-            matches!(frame(true, vec![enter()]), Some(Operation::Create(name)) if name == "Report")
+            frame(
+                true,
+                vec![
+                    egui::Event::Text("Report".into()),
+                    enter(egui::Modifiers::NONE)
+                ]
+            )
+            .is_none()
+        );
+        let long = "😀".repeat(250);
+        assert!(frame(true, vec![egui::Event::Text(long.clone())]).is_none());
+        assert!(
+            matches!(frame(true,vec![enter(egui::Modifiers::COMMAND)]),Some(Operation::Create{instruction,upload:None,..}) if instruction==format!("Report\n{long}"))
         );
     }
 
@@ -1354,15 +1326,16 @@ mod tests {
             }))
             .unwrap(),
         );
-        assert!(visible(&mut sessions, 680.));
+        assert!(!visible(&mut sessions, 680.));
         sessions.narrow_list = true;
         sessions.select(Some(id));
         assert!(!visible(&mut sessions, 799.));
         assert!(visible(&mut sessions, 800.));
         sessions.collapsed = true;
         assert!(!visible(&mut sessions, 952.));
-        sessions.select(None);
-        assert!(visible(&mut sessions, 952.));
+        sessions.compose();
+        assert!(!visible(&mut sessions, 952.));
+        assert!(sessions.first.focus);
     }
 
     #[test]
@@ -1416,8 +1389,16 @@ mod tests {
         sessions.events = Some(Events::buffered(None, true));
         sessions.poll_events();
         assert!(sessions.events.is_none() && sessions.reconnect_at.is_some());
-        sessions.events = Some(Events::buffered(Some(snapshot(id, "idle", "", 2345)), true));
+        let mut other = snapshot(Uuid::new_v4(), "idle", "", 0).conversation;
+        other.activity_at = 25;
+        sessions.rows = vec![other, snapshot(id, "running", "", 0).conversation];
+        let mut reply = snapshot(id, "idle", "", 2345);
+        reply.conversation.activity_at = 30;
+        sessions.events = Some(Events::buffered(Some(reply), true));
         sessions.poll_events();
+        assert_eq!(sessions.rows[0].id, id);
+        assert_eq!(sessions.rows[0].activity_at, 30);
+        assert_eq!(sessions.selected, Some(id));
         assert!(sessions.events.is_none() && sessions.refresh.is_none());
         let view = sessions.view.unwrap();
         assert!(!view.conversation.status.active());
@@ -1481,6 +1462,113 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_removal_is_confirmed_by_id_and_preserves_the_open_draft() {
+        use serde_json::json;
+        let open = Uuid::new_v4();
+        let old = Uuid::new_v4();
+        let row = |id: Uuid, title: &str| {
+            serde_json::from_value(json!({
+                "id":id,"title":title,"status":"idle","detail":"","activityAt":1700000000000_i64
+            }))
+            .unwrap()
+        };
+        let mut s = Sessions {
+            selected: Some(open),
+            rows: vec![row(open, "Open"), row(old, "Old")],
+            ..Default::default()
+        };
+        for id in [open, old] {
+            s.drafts.entry(id).or_default().instruction = "unsent".into();
+        }
+        let ctx = Context::default();
+        theme::style(&ctx);
+        let frame = |s: &mut Sessions, events| {
+            let mut op = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(800., 540.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(230.);
+                    s.sidebar(ui);
+                    op = s.deletion_dialog(ui.ctx(), true);
+                },
+            );
+            output.textures_delta.clear();
+            let labels = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) => {
+                        Some((t.galley.text().to_owned(), t.pos + t.galley.size() * 0.5))
+                    }
+                    _ => None,
+                })
+                .collect::<HashMap<_, _>>();
+            (labels, op)
+        };
+        let click = |s: &mut Sessions, pos| {
+            let event = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(s, vec![egui::Event::PointerMoved(pos), event(true)]);
+            frame(s, vec![event(false)]).1
+        };
+        let trash = |s: &mut Sessions| {
+            let (labels, _) = frame(s, vec![]);
+            let pos = egui::pos2(214., labels["Old"].y);
+            assert!(click(s, pos).is_none());
+            assert_eq!(s.confirm_delete, Some(old));
+            assert_eq!(s.selected, Some(open));
+            frame(s, vec![]);
+            frame(s, vec![]).0
+        };
+        let dialog = trash(&mut s);
+        assert!(dialog.keys().any(|t| t.contains("未送信の下書き")));
+        assert!(click(&mut s, dialog["キャンセル"]).is_none());
+        assert!(s.confirm_delete.is_none());
+        assert_eq!(s.drafts.len(), 2);
+        frame(&mut s, vec![]);
+        s.rows[0].status = Status::Running;
+        let busy = trash(&mut s);
+        assert!(click(&mut s, busy["削除"]).is_none());
+        assert_eq!(s.confirm_delete, Some(old));
+        s.rows[0].status = Status::Idle;
+        s.rows.reverse();
+        frame(&mut s, vec![]);
+        let dialog = frame(&mut s, vec![]).0;
+        let op = click(&mut s, dialog["削除"]).unwrap();
+        assert!(matches!(op,Operation::Delete{id,from:Some(current)} if id==old && current==open));
+        assert_eq!(s.drafts.len(), 2);
+        let config = serde_json::from_value(json!({
+            "ID":"0".repeat(32),"Arch":"x86_64","CPUs":4,"MemoryMiB":8192,"Port":8080
+        }))
+        .unwrap();
+        let (tx, rx) = mpsc::channel();
+        s.pending = Some(rx);
+        tx.send(Completion {
+            client: Client::new(&config),
+            op,
+            selected: Some(open),
+            result: Ok(Reply::Deleted(old)),
+        })
+        .unwrap();
+        s.poll();
+        assert_eq!(s.rows.len(), 1);
+        assert_eq!(s.selected, Some(open));
+        assert_eq!(s.drafts[&open].instruction, "unsent");
+        assert!(!s.drafts.contains_key(&old));
+    }
+
+    #[test]
     fn deletion_clears_only_the_confirmed_session_after_success() {
         let id = Uuid::new_v4();
         let other = Uuid::new_v4();
@@ -1511,7 +1599,7 @@ mod tests {
         sessions.pending = Some(rx);
         tx.send(Completion {
             client: Client::new(&config),
-            op: Operation::Delete(id),
+            op: Operation::Delete { id, from: Some(id) },
             selected: Some(id),
             result: Ok(Reply::Deleted(id)),
         })
@@ -1525,17 +1613,101 @@ mod tests {
     }
 
     #[test]
-    fn failed_creation_keeps_the_title_for_reconciliation() {
-        let mut sessions = Sessions {
-            create: true,
-            title: "new session".into(),
-            filter: "old".into(),
-            ..Default::default()
+    fn confirmed_creation_queues_one_send_and_an_ambiguous_send_keeps_the_scoped_draft() {
+        let config = serde_json::from_value(serde_json::json!({
+            "ID":"0".repeat(32),"Arch":"x86_64","CPUs":4,"MemoryMiB":8192,"Port":8080
+        }))
+        .unwrap();
+        let id = Uuid::new_v4();
+        let mut sessions = Sessions::default();
+        let complete = |s: &mut Sessions, op, result| {
+            let (tx, rx) = mpsc::channel();
+            s.pending = Some(rx);
+            tx.send(Completion {
+                client: Client::new(&config),
+                op,
+                selected: s.selected,
+                result,
+            })
+            .unwrap();
+            s.poll();
         };
+        let text = "最初の指示\n追加の条件";
+        sessions.first.instruction = text.into();
+        complete(
+            &mut sessions,
+            Operation::Create {
+                model: serde_json::json!({}),
+                instruction: text.into(),
+                upload: None,
+            },
+            Ok(Reply::Created(id)),
+        );
+        assert_eq!(sessions.selected, Some(id));
+        assert!(sessions.first.instruction.is_empty());
+        let send = sessions.queued.take().unwrap();
+        assert!(matches!(&send,Operation::Message(input) if input["text"] == text));
+        complete(
+            &mut sessions,
+            send,
+            Err(anyhow::anyhow!("lost acknowledgement")),
+        );
+        assert_eq!(sessions.drafts[&id].instruction, text);
+        assert!(sessions.queued.is_none());
+        sessions.compose();
+        sessions.first.instruction = "別の作業".into();
+        sessions.select(Some(id));
+        assert_eq!(sessions.drafts[&id].instruction, text);
+        complete(
+            &mut sessions,
+            Operation::Message(serde_json::json!({"text":text})),
+            Ok(Reply::Changed),
+        );
+        assert!(sessions.drafts[&id].instruction.is_empty());
+        assert_eq!(sessions.first.instruction, "別の作業");
+
+        sessions.compose();
+        let upload = Uuid::new_v4();
+        complete(
+            &mut sessions,
+            Operation::Create {
+                model: serde_json::json!({}),
+                instruction: "別の作業".into(),
+                upload: Some(crate::files::Transfer::Upload("sample.csv".into())),
+            },
+            Ok(Reply::Created(upload)),
+        );
+        assert_eq!(sessions.selected, Some(upload));
+        assert!(matches!(
+            sessions.queued.take(),
+            Some(Operation::Transfer(crate::files::Transfer::Upload(_)))
+        ));
+        assert_eq!(sessions.drafts[&upload].instruction, "別の作業");
+
+        sessions.compose();
+        sessions.first.instruction = "再試行".into();
+        complete(
+            &mut sessions,
+            Operation::Create {
+                model: serde_json::json!({}),
+                instruction: "再試行".into(),
+                upload: None,
+            },
+            Ok(Reply::Created(upload)),
+        );
+        assert!(sessions.queued.is_none());
+        assert_eq!(sessions.drafts[&upload].instruction, "別の作業");
+        assert_eq!(sessions.first.instruction, "再試行");
+    }
+
+    #[test]
+    fn failed_creation_keeps_the_instruction_for_reconciliation() {
+        let mut sessions = Sessions::default();
+        sessions.first.instruction = "new session".into();
         sessions.failed("timeout".into());
-        assert!(sessions.stale && sessions.error.is_some() && !sessions.create);
+        assert!(sessions.stale && sessions.error.is_some());
         assert!(sessions.refresh.is_some() && sessions.queued.is_none());
-        assert!(sessions.filter.is_empty());
-        assert_eq!(sessions.title, "new session");
+        sessions.disconnect();
+        assert_eq!(sessions.first.instruction, "new session");
     }
 }

@@ -10,7 +10,12 @@ import {
   fauxProvider,
 } from "@earendil-works/pi-ai";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import { LiveDoc } from "@earendil-works/pi-durable";
+import { transcriptEntries } from "../../src/sessions/transcript.js";
+import {
+  AssistantEntry,
+  LiveDoc,
+  type EntryRecord,
+} from "@earendil-works/pi-durable";
 import { fixture, until } from "../fixtures/support.js";
 
 test("effort is bound to the response, inherited by forks and cleared independently after restart", async (t) => {
@@ -212,6 +217,10 @@ test("narration accompanying a live tool call is kept out of the answer preview"
     const during = await f.service.history.view(session.id);
     assert.equal(during.progress.generating, true);
     assert.equal(during.progress.partial, "");
+    assert.equal(during.progress.note, narration);
+    assert.equal(during.progress.tools[0]?.status, "preparing");
+    assert.equal(during.progress.tools[0]?.name, "write");
+    assert.equal(during.progress.tools[0]?.output, "");
     await until(
       async () =>
         (await f.service.sessions.conversation(session.id)).status === "idle",
@@ -232,4 +241,50 @@ test("narration accompanying a live tool call is kept out of the answer preview"
     await f.service.close();
     await rm(f.root, { recursive: true, force: true });
   }
+});
+
+test("operation labels expose only redacted subjects and recognized subcommands", () => {
+  const msg = fauxAssistantMessage(
+    [
+      fauxThinking("private"),
+      fauxToolCall("bash", { command: "cd app && git push origin private" }),
+      fauxToolCall("bash_start", {
+        command: "npm private --input confidential",
+      }),
+      fauxToolCall("bash", { command: "PRIVATE=hidden run" }),
+      fauxToolCall("write", { path: "notes/secret.md", content: "private" }),
+      fauxToolCall("edit", { path: "dir/\u202efile.txt", edits: [] }),
+      fauxToolCall("mcp_test", { query: "private" }),
+      fauxToolCall("web_search", { query: "private" }),
+    ],
+    { stopReason: "toolUse" },
+  );
+  const [entry] = transcriptEntries(
+    randomUUID(),
+    [
+      {
+        id: 1 as EntryRecord["id"],
+        conversationId: 1 as EntryRecord["conversationId"],
+        kind: AssistantEntry.kind,
+        model: [msg],
+      },
+    ],
+    {
+      redact: (text) => text.replaceAll("secret", "[REDACTED]"),
+      sanitize: (value) => value,
+    },
+    new Map([["mcp_test", "server/lookup"]]),
+  );
+  assert.deepEqual(
+    entry!.messages[0]!.toolCalls.map((call) => call.target),
+    [
+      "git push",
+      "npm",
+      undefined,
+      "notes/[REDACTED].md",
+      "dir/ file.txt",
+      "server/lookup",
+      undefined,
+    ],
+  );
 });

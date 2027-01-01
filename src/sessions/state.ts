@@ -17,9 +17,12 @@ export type Conversation = {
   id: string;
   piId: ConversationId;
   title: string;
+  awaitingTitle?: boolean;
   status: "idle" | "running" | "stopping" | "interrupted";
   detail: string;
   updatedAt: number;
+  // Conversation order is independent of the revision checked during admission.
+  activityAt?: number;
   deletedAt?: number;
   parentId?: string;
   forkEntry?: number;
@@ -43,6 +46,7 @@ export function conversationView(c: Conversation) {
     status: c.status,
     detail: c.detail,
     updatedAt: c.updatedAt,
+    activityAt: c.activityAt ?? c.updatedAt,
     interruption: c.interruption,
     skillNotice: c.skillNotice,
     modelConfigId: c.modelConfigId,
