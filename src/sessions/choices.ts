@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Message } from "@earendil-works/pi-ai";
 import {
   CompactionEntry,
   ResetEntry,
@@ -8,12 +9,22 @@ import {
 
 export const questionTool = "request_user_input";
 const optionLabel = z.string().trim().min(1).max(200);
+const shortInfo = z
+  .string()
+  .trim()
+  .min(1)
+  .max(60)
+  .regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u);
 const option = z.union([
   optionLabel,
   z
     .object({
       label: optionLabel,
       description: z.string().trim().min(1).max(400),
+      info: z
+        .object({ name: shortInfo, detail: shortInfo.optional() })
+        .strict()
+        .optional(),
     })
     .strict(),
 ]);
@@ -45,6 +56,9 @@ export const choiceInput = z.union([
 export type Choice = z.infer<typeof choiceInput>;
 export function presentQuestion(input: z.infer<typeof questionInput>) {
   const suggestion = input.recommendation;
+  const optionInfo = input.options.map((choice) =>
+    typeof choice === "string" ? null : (choice.info ?? null),
+  );
   return {
     ...(suggestion?.reason &&
     suggestion.index >= 0 &&
@@ -59,6 +73,7 @@ export function presentQuestion(input: z.infer<typeof questionInput>) {
     question: input.question,
     ...(input.context && { context: input.context }),
     options: input.options.map(labelOf),
+    ...(optionInfo.some(Boolean) && { optionInfo }),
     ...(input.options.some((choice) => typeof choice !== "string") && {
       optionDetails: input.options.map((choice) =>
         typeof choice === "string" ? null : choice.description,
@@ -71,7 +86,13 @@ export type PendingQuestion = Question & { entryId: number };
 export function questionDetails(question: Question) {
   const options = question.options.map((label, i) => {
     const description = question.optionDetails?.[i];
-    return i + 1 + ". " + label + (description ? " — " + description : "");
+    const info = question.optionInfo?.[i];
+    const suffix = info
+      ? `（${[info.name, info.detail].filter(Boolean).join(" ")}）`
+      : "";
+    return (
+      `${i + 1}. ${label}${suffix}` + (description ? " — " + description : "")
+    );
   });
   const suggestion = question.recommendation;
   if (suggestion)
@@ -86,6 +107,21 @@ export function questionDetails(question: Question) {
   );
 }
 
+// A validated, read-only copy for history is not authority to answer.
+export function recordedQuestion(
+  message: Message,
+  entryId: number,
+): PendingQuestion | undefined {
+  if (
+    message.role !== "toolResult" ||
+    message.toolName !== questionTool ||
+    message.isError
+  )
+    return;
+  const detail = questionInput.safeParse(message.details);
+  if (detail.success) return { entryId, ...presentQuestion(detail.data) };
+}
+
 export function pendingQuestion(
   entries: readonly EntryRecord[],
   conversationId: ConversationId,
@@ -96,14 +132,9 @@ export function pendingQuestion(
     for (const message of [...(entry.model ?? [])].reverse()) {
       if (
         message.role === "toolResult" &&
-        message.toolName === questionTool &&
-        !message.isError &&
         entry.conversationId === conversationId
-      ) {
-        const detail = questionInput.safeParse(message.details);
-        if (detail.success)
-          return { entryId: entry.id, ...presentQuestion(detail.data) };
-      }
+      )
+        return recordedQuestion(message, entry.id);
       // Any subsequent input or model activity supersedes the card.
       if (
         message.role === "user" ||

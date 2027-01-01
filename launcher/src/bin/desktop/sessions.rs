@@ -25,23 +25,23 @@ struct Draft {
     attachments: Vec<String>,
     question: Option<u64>,
     answer: String,
+    selection: Option<usize>,
 }
 
 impl Draft {
-    fn input(&mut self, question: Option<u64>) -> &mut String {
+    fn sync_question(&mut self, question: Option<u64>) {
         if self.question != question {
             self.answer.clear();
+            self.selection = None;
             self.question = question;
-        }
-        if question.is_some() {
-            &mut self.answer
-        } else {
-            &mut self.instruction
         }
     }
 
     fn has_text(&self) -> bool {
-        !self.instruction.is_empty() || !self.answer.is_empty() || !self.attachments.is_empty()
+        !self.instruction.is_empty()
+            || !self.answer.is_empty()
+            || self.selection.is_some()
+            || !self.attachments.is_empty()
     }
 }
 
@@ -224,6 +224,18 @@ impl Sessions {
     }
 
     fn replace_view(&mut self, mut view: Box<View>) {
+        // A send can wait behind a refresh. Do not dispatch an answer to a superseded question.
+        if let Some(Operation::Answer(choice)) = &self.queued
+            && (view.conversation.status != Status::Idle
+                || !view.model_configured
+                || view
+                    .question()
+                    .is_none_or(|q| Some(q.entry_id) != choice["entryId"].as_u64()))
+        {
+            self.queued = None;
+            self.error =
+                Some("回答は送信していません。最新の質問と接続設定を確認してください。".into());
+        }
         list::update(&mut self.rows, &view.conversation);
         // The stream sends a smaller window than the initial read. Retain the
         // earlier records only at an exact overlap, even before the first scroll.
@@ -478,7 +490,7 @@ impl Sessions {
                     && let Some(draft) = self.selected.and_then(|id| self.drafts.get_mut(&id))
                 {
                     if matches!(done.op, Operation::Answer(_)) {
-                        draft.answer.clear();
+                        draft.sync_question(None);
                     } else {
                         draft.instruction.clear();
                         draft.attachments.clear();
@@ -884,8 +896,7 @@ impl Sessions {
                             let id = view.conversation.id;
                             ui.push_id(id, |ui| {
                                 let draft = self.drafts.entry(id).or_default();
-                                let attachments = draft.attachments.clone();
-                                let draft = draft.input(view.question().map(|q| q.entry_id));
+                                draft.sync_question(view.question().map(|q| q.entry_id));
                                 let mut expand = false;
                                 if let Some(action) = conversation::show(
                                     ui,
@@ -896,8 +907,13 @@ impl Sessions {
                                             && !self.stale
                                             && self.pending.is_none()
                                             && op.is_none(),
-                                        draft,
-                                        attachments: &attachments,
+                                        draft: if draft.question.is_some() {
+                                            &mut draft.answer
+                                        } else {
+                                            &mut draft.instruction
+                                        },
+                                        selection: &mut draft.selection,
+                                        attachments: &draft.attachments,
                                         ready: free && !self.stale,
                                         opening_editor: self.opening_editor,
                                         writing: (self.writing
@@ -1208,9 +1224,15 @@ mod tests {
         }
         assert!(rects.iter().all(|pos| *pos == rects[0]));
         app.sessions.collapsed = true;
-        app.sessions.view.as_mut().unwrap().transcript.push(serde_json::from_value(serde_json::json!({
-            "id":1,"messages":[{"role":"assistant","visibleInTranscript":true,"content":"LeftEdge"}]
-        })).unwrap());
+        app.sessions.view.as_mut().unwrap().transcript.push(
+            serde_json::from_value(serde_json::json!({
+                "id":1,"messages":[
+                    {"role":"user","visibleInTranscript":true,"content":"RightEdge"},
+                    {"role":"assistant","visibleInTranscript":true,"content":"LeftEdge"}
+                ]
+            }))
+            .unwrap(),
+        );
         app.sessions.drafts.get_mut(&id).unwrap().instruction = "unsent".into();
         let mut previous = None;
         for (width, error) in [
@@ -1232,12 +1254,34 @@ mod tests {
                 |ui| app.render(ui),
             );
             frame.textures_delta.clear();
-            let left = frame.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Text(t) if t.galley.text() == "LeftEdge" => Some(t.pos.x),
-                _ => None,
-            });
+            let bubble = |fill, text: &str| {
+                let label = frame
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == text => {
+                            Some(t.visual_bounding_rect())
+                        }
+                        _ => None,
+                    })
+                    .expect("message text");
+                frame
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Rect(r)
+                            if r.fill == fill && r.rect.shrink(6.).contains_rect(label) =>
+                        {
+                            Some(r.rect)
+                        }
+                        _ => None,
+                    })
+                    .expect("padded message frame around text")
+            };
+            let request = bubble(theme::REQUEST, "RightEdge");
+            let reply = bubble(theme::REPLY, "LeftEdge");
+            assert!(request.bottom() < reply.top());
             let inset = theme::GUTTER as f32;
-            assert_eq!(left, Some(theme::RAIL_WIDTH + inset));
             let composer = frame
                 .shapes
                 .iter()
@@ -1251,8 +1295,12 @@ mod tests {
                     _ => None,
                 })
                 .expect("composer");
-            assert_eq!(composer.left(), left.unwrap());
+            assert_eq!(composer.left(), theme::RAIL_WIDTH + inset);
             assert_eq!(composer.right(), width - inset);
+            let left = reply.left() - composer.left();
+            let right = composer.right() - request.right();
+            assert!((8.0..=20.0).contains(&left));
+            assert!((left - right).abs() < 1.);
             if width == 2048. {
                 let send = frame
                     .shapes
@@ -1368,13 +1416,53 @@ mod tests {
 
     #[test]
     fn a_question_never_inherits_an_instruction_or_another_answer() {
-        let mut draft = Draft::default();
-        draft.input(None).push_str("next task");
-        assert!(draft.input(Some(1)).is_empty());
-        draft.input(Some(1)).push_str("first answer");
-        assert_eq!(draft.input(Some(1)), "first answer");
-        assert!(draft.input(Some(2)).is_empty());
-        assert_eq!(draft.input(None), "next task");
+        let mut sessions = Sessions::default();
+        let (id, other) = (Uuid::new_v4(), Uuid::new_v4());
+        sessions.select(Some(id));
+        let draft = sessions.drafts.entry(id).or_default();
+        draft.instruction.push_str("next task");
+        draft.attachments.push("a.csv".into());
+        draft.sync_question(Some(1));
+        assert!(draft.answer.is_empty() && draft.selection.is_none());
+        draft.answer.push_str("first answer");
+        draft.selection = Some(2);
+        sessions.select(Some(other));
+        let second = sessions.drafts.entry(other).or_default();
+        second.sync_question(Some(1));
+        assert!(!second.has_text());
+        sessions.select(Some(id));
+        let draft = sessions.drafts.get_mut(&id).unwrap();
+        draft.sync_question(Some(1));
+        assert_eq!(draft.answer, "first answer");
+        assert_eq!(draft.selection, Some(2));
+        draft.sync_question(Some(2));
+        assert!(draft.answer.is_empty() && draft.selection.is_none());
+        draft.sync_question(None);
+        assert_eq!(draft.instruction, "next task");
+        assert_eq!(draft.attachments, ["a.csv"]);
+    }
+
+    #[test]
+    fn a_refresh_can_invalidate_a_queued_answer_before_dispatch() {
+        let id = Uuid::new_v4();
+        let view = |entry| {
+            serde_json::from_value(serde_json::json!({
+                "conversation":{"id":id,"title":"Review","detail":"","status":"idle"},
+                "usage":crate::api::test_usage(0),"modelConfigured":true,"pendingInputs":[],
+                "question":{"entryId":entry,"question":"Which?","options":["A","B"]},
+                "transcript":[],"progress":{"compacting":false,"partial":""}
+            }))
+            .unwrap()
+        };
+        let mut sessions = Sessions::default();
+        sessions.select(Some(id));
+        sessions.queued = Some(Operation::Answer(
+            serde_json::json!({"entryId":7,"option":1}),
+        ));
+        sessions.replace_view(view(7));
+        assert!(sessions.queued.is_some());
+        sessions.replace_view(view(8));
+        assert!(sessions.queued.is_none() && sessions.error.is_some());
     }
 
     #[test]

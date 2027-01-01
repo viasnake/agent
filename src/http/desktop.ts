@@ -35,6 +35,7 @@ export function desktopPage({ transcript, cursor }: HistoryPage) {
             toolCalls,
             toolCallId,
             isError,
+            question,
           }) => ({
             role,
             visibleInTranscript,
@@ -51,6 +52,7 @@ export function desktopPage({ transcript, cursor }: HistoryPage) {
             }),
             toolCallId,
             isError,
+            question,
           }),
         ),
       };

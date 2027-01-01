@@ -1,4 +1,5 @@
 mod activity;
+mod choices;
 mod scrollback;
 pub(super) use scrollback::Reader;
 
@@ -21,6 +22,7 @@ pub(super) struct Input<'a> {
     pub reader: &'a mut Reader,
     pub can_load: bool,
     pub draft: &'a mut String,
+    pub selection: &'a mut Option<usize>,
     pub attachments: &'a [String],
     pub ready: bool,
     pub writing: bool,
@@ -40,6 +42,7 @@ pub(super) fn show(
         reader,
         can_load,
         draft,
+        selection,
         attachments,
         ready,
         writing,
@@ -178,7 +181,7 @@ pub(super) fn show(
         .show(ui, |ui| {
             if let Some(input) = composer(
                 ui,
-                Target::Session(view),
+                Target::Session(view, selection),
                 draft,
                 attachments,
                 ready,
@@ -190,6 +193,7 @@ pub(super) fn show(
         });
     show_notice(ui);
     let mut markdown = Renderer::new(ui, images, compact);
+    let follow_question = reader.follow_question(view);
     let load = reader.show(
         ui,
         view,
@@ -200,27 +204,30 @@ pub(super) fn show(
             if c.status == Status::Running {
                 if let Some(note) = &view.progress.note {
                     activity::note(ui, note);
-                } else if !view.progress.partial.is_empty() {
-                    markdown.show(ui, &view.progress.partial);
+                } else if !view.progress.partial.trim().is_empty() {
+                    reply(ui, compact, |ui| markdown.show(ui, &view.progress.partial));
                 }
             }
             if let Some(p) = view.current_work() {
                 if let Some(result) = view.delivery() {
-                    ui.separator();
-                    ui.strong("成果物");
-                    if !p.summary.is_empty() && result.deliverable.as_deref() != Some(&p.summary) {
-                        markdown.show(ui, &p.summary);
-                    }
-                    result_body(ui, result, markdown);
-                } else {
-                    if !p.summary.is_empty() {
+                    reply(ui, compact, |ui| {
+                        ui.strong("成果物");
+                        if !p.summary.is_empty()
+                            && result.deliverable.as_deref() != Some(&p.summary)
+                        {
+                            markdown.show(ui, &p.summary);
+                        }
+                        result_body(ui, result, markdown);
+                    });
+                } else if !p.summary.trim().is_empty() {
+                    reply(ui, compact, |ui| {
                         ui.strong(if p.status == "delivered" {
                             "完了報告"
                         } else {
                             "進捗"
                         });
                         markdown.show(ui, &p.summary);
-                    }
+                    });
                 }
             } else if let Some(result) = view.delivery() {
                 egui::CollapsingHeader::new("前の依頼の成果物")
@@ -252,30 +259,15 @@ pub(super) fn show(
                 ));
             }
             if let Some(q) = view.question() {
-                ui.add_space(4.);
-                ui.strong(&q.question);
-                if let Some(context) = &q.context {
-                    markdown.show(ui, context);
-                }
-                for (index, option) in q.options.iter().enumerate() {
-                    let label = match q.option_details.get(index) {
-                        Some(Some(text)) => format!("{option}  {text}"),
-                        _ => option.clone(),
-                    };
-                    if ui
-                        .add_enabled(
-                            ready
-                                && view.model_configured
-                                && c.status == Status::Idle
-                                && draft.is_empty(),
-                            Button::new(label).wrap(),
-                        )
-                        .clicked()
-                    {
-                        op = Some(Operation::Answer(
-                            json!({"entryId":q.entry_id,"option":index}),
-                        ));
-                    }
+                let response = choices::show(
+                    ui,
+                    q,
+                    markdown,
+                    selection,
+                    ready && !writing && c.status == Status::Idle,
+                );
+                if follow_question {
+                    response.scroll_to_me(Some(Align::Min));
                 }
             }
             if ready && let Some(path) = markdown.open_file.take() {
@@ -309,17 +301,38 @@ fn body(content: &str, compact: bool) -> egui::Label {
     egui::Label::new(text).wrap().selectable(true)
 }
 
+fn message_frame(compact: bool) -> Frame {
+    Frame::NONE
+        .corner_radius(18)
+        .inner_margin(if compact {
+            Margin::symmetric(12, 8)
+        } else {
+            Margin::symmetric(16, 10)
+        })
+        .outer_margin(Margin {
+            top: if compact { 6 } else { 12 },
+            ..Default::default()
+        })
+}
+
 fn user_message(ui: &mut Ui, content: &str, compact: bool) {
     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-        Frame::NONE
-            .fill(theme::REQUEST)
-            .corner_radius(18)
-            .inner_margin(Margin::symmetric(16, 10))
-            .show(ui, |ui| {
-                ui.set_max_width(ui.available_width() * 0.85);
-                ui.add(body(content, compact).halign(Align::Min));
-            });
+        message_frame(compact).fill(theme::REQUEST).show(ui, |ui| {
+            ui.set_max_width(ui.available_width() * 0.85);
+            ui.add(body(content, compact).halign(Align::Min));
+        });
     });
+}
+
+// Keep all blocks of a reply in one frame, including while it is streaming.
+fn reply(ui: &mut Ui, compact: bool, contents: impl FnOnce(&mut Ui)) {
+    message_frame(compact)
+        .fill(theme::REPLY)
+        .stroke(ui.visuals().window_stroke)
+        .show(ui, |ui| {
+            ui.set_max_width(ui.available_width().min(880.));
+            contents(ui);
+        });
 }
 
 fn action_icon(ui: &mut Ui, enabled: bool, icon: theme::Icon, label: &str) -> bool {
@@ -390,7 +403,7 @@ impl FirstMessage {
 }
 
 enum Target<'a> {
-    Session(&'a View),
+    Session(&'a View, &'a mut Option<usize>),
     New(&'a Summary, bool),
 }
 
@@ -403,24 +416,27 @@ fn composer(
     writing: bool,
     picker: &mut super::model_picker::ModelPicker,
 ) -> Option<Operation> {
-    let (c, question, configured, focus) = match target {
-        Target::Session(view) => (
+    let mut none = None;
+    let (c, question, configured, focus, selection) = match target {
+        Target::Session(view, selection) => (
             &view.conversation,
             view.question(),
             view.model_configured,
             false,
+            selection,
         ),
-        Target::New(c, focus) => (c, None, true, focus),
+        Target::New(c, focus) => (c, None, true, focus, &mut none),
     };
+    let selected = question.and_then(|q| selection.and_then(|i| q.options.get(i)));
     let mut op = None;
     let answer = question.is_some();
     let can_send = ready
         && configured
         && c.status != Status::Stopping
-        && (!answer || c.status == Status::Idle);
+        && (!answer || (!writing && c.status == Status::Idle));
     let compact = ui.available_width() < 500. || ui.ctx().content_rect().height() < 500.;
     let (placeholder, action) = if answer {
-        ("回答を入力", "回答")
+        ("候補を選ぶか、ここに回答を入力", "回答を送信")
     } else if c.status == Status::Running {
         ("追加の指示を入力", "追加の指示を送信")
     } else {
@@ -431,6 +447,7 @@ fn composer(
         ui.memory_mut(|m| m.request_focus(id));
     }
     let shortcut_pressed = can_send
+        && selected.is_none()
         && ui.memory(|m| m.has_focus(id))
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
     let border = if ui.memory(|m| m.has_focus(id)) {
@@ -451,10 +468,18 @@ fn composer(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ScrollArea::vertical()
-                .id_salt("draft")
+                .id_salt(("draft", id, *selection))
                 .max_height(if compact { 54. } else { 88. })
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    if let Some(goal) = selected {
+                        if choices::selection(ui, goal, ready && !writing) {
+                            *selection = None;
+                            ui.memory_mut(|m| m.request_focus(id));
+                            ui.request_repaint();
+                        }
+                        return;
+                    }
                     ui.add_enabled(
                         !writing,
                         TextEdit::multiline(draft)
@@ -469,7 +494,7 @@ fn composer(
                             } else {
                                 super::api::MAX_MESSAGE_CHARS
                             }),
-                    )
+                    );
                 });
             ui.horizontal(|ui| {
                 let shortcut = if cfg!(target_os = "macos") {
@@ -477,21 +502,24 @@ fn composer(
                 } else {
                     "Ctrl + Enter"
                 };
-                ui.add_enabled_ui(ready && !answer, |ui| {
-                    if attachments.is_empty() {
-                        if theme::icon(ui, theme::Icon::Add, "ファイルを追加").clicked() {
-                            op = super::files::pick();
+                if !answer {
+                    ui.add_enabled_ui(ready, |ui| {
+                        if attachments.is_empty() {
+                            if theme::icon(ui, theme::Icon::Add, "ファイルを追加").clicked()
+                            {
+                                op = super::files::pick();
+                            }
+                        } else if theme::icon(
+                            ui,
+                            theme::Icon::Attachments(attachments.len()),
+                            &format!("添付ファイルを確認（{} 件）", attachments.len()),
+                        )
+                        .clicked()
+                        {
+                            op = Some(Operation::Files);
                         }
-                    } else if theme::icon(
-                        ui,
-                        theme::Icon::Attachments(attachments.len()),
-                        &format!("添付ファイルを確認（{} 件）", attachments.len()),
-                    )
-                    .clicked()
-                    {
-                        op = Some(Operation::Files);
-                    }
-                });
+                    });
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let has_text = !draft.trim().is_empty();
                     if c.status.active() {
@@ -517,18 +545,33 @@ fn composer(
                     if configured
                         && (c.status == Status::Idle || (has_text && c.status != Status::Stopping))
                     {
-                        let valid = can_send && has_text;
-                        if action_icon(
-                            ui,
-                            valid,
-                            theme::Icon::Send,
-                            &format!("{action}  {shortcut}"),
-                        ) || (valid && shortcut_pressed && op.is_none())
-                        {
+                        let valid = can_send
+                            && if answer && selection.is_some() {
+                                selected.is_some()
+                            } else {
+                                has_text
+                            };
+                        let label = if selected.is_some() {
+                            action.to_owned()
+                        } else {
+                            format!("{action}  {shortcut}")
+                        };
+                        // A click must start and end on the same question and answer mode.
+                        let send = ui
+                            .push_id((id, *selection), |ui| {
+                                if answer && ui.available_width() > 320. {
+                                    choices::send(ui, valid, &label)
+                                } else {
+                                    action_icon(ui, valid, theme::Icon::Send, &label)
+                                }
+                            })
+                            .inner;
+                        if valid && op.is_none() && (send || shortcut_pressed) {
                             op = Some(if let Some(q) = question {
-                                Operation::Answer(
-                                    json!({"entryId":q.entry_id, "answer": draft.trim()}),
-                                )
+                                Operation::Answer(match *selection {
+                                    Some(index) => json!({"entryId":q.entry_id, "option":index}),
+                                    None => json!({"entryId":q.entry_id, "answer": draft.trim()}),
+                                })
                             } else {
                                 Operation::Message(json!({"text":draft,"attachments":attachments}))
                             });
@@ -602,7 +645,7 @@ fn composer_switches_in_place_and_never_sends_a_draft_on_stop() {
         let mut output = ctx.run_ui(input, |ui| {
             op = composer(
                 ui,
-                Target::Session(&view),
+                Target::Session(&view, &mut None),
                 &mut draft,
                 &[],
                 true,
@@ -701,7 +744,7 @@ fn additional_input_is_available_during_compaction_but_not_while_stopping() {
             ui.memory_mut(|m| m.request_focus(focus));
             let op = composer(
                 ui,
-                Target::Session(&view),
+                Target::Session(&view, &mut None),
                 &mut "second".to_owned(),
                 &[],
                 true,
@@ -711,6 +754,93 @@ fn additional_input_is_available_during_compaction_but_not_while_stopping() {
             assert_eq!(matches!(op, Some(Operation::Message(_))), send);
         });
         output.textures_delta.clear();
+    }
+}
+
+#[cfg(test)]
+fn chat_frame(
+    ctx: &egui::Context,
+    view: &View,
+    size: egui::Vec2,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+        events,
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| {
+        assert!(
+            show(
+                ui,
+                view,
+                Input {
+                    reader: &mut Default::default(),
+                    can_load: true,
+                    draft: &mut String::new(),
+                    selection: &mut None,
+                    attachments: &[],
+                    ready: true,
+                    writing: false,
+                    opening_editor: false,
+                    picker: &mut Default::default(),
+                },
+                &mut Default::default(),
+                None,
+                |_| {},
+            )
+            .is_none()
+        );
+    });
+    output.textures_delta.clear();
+    output
+}
+
+#[test]
+fn each_reply_keeps_one_bubble_from_streaming_to_history() {
+    let ctx = egui::Context::default();
+    theme::style(&ctx);
+    let mut view: View = serde_json::from_value(json!({
+        "conversation":{"id":uuid::Uuid::new_v4(),"title":"Test","detail":"","status":"running"},
+        "usage":crate::api::test_usage(0),"modelConfigured":true,"pendingInputs":[],
+        "transcript":[{"id":1,"messages":[{"role":"assistant","visibleInTranscript":true,"content":"First"}]}],
+        "progress":{"compacting":false,"partial":" "}
+    })).unwrap();
+    let message = "## Result\n\n```text\ncargo test\n```\n\n[Report](outputs/result.md)";
+    for width in [380., 820., 1440.] {
+        let render = |view: &View| {
+            let frame = chat_frame(&ctx, view, vec2(width, 650.), vec![]);
+            let mut replies = vec![];
+            let mut blocks = std::collections::HashMap::new();
+            for shape in frame.shapes {
+                match shape.shape {
+                    egui::Shape::Rect(r) if r.fill == theme::REPLY => replies.push(r.rect),
+                    egui::Shape::Text(t) => {
+                        blocks.insert(t.galley.text().to_owned(), t.visual_bounding_rect());
+                    }
+                    _ => {}
+                }
+            }
+            (replies, blocks)
+        };
+        assert_eq!(render(&view).0.len(), 1);
+        view.progress.partial = message.into();
+        let (live, blocks) = render(&view);
+        let [first, second] = live[..] else {
+            panic!("one frame per message")
+        };
+        assert!(first.contains_rect(blocks["First"]));
+        assert!(first.bottom() < second.top());
+        assert!(first.width() < second.width() && second.right() < width);
+        for text in ["Result", "cargo test", "Report"] {
+            assert!(second.contains_rect(blocks[text]));
+        }
+        view.progress.partial.clear();
+        view.transcript.insert(0, serde_json::from_value(json!({
+            "id":2,"messages":[{"role":"assistant","visibleInTranscript":true,"content":message}]
+        })).unwrap());
+        assert_eq!(render(&view).0, live);
+        view.transcript.remove(0);
     }
 }
 
@@ -729,38 +859,7 @@ fn narrow_header_keeps_actions_visible_and_opens_pending_inputs_on_click() {
     let ctx = egui::Context::default();
     theme::style(&ctx);
     let frame = |events| {
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                vec2(460., 394.),
-            )),
-            events,
-            ..Default::default()
-        };
-        let mut output = ctx.run_ui(input, |ui| {
-            assert!(
-                show(
-                    ui,
-                    &view,
-                    Input {
-                        reader: &mut Default::default(),
-                        can_load: true,
-                        draft: &mut String::new(),
-                        attachments: &[],
-                        ready: true,
-                        writing: false,
-                        opening_editor: false,
-                        picker: &mut Default::default(),
-                    },
-                    &mut Default::default(),
-                    None,
-                    |_| {},
-                )
-                .is_none()
-            );
-        });
-        output.textures_delta.clear();
-        output
+        chat_frame(&ctx, &view, vec2(460., 394.), events)
             .shapes
             .into_iter()
             .filter_map(|s| match s.shape {
