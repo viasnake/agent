@@ -5,12 +5,13 @@ import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import { fauxProvider, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { AgentDoc, CompactionEntry } from "@earendil-works/pi-durable";
 import { settingsInput } from "../../src/config/settings.js";
+import { initialTitle } from "../../src/sessions/title.js";
 import { fixture, until, answer } from "../fixtures/support.js";
 
 test("a rejected admission leaves the Pi agent, session and request ID untouched", async (t) => {
   await using f = await fixture([answer("ok")]);
   const { sessions, admission, harness } = f.service;
-  const { id } = await sessions.create(randomUUID(), "atomic admission");
+  const { id } = await sessions.create(randomUUID());
   const pi = await sessions.piConversation(id);
   const before = await harness.snapshot(AgentDoc, pi.id, ctx);
   const request = randomUUID();
@@ -21,17 +22,68 @@ test("a rejected admission leaves the Pi agent, session and request ID untouched
   await assert.rejects(admission.send(id, request, "retry"), /rejected/);
   assert.deepEqual(await harness.snapshot(AgentDoc, pi.id, ctx), before);
   assert.equal((await sessions.conversation(id)).status, "idle");
+  assert.equal((await sessions.conversation(id)).title, "新しいセッション");
   assert.equal(f.service.runs.size, 0);
   failed.mock.restore();
   await admission.send(id, request, "retry");
   await until(async () => (await sessions.conversation(id)).status === "idle");
   assert.equal((await sessions.conversation(id)).requests, 1);
+  assert.equal((await sessions.conversation(id)).title, "retry");
+});
+
+test("titles use the first accepted redacted instruction, never steering or a manual name", async () => {
+  await using f = await fixture([answer("了解"), answer("次"), answer("完了")]);
+  const { sessions, admission, history } = f.service;
+  const create = randomUUID(),
+    first = randomUUID();
+  const { id } = await sessions.create(create);
+  const text = "https://example.org/a?skip=1\n # タイトル  候補\n改行を保持";
+  await admission.send(id, first, text);
+  await admission.send(id, first, text);
+  await until(async () => (await sessions.conversation(id)).status === "idle");
+  assert.equal((await sessions.create(create)).id, id);
+  assert.equal((await sessions.conversation(id)).title, "タイトル 候補");
+  assert.deepEqual(
+    (await history.view(id)).transcript
+      .flatMap((e) => e.messages)
+      .filter((m) => m.role === "user")
+      .map((m) => m.content),
+    [text],
+  );
+  await admission.send(id, randomUUID(), "別の話題");
+  await until(async () => (await sessions.conversation(id)).status === "idle");
+  assert.equal((await sessions.conversation(id)).title, "タイトル 候補");
+  const manual = await sessions.create(randomUUID());
+  await sessions.rename(manual.id, "自分で付けた名前");
+  await admission.send(manual.id, randomUUID(), "最初の指示");
+  await until(
+    async () => (await sessions.conversation(manual.id)).status === "idle",
+  );
+  assert.equal(
+    (await sessions.conversation(manual.id)).title,
+    "自分で付けた名前",
+  );
+  assert.equal(f.faux.state.callCount, 3);
+});
+
+test("title limits preserve grapheme clusters and avoid URL credentials and query strings", () => {
+  const family = "👨‍👩‍👧";
+  assert.equal(
+    initialTitle("あ".repeat(38) + family + "残り"),
+    "あ".repeat(38) + family + "…",
+  );
+  assert.equal(
+    initialTitle("https://example.org/path?private=yes"),
+    "example.org",
+  );
+  assert.equal(initialTitle("  \n #  "), "新しいセッション");
+  assert.ok(initialTitle("a" + "\u0301".repeat(500)).length <= 160);
 });
 
 test("stopping withdraws run-only input and preserves the user's queued instruction exactly once", async (t) => {
   await using f = await fixture([answer("resumed")]);
   const { sessions, harness, admission, lifecycle, history } = f.service;
-  const { id } = await sessions.create(randomUUID(), "pending inputs");
+  const { id } = await sessions.create(randomUUID());
   const pi = await sessions.piConversation(id);
   t.mock.method(sessions, "pi", async () => pi);
   const abort = t.mock.method(pi, "abort");
@@ -40,6 +92,7 @@ test("stopping withdraws run-only input and preserves the user's queued instruct
   await admission.send(id, randomUUID(), "first");
   const request = randomUUID();
   await admission.send(id, request, "queued");
+  assert.equal((await sessions.conversation(id)).title, "first");
   const reminder = await harness.commit(
     (tx) =>
       pi.admit(tx, {
@@ -204,4 +257,28 @@ test("a failed summary interrupts safely and switching to a larger model restore
     undefined,
   );
   assert.equal(faux.state.callCount, 4);
+});
+
+test("titles are redacted before clipping", async () => {
+  await using f = await fixture([answer("ok")]);
+  const { sessions, admission } = f.service;
+  const { id } = await sessions.create(randomUUID());
+  await admission.send(
+    id,
+    randomUUID(),
+    "確認 Cookie: " + "private".repeat(20),
+  );
+  await until(async () => (await sessions.conversation(id)).status === "idle");
+  assert.ok((await sessions.conversation(id)).title.endsWith("[REDACTED]"));
+});
+
+test("a missing model does not consume the first instruction or name the session", async () => {
+  await using f = await fixture([], { noModel: true });
+  const { sessions, admission, history } = f.service;
+  const { id } = await sessions.create(randomUUID());
+  await assert.rejects(admission.send(id, randomUUID(), "送信前"), /モデル/);
+  const view = await history.view(id);
+  assert.equal(view.modelConfigured, false);
+  assert.equal(view.conversation.title, "新しいセッション");
+  assert.equal(view.transcript.length, 0);
 });

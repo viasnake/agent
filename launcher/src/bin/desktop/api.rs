@@ -32,9 +32,11 @@ impl Status {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
+    #[serde(default)]
+    pub activity_at: i64,
     pub id: Uuid,
     pub title: String,
     pub status: Status,
@@ -65,6 +67,18 @@ pub struct Message {
     pub content: String,
     #[serde(default)]
     pub images: Vec<MessageImage>,
+    #[serde(default)]
+    pub tool_calls: Vec<ToolCall>,
+    pub tool_call_id: Option<String>,
+    #[serde(default)]
+    pub is_error: bool,
+}
+
+#[derive(Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub target: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -130,7 +144,43 @@ pub struct Question {
 #[derive(Deserialize)]
 pub struct Progress {
     pub partial: String,
+    pub note: Option<String>,
     pub compacting: bool,
+    #[serde(default)]
+    pub generating: bool,
+    #[serde(default)]
+    pub tools: Vec<LiveTool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveTool {
+    pub call_id: String,
+    pub name: String,
+    pub status: String,
+}
+
+#[derive(Deserialize)]
+pub struct Command {
+    pub state: String,
+}
+
+#[derive(Deserialize)]
+pub struct Work {
+    pub id: Uuid,
+    pub status: String,
+    pub assignments: Vec<Assignment>,
+}
+
+#[derive(Deserialize)]
+pub struct Assignment {
+    pub path: String,
+}
+
+#[derive(Clone, Copy)]
+pub enum WorkAction {
+    Pause,
+    Resume,
 }
 
 #[derive(Deserialize)]
@@ -176,6 +226,9 @@ pub struct View {
     pub transcript: Vec<Entry>,
     pub cursor: Option<String>,
     pub progress: Progress,
+    pub command: Option<Command>,
+    #[serde(default)]
+    pub work: Vec<Work>,
     pub usage: Usage,
     pub model_configured: bool,
     pub pending_inputs: Vec<String>,
@@ -229,9 +282,17 @@ pub enum Operation {
     Configure(super::setup::Section, Option<Value>),
     Setup(super::setup::Request),
     Models,
-    Create(String),
+    Create {
+        model: Value,
+        instruction: String,
+        upload: Option<super::files::Transfer>,
+    },
+    Work(Uuid, Uuid, WorkAction),
     ConfirmDelete,
-    Delete(Uuid),
+    Delete {
+        id: Uuid,
+        from: Option<Uuid>,
+    },
     Message(Value),
     Answer(Value),
     Stop,
@@ -559,10 +620,19 @@ impl Client {
         Ok((auth.cookie, auth.csrf))
     }
 
-    fn submit<T: DeserializeOwned>(&mut self, path: &str, mut body: Value) -> Result<T> {
+    fn submit<T: DeserializeOwned>(
+        &mut self,
+        path: &str,
+        mut body: Value,
+        scope: &[u8],
+    ) -> Result<T> {
         // A fresh manual attempt can follow a lost acknowledgement. Match the
         // server's receipt without retaining another copy of the user's text.
-        let digest: [u8; 32] = Sha256::digest(serde_json::to_vec(&body)?).into();
+        let digest: [u8; 32] = Sha256::new()
+            .chain_update(serde_json::to_vec(&body)?)
+            .chain_update(scope)
+            .finalize()
+            .into();
         let id = match self.unconfirmed.get(path) {
             Some((previous, id)) if *previous == digest => *id,
             _ => Uuid::new_v4(),
@@ -661,11 +731,9 @@ impl Client {
                 ensure!(reply.conversation.id == id, "セッションが一致しません。");
                 Ok(Reply::Selected(reply.conversation))
             }
-            Operation::Delete(id) => {
-                ensure!(
-                    selected == Some(*id),
-                    "削除対象のセッションが変わりました。"
-                );
+            Operation::Delete { id, from } => {
+                // A sidebar deletion can target a different row from the open conversation.
+                ensure!(selected == *from, "削除対象のセッションが変わりました。");
                 #[derive(Deserialize)]
                 struct Deleted {
                     id: Uuid,
@@ -674,13 +742,35 @@ impl Client {
                 ensure!(deleted.id == *id, "セッションが一致しません。");
                 Ok(Reply::Deleted(*id))
             }
-            Operation::Create(title) => {
+            Operation::Create {
+                model, instruction, ..
+            } => {
                 #[derive(Deserialize)]
                 struct Created {
                     id: Uuid,
                 }
-                let body = json!({"title":title});
-                Ok(Reply::Created(self.submit::<Created>(LIST, body)?.id))
+                // Creation itself never starts inference or sends a draft. Scope
+                // manual retries to the same initial text as well as the model.
+                let created: Created = self.submit(LIST, model.clone(), instruction.as_bytes())?;
+                Ok(Reply::Created(created.id))
+            }
+            Operation::Work(session, work, action) => {
+                ensure!(selected == Some(*session), "セッションが変わりました。");
+                let action = match action {
+                    WorkAction::Pause => "pause",
+                    WorkAction::Resume => "resume",
+                };
+                #[derive(Deserialize)]
+                struct Controlled {
+                    id: Uuid,
+                }
+                let controlled: Controlled = self.send(
+                    Method::POST,
+                    &format!("{LIST}/{session}/work/{work}/control"),
+                    Some(json!({"action":action})),
+                )?;
+                ensure!(controlled.id == *work, "並列作業が一致しません。");
+                Ok(Reply::Changed)
             }
             _ => {
                 let id = selected.context("セッションを選択してください。")?;
@@ -695,7 +785,7 @@ impl Client {
                 let _: serde::de::IgnoredAny = if matches!(op, Operation::Stop) {
                     self.send(Method::POST, &path, Some(body))?
                 } else {
-                    self.submit(&path, body)?
+                    self.submit(&path, body, &[])?
                 };
                 Ok(Reply::Changed)
             }
@@ -923,7 +1013,7 @@ mod tests {
             (409, json!({"error":"作業中"})),
             (200, json!({"id":id})),
         ]);
-        let op = Operation::Delete(id);
+        let op = Operation::Delete { id, from: Some(id) };
         assert!(client.execute(Some(other), &op).is_err());
         assert!(client.execute(None, &op).is_err());
         assert!(
@@ -939,6 +1029,49 @@ mod tests {
         );
         let path = json!(format!("delete /api/conversations/{id} http/1.1"));
         assert_eq!(task.join().unwrap(), [path.clone(), path]);
+    }
+
+    #[test]
+    fn sidebar_deletion_uses_the_confirmed_id_not_the_open_conversation() {
+        let open = Uuid::new_v4();
+        let id = Uuid::new_v4();
+        let (mut client, task) = exchange(vec![
+            (200, json!({"csrf":"b".repeat(64)})),
+            (200, json!({"id":open})),
+            (200, json!({"id":id})),
+        ]);
+        let op = Operation::Delete {
+            id,
+            from: Some(open),
+        };
+        assert!(client.execute(Some(id), &op).is_err());
+        assert!(client.execute(Some(open), &op).is_err());
+        assert!(matches!(client.execute(Some(open), &op),Ok(Reply::Deleted(found)) if found==id));
+        let request = json!(format!("delete /api/conversations/{id} http/1.1"));
+        assert_eq!(task.join().unwrap(), [request.clone(), request]);
+    }
+
+    #[test]
+    fn work_controls_require_the_selected_session_and_the_matching_receipt() {
+        let session = Uuid::new_v4();
+        let work = Uuid::new_v4();
+        let (mut client, task) = exchange(vec![
+            (200, json!({"csrf":"b".repeat(64)})),
+            (200, json!({"id":work})),
+            (200, json!({"id":Uuid::new_v4()})),
+        ]);
+        let pause = Operation::Work(session, work, WorkAction::Pause);
+        assert!(client.execute(Some(Uuid::new_v4()), &pause).is_err());
+        assert!(matches!(
+            client.execute(Some(session), &pause),
+            Ok(Reply::Changed)
+        ));
+        let resume = Operation::Work(session, work, WorkAction::Resume);
+        assert!(client.execute(Some(session), &resume).is_err());
+        assert_eq!(
+            task.join().unwrap(),
+            [json!({"action":"pause"}), json!({"action":"resume"})]
+        );
     }
 
     #[test]
@@ -1023,17 +1156,18 @@ mod tests {
             (201, json!({"id":id})),
             (201, json!({"id":Uuid::new_v4()})),
         ]);
-        let create = Operation::Create("plan".into());
+        let create = Operation::Create {
+            model: json!({}),
+            instruction: "plan".into(),
+            upload: None,
+        };
         assert!(client.execute(None, &create).is_err());
         client.execute(None, &Operation::Refresh).unwrap();
         assert!(matches!(client.execute(None, &create), Ok(Reply::Created(found)) if found == id));
         client.execute(None, &create).unwrap();
         let sent = task.join().unwrap();
         assert_eq!(sent.len(), 3);
-        assert_eq!(
-            sent[0],
-            json!({"title":"plan","requestId":sent[0]["requestId"]})
-        );
+        assert_eq!(sent[0], json!({"requestId":sent[0]["requestId"]}));
         assert_eq!(sent[0], sent[1]);
         assert_ne!(sent[1]["requestId"], sent[2]["requestId"]);
     }

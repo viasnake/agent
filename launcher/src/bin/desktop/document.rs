@@ -65,11 +65,10 @@ impl Style {
         line.heading |= self.heading.is_some();
         let strong = self.bold > 0 || self.heading.is_some() || self.header;
         let size = match self.heading {
-            Some(HeadingLevel::H1) => 23.,
-            Some(HeadingLevel::H2) => 20.,
-            Some(_) => 18.,
-            None if self.compact => 15.,
-            None => 16.,
+            Some(HeadingLevel::H1) => theme::HEADING,
+            Some(HeadingLevel::H2) => theme::TITLE,
+            Some(_) => theme::BODY + 1.,
+            None => theme::message_size(self.compact),
         };
         let font_id = if code {
             FontId::monospace(size - 1.)
@@ -93,7 +92,7 @@ impl Style {
         let mut format = TextFormat {
             font_id,
             color,
-            line_height: Some(size + if self.compact { 8. } else { 10. }),
+            line_height: Some(theme::line_height(size, self.compact)),
             italics: self.italic > 0,
             ..Default::default()
         };
@@ -379,7 +378,7 @@ impl<'a> Renderer<'a> {
                                     egui::Label::new(
                                         egui::RichText::new(code)
                                             .monospace()
-                                            .size(14.5)
+                                            .size(theme::UI)
                                             .line_height(Some(22.)),
                                     )
                                     .wrap()

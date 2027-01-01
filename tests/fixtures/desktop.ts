@@ -20,11 +20,21 @@ const model = fauxProvider({
   tokensPerSecond: 6000,
 });
 const start = Promise.withResolvers<void>();
+const releaseRead = Promise.withResolvers<void>();
 const text = "a".repeat(1999) + "🙂" + "x".repeat(15999);
 model.setResponses([
   async () => {
     await start.promise;
     return fauxAssistantMessage(
+      [
+        { type: "text", text: "添付を確認します。" },
+        fauxToolCall("read", { path: "attachments/selected.csv" }),
+      ],
+      { stopReason: "toolUse" },
+    );
+  },
+  () =>
+    fauxAssistantMessage(
       fauxToolCall("skill_save", {
         name: "desktop-test",
         content:
@@ -32,8 +42,7 @@ model.setResponses([
         summary: "手順を整理",
       }),
       { stopReason: "toolUse" },
-    );
-  },
+    ),
   answer(text),
 ]);
 
@@ -43,6 +52,13 @@ try {
     skills: skills.loader,
     provider: model.provider,
   });
+  // Do not let the read finish until the client can actually observe it.
+  const run = f.runner.call.bind(f.runner);
+  f.runner.call = async (...args) => {
+    if (args[1] === "tool" && args[2].name === "read")
+      await releaseRead.promise;
+    return run(...args);
+  };
   const app = await createServer(f.service);
   try {
     const address = await app.listen({ host: "127.0.0.1", port: 0 });
@@ -58,7 +74,19 @@ try {
       cookie: "agent_session=" + auth.cookies[0]!.value,
       "x-csrf-token": auth.json().csrf,
     };
-    const { id } = await f.service.sessions.create(randomUUID(), "長文テスト");
+    const create = { requestId: randomUUID() };
+    const createSession = () =>
+      app.inject({
+        method: "POST",
+        url: "/api/conversations",
+        headers,
+        payload: create,
+      });
+    const created = await createSession();
+    assert.equal(created.statusCode, 201);
+    const { id } = created.json();
+    assert.equal((await createSession()).json().id, id);
+    assert.equal(model.state.callCount, 0);
     const url = "/api/conversations/" + id;
     const selected = await f.service.files.upload(
       id,
@@ -96,12 +124,37 @@ try {
         start.resolve();
       } else if (line.startsWith("data: ")) {
         const event = JSON.parse(line.slice(6));
-        if ("partial" in event)
-          assert.deepEqual(Object.keys(event).sort(), [
-            "compacting",
-            "id",
-            "partial",
+        const progress = event.progress ?? event;
+        if (
+          progress.tools.some(
+            (t: { name: string; status: string }) =>
+              t.name === "read" && t.status === "running",
+          )
+        )
+          releaseRead.resolve();
+        assert.deepEqual(Object.keys(progress).sort(), [
+          "compacting",
+          "generating",
+          ...("partial" in event ? ["id"] : []),
+          ...("note" in progress ? ["note"] : []),
+          "partial",
+          "tools",
+        ]);
+        for (const tool of progress.tools)
+          assert.deepEqual(Object.keys(tool).sort(), [
+            "callId",
+            "name",
+            "status",
           ]);
+        for (const entry of event.transcript ?? []) {
+          for (const message of entry.messages) {
+            assert.ok(!("reasoning" in message));
+            if (message.role === "toolResult")
+              assert.equal(message.content, "");
+            for (const call of message.toolCalls)
+              assert.ok(!("argsText" in call));
+          }
+        }
         if (
           event.conversation?.status === "idle" &&
           event.conversation.skillNotice
@@ -116,6 +169,7 @@ try {
     console.log(final.body);
   } finally {
     start.resolve();
+    releaseRead.resolve();
     await app.close();
   }
 } finally {

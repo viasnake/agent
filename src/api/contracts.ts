@@ -76,6 +76,7 @@ export type View = HistoryPage & {
     compacting: boolean;
     reasoning: string;
     partial: string;
+    note?: string;
     tools: { callId: string; name: string; status: string; output: string }[];
   };
 };

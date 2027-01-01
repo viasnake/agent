@@ -1,4 +1,6 @@
-use super::api::{Operation, Status, View};
+mod activity;
+
+use super::api::{Operation, Status, Summary, View};
 use super::{document::Renderer, images::Images, setup, theme, usage};
 use eframe::egui::{
     self, Align, Button, Frame, Layout, Margin, RichText, ScrollArea, TextEdit, Ui, vec2,
@@ -45,9 +47,7 @@ pub(super) fn show(
     let show_detail = !c.detail.is_empty() && c.status != Status::Idle;
     let show_status = match c.status {
         Status::Idle => view.question().is_some(),
-        Status::Running => {
-            view.progress.compacting || show_detail || !view.pending_inputs.is_empty()
-        }
+        Status::Running => true,
         Status::Stopping | Status::Interrupted => true,
     };
     let status_row = show_status || !view.pending_inputs.is_empty();
@@ -109,7 +109,11 @@ pub(super) fn show(
                     egui::Label::new(theme::heading(
                         ui,
                         &c.title.replace(['\r', '\n'], " "),
-                        if compact { 16. } else { 17. },
+                        if compact {
+                            theme::BODY
+                        } else {
+                            theme::TITLE - 1.
+                        },
                     ))
                     .truncate(),
                 )
@@ -119,13 +123,17 @@ pub(super) fn show(
     );
     if status_row {
         ui.horizontal(|ui| {
-            if show_status {
+            let running = c.status == Status::Running;
+            if running {
+                ui.add(egui::Spinner::new().size(13.).color(theme::GREEN));
+            }
+            if show_status && (!running || view.progress.compacting) {
                 let (label, color) = status(ui, c.status, Some(view));
-                ui.colored_label(color, RichText::new(label).size(13.));
+                ui.colored_label(color, RichText::new(label).size(theme::SMALL));
             }
             if !view.pending_inputs.is_empty() {
                 let label = format!("未処理 {} 件", view.pending_inputs.len());
-                let link = ui.link(RichText::new(label).size(13.));
+                let link = ui.link(RichText::new(label).size(theme::SMALL));
                 egui::Popup::menu(&link)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
@@ -140,11 +148,18 @@ pub(super) fn show(
                         });
                     });
             }
-            if show_detail {
-                ui.add(egui::Label::new(RichText::new(&c.detail).weak().size(13.)).truncate())
+            if running && !view.progress.compacting {
+                let label = activity::live(view);
+                ui.add(egui::Label::new(RichText::new(&label).size(theme::SMALL).color(theme::GREEN)).truncate())
+                    .on_hover_text(format!("{label}\n追加の指示は下の入力欄から送信できます。■ で応答の停止を要求できます。"));
+            } else if show_detail {
+                ui.add(egui::Label::new(RichText::new(&c.detail).weak().size(theme::SMALL)).truncate())
                     .on_hover_text(&c.detail);
             }
         });
+    }
+    if let Some(action) = activity::work(ui, view, ready) {
+        op = Some(action);
     }
     ui.add_space(if compact || status_row { 6. } else { 14. });
     egui::Panel::bottom("input")
@@ -155,7 +170,15 @@ pub(super) fn show(
             ..Default::default()
         }))
         .show(ui, |ui| {
-            if let Some(input) = composer(ui, view, draft, attachments, ready, writing, picker) {
+            if let Some(input) = composer(
+                ui,
+                Target::Session(view),
+                draft,
+                attachments,
+                ready,
+                writing,
+                picker,
+            ) {
                 op = Some(input);
             }
         });
@@ -173,32 +196,32 @@ pub(super) fn show(
                 op = Some(Operation::Older(cursor.clone()));
             }
             let mut markdown = Renderer::new(ui, images, compact);
-            for entry in view.transcript.iter().rev() {
-                for msg in &entry.messages {
-                    if !msg.visible_in_transcript
-                        || !matches!(msg.role.as_str(), "user" | "assistant")
-                    {
-                        continue;
-                    }
-                    let user = msg.role == "user";
-                    ui.add_space(if compact { 6. } else { 12. });
-                    if !msg.content.is_empty() {
-                        if user {
-                            user_message(ui, &msg.content, compact);
-                        } else {
-                            markdown.show(ui, &msg.content);
+            for row in activity::rows(view) {
+                match row {
+                    activity::Row::Note(text) => activity::note(ui, text),
+                    activity::Row::Group(id, steps) => activity::group(ui, id, &steps),
+                    activity::Row::Message(id, msg) => {
+                        let user = msg.role == "user";
+                        ui.add_space(if compact { 6. } else { 12. });
+                        if !msg.content.is_empty() {
+                            if user {
+                                user_message(ui, &msg.content, compact);
+                            } else {
+                                markdown.show(ui, &msg.content);
+                            }
                         }
-                    }
-                    for image in msg.images.iter().take(8) {
-                        markdown.images.message(ui, entry.id, &image.url, user);
+                        for image in msg.images.iter().take(8) {
+                            markdown.images.message(ui, id, &image.url, user);
+                        }
                     }
                 }
             }
-            if !view.progress.partial.is_empty() {
-                ui.weak("応答中");
-                markdown.show(ui, &view.progress.partial);
-            } else if c.status == Status::Running && !status_row {
-                ui.weak("実行中");
+            if c.status == Status::Running {
+                if let Some(note) = &view.progress.note {
+                    activity::note(ui, note);
+                } else if !view.progress.partial.is_empty() {
+                    markdown.show(ui, &view.progress.partial);
+                }
             }
             if let Some(p) = view.current_work() {
                 if let Some(result) = view.delivery() {
@@ -296,10 +319,11 @@ fn result_body(ui: &mut Ui, result: &super::api::Post, markdown: &mut Renderer<'
 }
 
 fn body(content: &str, compact: bool) -> egui::Label {
+    let size = theme::message_size(compact);
     let text = RichText::new(content)
         .color(theme::STRONG)
-        .size(if compact { 15. } else { 16. })
-        .line_height(Some(if compact { 23. } else { 26. }));
+        .size(size)
+        .line_height(Some(theme::line_height(size, compact)));
     egui::Label::new(text).wrap().selectable(true)
 }
 
@@ -327,21 +351,89 @@ fn action_icon(ui: &mut Ui, enabled: bool, icon: theme::Icon, label: &str) -> bo
     .inner
 }
 
+// A local draft uses the same editor, model picker and shortcuts as a conversation.
+#[derive(Default)]
+pub(super) struct FirstMessage {
+    pub instruction: String,
+    pub focus: bool,
+    model: Option<serde_json::Value>,
+}
+
+impl FirstMessage {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        ready: bool,
+        writing: bool,
+        picker: &mut super::model_picker::ModelPicker,
+    ) -> Option<Operation> {
+        let selected = self.model.as_ref();
+        let field = |key: &str| selected?.get(key)?.as_str().map(str::to_owned);
+        let preview = Summary {
+            activity_at: 0,
+            id: uuid::Uuid::nil(),
+            title: String::new(),
+            status: Status::Idle,
+            detail: String::new(),
+            skill_notice: None,
+            model_config_id: field("modelId"),
+            model: Some(field("model").unwrap_or_else(|| "既定のモデル".into())),
+            effort: field("effort"),
+        };
+        let focus = ready && std::mem::take(&mut self.focus);
+        let action = composer(
+            ui,
+            Target::New(&preview, focus),
+            &mut self.instruction,
+            &[],
+            ready,
+            writing,
+            picker,
+        )?;
+        let upload = match action {
+            Operation::Model(selection) => {
+                self.model = Some(selection);
+                return None;
+            }
+            Operation::Message(_) => None,
+            Operation::Transfer(upload) => Some(upload),
+            other => return Some(other),
+        };
+        Some(Operation::Create {
+            model: self.model.clone().unwrap_or_else(|| json!({})),
+            instruction: self.instruction.clone(),
+            upload,
+        })
+    }
+}
+
+enum Target<'a> {
+    Session(&'a View),
+    New(&'a Summary, bool),
+}
+
 fn composer(
     ui: &mut Ui,
-    view: &View,
+    target: Target<'_>,
     draft: &mut String,
     attachments: &[String],
     ready: bool,
     writing: bool,
     picker: &mut super::model_picker::ModelPicker,
 ) -> Option<Operation> {
-    let c = &view.conversation;
+    let (c, question, configured, focus) = match target {
+        Target::Session(view) => (
+            &view.conversation,
+            view.question(),
+            view.model_configured,
+            false,
+        ),
+        Target::New(c, focus) => (c, None, true, focus),
+    };
     let mut op = None;
-    let question = view.question();
     let answer = question.is_some();
     let can_send = ready
-        && view.model_configured
+        && configured
         && c.status != Status::Stopping
         && (!answer || c.status == Status::Idle);
     let compact = ui.available_width() < 500. || ui.ctx().content_rect().height() < 500.;
@@ -353,6 +445,9 @@ fn composer(
         ("指示を入力", "送信")
     };
     let id = ui.make_persistent_id(("instruction", c.id, question.map(|q| q.entry_id)));
+    if focus {
+        ui.memory_mut(|m| m.request_focus(id));
+    }
     let shortcut_pressed = can_send
         && ui.memory(|m| m.has_focus(id))
         && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
@@ -383,7 +478,7 @@ fn composer(
                         TextEdit::multiline(draft)
                             .id(id)
                             .frame(Frame::NONE.inner_margin(Margin::symmetric(6, 0)))
-                            .font(egui::FontId::proportional(16.))
+                            .font(egui::FontId::proportional(theme::message_size(compact)))
                             .desired_rows(1)
                             .desired_width(f32::INFINITY)
                             .hint_text(placeholder)
@@ -427,7 +522,7 @@ fn composer(
                         if action_icon(ui, ready && running, theme::Icon::Stop, label) {
                             op = Some(Operation::Stop);
                         }
-                    } else if !view.model_configured {
+                    } else if !configured {
                         if action_icon(ui, ready, theme::Icon::Settings, "モデル接続を設定")
                         {
                             op = Some(Operation::Configure(setup::Section::Models, None));
@@ -437,7 +532,7 @@ fn composer(
                     {
                         op = Some(Operation::Resume);
                     }
-                    if view.model_configured
+                    if configured
                         && (c.status == Status::Idle || (has_text && c.status != Status::Stopping))
                     {
                         let valid = can_send && has_text;
@@ -525,7 +620,7 @@ fn composer_switches_in_place_and_never_sends_a_draft_on_stop() {
         let mut output = ctx.run_ui(input, |ui| {
             op = composer(
                 ui,
-                &view,
+                Target::Session(&view),
                 &mut draft,
                 &[],
                 true,
@@ -624,7 +719,7 @@ fn additional_input_is_available_during_compaction_but_not_while_stopping() {
             ui.memory_mut(|m| m.request_focus(focus));
             let op = composer(
                 ui,
-                &view,
+                Target::Session(&view),
                 &mut "second".to_owned(),
                 &[],
                 true,

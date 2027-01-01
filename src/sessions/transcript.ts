@@ -102,10 +102,63 @@ export function reasoningText(content: AssistantMessage["content"]) {
     .join("\n");
 }
 
+// A positional argument may be sensitive, even when it looks like a word.
+const commands = new Map([
+  [
+    "git",
+    /^(?:add|apply|branch|checkout|clone|commit|diff|fetch|log|merge|pull|push|restore|show|status|switch|worktree)$/,
+  ],
+  ["gh", /^(?:api|issue|pr|release|repo|run)$/],
+  ["cargo", /^(?:build|check|clippy|fmt|run|test)$/],
+  ...["npm", "pnpm", "yarn"].map(
+    (name) => [name, /^(?:add|build|ci|install|run|test)$/] as const,
+  ),
+]);
+
+// Project only known subjects, never command bodies, file contents or arbitrary arguments.
+function toolTarget(
+  name: string,
+  args: Record<string, unknown>,
+  output: { redact(text: string): string },
+  labels: ReadonlyMap<string, string>,
+) {
+  const subject =
+    labels.get(name) ??
+    (["read", "edit", "write"].includes(name) ? args.path : undefined);
+  if (typeof subject === "string") {
+    return output
+      .redact(subject)
+      .replace(/[\p{Cc}\p{Bidi_Control}]/gu, " ")
+      .slice(0, 240)
+      .toWellFormed();
+  }
+  if (
+    (name === "bash" || name === "bash_start") &&
+    typeof args.command === "string"
+  ) {
+    const command = output
+      .redact(args.command)
+      .trimStart()
+      .replace(/^(?:set +-[a-z]+|cd +[\w./-]+) *(?:&&|;)\s*/, "");
+    const match =
+      /^([a-zA-Z][\w.+-]{0,40})(?=[ \t\r\n;|&]|$)(?:[ \t]+([a-z-]+)(?=[ \t\r\n;|&]|$))?/.exec(
+        command,
+      );
+    if (!match) return undefined;
+    const program = match[1]!,
+      sub = match[2];
+    return sub && commands.get(program)?.test(sub)
+      ? `${program} ${sub}`
+      : program;
+  }
+  return undefined;
+}
+
 export function transcriptEntries(
   id: string,
   entries: readonly EntryRecord[],
   output: { redact(text: string): string; sanitize(value: unknown): unknown },
+  labels: ReadonlyMap<string, string> = new Map(),
 ) {
   return entries.map((entry) => ({
     id: entry.id,
@@ -139,6 +192,12 @@ export function transcriptEntries(
                   .map((block) => ({
                     id: block.id,
                     name: block.name,
+                    target: toolTarget(
+                      block.name,
+                      block.arguments,
+                      output,
+                      labels,
+                    ),
                     argsText: output
                       .redact(JSON.stringify(output.sanitize(block.arguments)))
                       .slice(0, 2000),
