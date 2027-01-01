@@ -1,4 +1,5 @@
 import type { View } from "../../src/api/contracts.js";
+import type { JsonObject } from "@earendil-works/pi-durable";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
@@ -173,6 +174,118 @@ test("a choice ends the response and is validated, deduplicated, and recorded as
         message.role === "user" && message.content.startsWith("選択：release"),
     ).length,
     1,
+  );
+});
+
+test("technical details are short, single-line and cannot disambiguate duplicate goals", () => {
+  const parse = (info: unknown, second = "別の方法") =>
+    questionInput.safeParse({
+      ...question,
+      options: [
+        { label: "集計する", description: "列を保存します。", info },
+        second,
+      ],
+    }).success;
+  assert.ok(parse({ name: "x".repeat(60) }));
+  assert.ok(!parse({ name: "CSV" }, "集計する"));
+  for (const info of [
+    null,
+    {},
+    { name: "CSV", command: "run" },
+    { detail: ".csv" },
+  ])
+    assert.ok(!parse(info));
+  for (const value of [
+    " ",
+    "x".repeat(61),
+    "a\nb",
+    "a\tb",
+    "a\u202eb",
+    "a\u2028b",
+  ]) {
+    assert.ok(!parse({ name: value }));
+    assert.ok(!parse({ name: "CSV", detail: value }));
+  }
+});
+
+test("goal, effect and optional format stay together from a tool call to a recorded decision", async () => {
+  const prompt: JsonObject = {
+    question: "テスト結果をどう使いますか？",
+    options: [
+      "保存しない",
+      {
+        label: "表を絞り込む",
+        description: "各列にフィルターを付けます。",
+        info: { name: " Excel ", detail: " .xlsx " },
+      },
+      {
+        label: "共有する",
+        description: "表を貼り付けます。",
+        info: { name: "Markdown" },
+      },
+      { label: "要約を読む", description: "件数だけ表示します。" },
+    ],
+    recommendation: {
+      index: 1,
+      reason: "列ごとの絞り込みを希望されています。",
+    },
+  };
+  await using f = await fixture([call("request_user_input", prompt)]);
+  const { service } = f;
+  const { id } = await service.sessions.create(randomUUID(), "formats");
+  await service.admission.send(id, randomUUID(), "テスト結果を絞り込みたい");
+  await until(
+    async () => (await service.sessions.conversation(id)).status === "idle",
+  );
+  const view = await service.history.view(id);
+  const result = messages(view).find(
+    (m) => m.toolName === "request_user_input",
+  );
+  assert.ok(result && !result.isError);
+  assert.match(
+    result.content,
+    /表を絞り込む（Excel .xlsx） — 各列にフィルターを付けます。/,
+  );
+  assert.match(result.content, /共有する（Markdown）/);
+  const q = view.question!;
+  assert.deepEqual(q.options, [
+    "保存しない",
+    "表を絞り込む",
+    "共有する",
+    "要約を読む",
+  ]);
+  assert.deepEqual(q.optionDetails, [
+    null,
+    "各列にフィルターを付けます。",
+    "表を貼り付けます。",
+    "件数だけ表示します。",
+  ]);
+  assert.deepEqual(q.optionInfo, [
+    null,
+    { name: "Excel", detail: ".xlsx" },
+    { name: "Markdown" },
+    null,
+  ]);
+  assert.deepEqual(q.recommendation, prompt.recommendation);
+  f.faux.setResponses([answer("確認しました")]);
+  await service.admission.send(id, randomUUID(), "", false, [], {
+    choice: { entryId: q.entryId, option: 2 },
+  });
+  await until(
+    async () => (await service.sessions.conversation(id)).status === "idle",
+  );
+  const saved = await service.history.view(id, "desktop");
+  assert.equal(saved.question, undefined);
+  assert.ok(
+    messages(saved).some(
+      (m) => m.role === "user" && m.content === "選択：共有する",
+    ),
+  );
+  assert.deepEqual(
+    messages(saved)
+      .filter((m) => m.question)
+      .map((m) => m.question),
+    [q],
   );
 });
 

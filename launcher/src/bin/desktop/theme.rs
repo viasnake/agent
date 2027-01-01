@@ -6,11 +6,13 @@ const fn rgb(value: u32) -> Color32 {
 }
 
 pub const BLUE: Color32 = rgb(0x86b9ff);
+pub const SUGGESTION: Color32 = rgb(0x1e3f38);
 pub const GREEN: Color32 = rgb(0x79d6b3);
 pub const RAIL: Color32 = rgb(0x101113);
 pub const SIDEBAR: Color32 = rgb(0x161719);
 pub const BACKGROUND: Color32 = rgb(0x1c1d20);
 pub const REQUEST: Color32 = rgb(0x2a3647);
+pub const REPLY: Color32 = rgb(0x26292e);
 const INPUT: Color32 = rgb(0x27292d);
 pub const TEXT: Color32 = rgb(0xd9dce2);
 pub const STRONG: Color32 = rgb(0xf6f7fa);

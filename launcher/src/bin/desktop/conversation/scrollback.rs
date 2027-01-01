@@ -2,7 +2,7 @@
 //! the reply at the other end of the scroll area can grow in the same frame.
 use super::{
     activity::{self, Row},
-    user_message,
+    reply, user_message,
 };
 use crate::{
     api::{Operation, Page, View},
@@ -18,6 +18,7 @@ pub(crate) struct Reader {
     pub details: activity::Details,
     error: Option<(String, String)>,
     anchor: Option<(Id, f32)>,
+    question: Option<u64>,
     prepended: bool,
     layout: (f32, f32, bool),
     heights: HashMap<Id, f32>,
@@ -54,6 +55,14 @@ impl Reader {
         }
     }
 
+    // A long new question should open at its heading, unless the user is reading history.
+    pub(super) fn follow_question(&mut self, view: &View) -> bool {
+        let next = view.question().map(|q| q.entry_id);
+        let follow = self.question != next && self.anchor.is_none() && !self.prepended;
+        self.question = next;
+        follow
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut Ui,
@@ -71,8 +80,10 @@ impl Reader {
             .error
             .as_ref()
             .filter(|(at, _)| view.cursor.as_ref() == Some(at));
+        let gutter = (ui.available_width() * 0.02).round().clamp(8., 20.) as i8;
         let scroll = ScrollArea::vertical()
             .id_salt(("history", view.conversation.id))
+            .content_margin(egui::Margin::symmetric(gutter, 0))
             .stick_to_bottom(true)
             .animated(false)
             .auto_shrink([false, false])
@@ -114,6 +125,7 @@ impl Reader {
                     let key = match &row {
                         Row::Message(id, index, _) => Id::unique(("message", id, index)),
                         Row::Note(id, index, _) => Id::unique(("note", id, index)),
+                        Row::Question(q) => Id::unique(("question", q.entry_id)),
                         Row::Group(steps) => steps.last().unwrap().row_id(),
                     };
                     // The newest step stays put when a group gains older members.
@@ -135,7 +147,7 @@ impl Reader {
                             msg.images.is_empty() && !msg.content.contains("![")
                         }
                         Row::Note(..) => true,
-                        Row::Group(..) => false,
+                        Row::Group(..) | Row::Question(..) => false,
                     };
                     if cache
                         && let Some(&h) = self.heights.get(&key)
@@ -146,6 +158,7 @@ impl Reader {
                     }
                     ui.push_id(key, |ui| match row {
                         Row::Note(_, _, text) => activity::note(ui, text),
+                        Row::Question(q) => super::choices::history(ui, q, markdown),
                         Row::Group(steps) => {
                             let op = activity::group(ui, &steps, &self.details, &mut expanded);
                             if request.is_none() {
@@ -154,16 +167,24 @@ impl Reader {
                         }
                         Row::Message(id, _, msg) => {
                             let user = msg.role == "user";
-                            ui.add_space(if compact { 6. } else { 12. });
-                            if !msg.content.is_empty() {
-                                if user {
-                                    user_message(ui, &msg.content, compact);
-                                } else {
-                                    markdown.show(ui, &msg.content);
+                            let has_text = !msg.content.trim().is_empty();
+                            let images = |ui: &mut Ui, markdown: &mut Renderer<'_>| {
+                                for image in msg.images.iter().take(8) {
+                                    markdown.images.message(ui, id, &image.url, user);
                                 }
-                            }
-                            for image in msg.images.iter().take(8) {
-                                markdown.images.message(ui, id, &image.url, user);
+                            };
+                            if user {
+                                if has_text {
+                                    user_message(ui, &msg.content, compact);
+                                }
+                                images(ui, markdown);
+                            } else if has_text || !msg.images.is_empty() {
+                                reply(ui, compact, |ui| {
+                                    if has_text {
+                                        markdown.show(ui, &msg.content);
+                                    }
+                                    images(ui, markdown);
+                                });
                             }
                         }
                     });

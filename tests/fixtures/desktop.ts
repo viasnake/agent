@@ -11,7 +11,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { createServer } from "../../src/http/server.js";
 import { skillsFixture } from "./skills-fixture.js";
-import { answer, fixture } from "./support.js";
+import { answer, call, fixture, until } from "./support.js";
 
 const skills = await skillsFixture();
 const model = fauxProvider({
@@ -112,15 +112,15 @@ try {
       },
     });
     assert.equal(accepted.statusCode, 202, accepted.body);
-    const stream = await new Promise<import("node:http").IncomingMessage>(
-      (resolve, reject) => {
+    const subscribe = () =>
+      new Promise<import("node:http").IncomingMessage>((resolve, reject) => {
         get(
           address + url + "/events",
           { headers, agent: false, signal: AbortSignal.timeout(15000) },
           resolve,
         ).on("error", reject);
-      },
-    );
+      });
+    const stream = await subscribe();
     assert.equal(stream.statusCode, 200);
     console.log(id);
     let complete = false;
@@ -203,6 +203,66 @@ try {
     assert.match(detail.json().output, /example result/);
     console.log(detail.body);
     console.log(final.body);
+
+    model.setResponses([
+      call("request_user_input", {
+        question: "結果をどう使いますか？",
+        context: "82 件の結果があります。",
+        options: [
+          "ここで読む",
+          {
+            label: "絞り込む",
+            description: "列にフィルターを付けます。",
+            info: { name: "Excel", detail: ".xlsx" },
+          },
+        ],
+        recommendation: {
+          index: 1,
+          reason: "項目ごとの比較を希望されています。",
+        },
+      }),
+      call("request_user_input", {
+        question: "保存先は？",
+        options: ["A", "B"],
+      }),
+      answer("保存します。"),
+    ]);
+    const submit = async (path: string, body: object) => {
+      const r = await app.inject({
+        method: "POST",
+        url: url + path,
+        headers,
+        payload: { requestId: randomUUID(), ...body },
+      });
+      assert.equal(r.statusCode, 202, r.body);
+      await until(
+        async () =>
+          (await f.service.sessions.conversation(id)).status === "idle",
+      );
+      const snapshot = await app.inject({ url, headers });
+      assert.equal(snapshot.statusCode, 200);
+      assert.doesNotMatch(
+        snapshot.body,
+        /example result|exit 7|Verified procedure|argsText|"reasoning"/,
+      );
+      return snapshot.json();
+    };
+    const asked = await submit("/messages", { text: "項目ごとに比較したい" });
+    const pending = await subscribe();
+    let wire = "";
+    for await (const line of createInterface({ input: pending })) {
+      wire += line + "\n";
+      if (!line) break;
+    }
+    pending.destroy();
+    const next = await submit("/choices", {
+      choice: { entryId: asked.question.entryId, option: 1 },
+    });
+    assert.notEqual(next.question.entryId, asked.question.entryId);
+    const finished = await submit("/choices", {
+      choice: { entryId: next.question.entryId, answer: "両方" },
+    });
+    console.log(JSON.stringify([wire, asked, finished]));
   } finally {
     start.resolve();
     releaseRead.resolve();

@@ -1,6 +1,6 @@
 //! Keep narration and summaries separate from explicitly expanded workspace records.
 use crate::api::{
-    ActivityDetail, ActivityKey, Message, Operation, Status, ToolCall, View, WorkAction,
+    ActivityDetail, ActivityKey, Message, Operation, Question, Status, ToolCall, View, WorkAction,
 };
 use crate::theme;
 use eframe::egui::{self, RichText, Ui};
@@ -120,6 +120,7 @@ pub(super) fn work(ui: &mut Ui, view: &View, ready: bool) -> Option<Operation> {
 pub(super) enum Row<'a> {
     Message(u64, usize, &'a Message),
     Note(u64, usize, &'a str),
+    Question(&'a Question),
     Group(Vec<Step<'a>>),
 }
 
@@ -139,10 +140,27 @@ pub(super) fn rows(view: &View) -> Vec<Row<'_>> {
             states.insert(tool.call_id.as_str(), (label(&tool.status), None));
         }
     }
+    let mut questions = HashSet::new();
     let mut rows = Vec::new();
     for entry in &view.transcript {
         for (index, msg) in entry.messages.iter().enumerate().rev() {
             if msg.role == "toolResult" {
+                if let Some(q) = &msg.question
+                    && q.entry_id == entry.id
+                    && !msg.is_error
+                {
+                    if let Some(id) = &msg.tool_call_id {
+                        questions.insert(id);
+                    }
+                    // Only the authoritative pending question at the tail is interactive.
+                    if view
+                        .question()
+                        .is_none_or(|current| current.entry_id != q.entry_id)
+                    {
+                        rows.push(Row::Question(q));
+                    }
+                    continue;
+                }
                 if let Some(id) = &msg.tool_call_id {
                     states.insert(
                         id,
@@ -153,6 +171,9 @@ pub(super) fn rows(view: &View) -> Vec<Row<'_>> {
             }
             if msg.role == "assistant" && !msg.tool_calls.is_empty() {
                 for call in msg.tool_calls.iter().rev() {
+                    if call.name == "request_user_input" && questions.remove(&call.id) {
+                        continue;
+                    }
                     let (state, result) = states
                         .remove(call.id.as_str())
                         .unwrap_or(("結果未確認", None));
@@ -187,12 +208,19 @@ pub(super) fn rows(view: &View) -> Vec<Row<'_>> {
 }
 
 pub(super) fn note(ui: &mut Ui, text: &str) {
-    ui.add_space(6.);
-    ui.add(
-        egui::Label::new(RichText::new(text).size(theme::UI).color(theme::MUTED))
-            .wrap()
-            .selectable(true),
-    );
+    if text.trim().is_empty() {
+        return;
+    }
+    // An outlined aside, distinct from the filled reply and its Markdown.
+    super::message_frame(true)
+        .stroke(ui.visuals().window_stroke)
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(text).size(theme::UI).color(theme::MUTED))
+                    .wrap()
+                    .selectable(true),
+            );
+        });
 }
 
 impl Step<'_> {

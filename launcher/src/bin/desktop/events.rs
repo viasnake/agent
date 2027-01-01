@@ -191,7 +191,8 @@ mod tests {
         let stdout = std::str::from_utf8(&output.stdout).unwrap();
         let (id, wire) = stdout.split_once('\n').unwrap();
         let id = id.parse().unwrap();
-        let (wire, body) = wire.trim_end().rsplit_once('\n').unwrap();
+        let (wire, decisions) = wire.trim_end().rsplit_once('\n').unwrap();
+        let (wire, body) = wire.rsplit_once('\n').unwrap();
         let (events, record) = wire.split_at(wire.rfind('\n').unwrap() + 1);
         let detail: crate::api::ActivityDetail = serde_json::from_str(record).unwrap();
         assert_eq!(detail.session_id, id);
@@ -290,5 +291,42 @@ mod tests {
                     .any(|msg| msg.role == "assistant" && msg.content == expected)
             );
         }
+        let (wire, asked, finished): (String, View, View) =
+            serde_json::from_str(decisions).unwrap();
+        let Some(Event::Snapshot(snapshot)) = read_event(&mut wire.as_bytes(), id).unwrap() else {
+            panic!("expected a pending question")
+        };
+        let entry = asked.question().unwrap().entry_id;
+        for view in [&asked, &*snapshot] {
+            let q = view.question().unwrap();
+            assert_eq!(q.entry_id, entry);
+            assert_eq!(q.options, ["ここで読む", "絞り込む"]);
+            assert_eq!(
+                q.option_details[1].as_deref(),
+                Some("列にフィルターを付けます。")
+            );
+            assert!(q.option_info[0].is_none());
+            let info = q.option_info[1].as_ref().unwrap();
+            assert_eq!(info.name, "Excel");
+            assert_eq!(info.detail.as_deref(), Some(".xlsx"));
+            let rec = q.recommendation.as_ref().unwrap();
+            assert_eq!(rec.index, 1);
+            assert_eq!(rec.reason, "項目ごとの比較を希望されています。");
+        }
+        assert!(finished.question().is_none());
+        let mut messages = finished.transcript.iter().flat_map(|e| &e.messages);
+        for answer in ["選択：絞り込む", "回答：両方"] {
+            assert!(
+                messages
+                    .clone()
+                    .any(|m| m.role == "user" && m.content == answer)
+            );
+        }
+        assert!(messages.any(|m| {
+            m.content.is_empty()
+                && m.question
+                    .as_ref()
+                    .is_some_and(|q| q.entry_id == entry && q.question == "結果をどう使いますか？")
+        }));
     }
 }

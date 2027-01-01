@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AppError } from "../security.js";
+import { recordedQuestion } from "./choices.js";
 import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import {
   CompactionEntry,
@@ -189,6 +190,7 @@ export function transcriptEntries(
           isError: message.role === "toolResult" ? message.isError : false,
           toolName: message.role === "toolResult" ? message.toolName : null,
           toolCallId: message.role === "toolResult" ? message.toolCallId : null,
+          question: desktop ? recordedQuestion(message, entry.id) : undefined,
           reasoning:
             !desktop && message.role === "assistant"
               ? output.redact(reasoningText(message.content)).slice(-16000)

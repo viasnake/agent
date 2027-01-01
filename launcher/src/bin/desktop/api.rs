@@ -70,6 +70,7 @@ pub struct Message {
     #[serde(default)]
     pub tool_calls: Vec<ToolCall>,
     pub tool_call_id: Option<String>,
+    pub question: Option<Box<Question>>,
     #[serde(default)]
     pub is_error: bool,
 }
@@ -158,6 +159,21 @@ pub struct Question {
     pub options: Vec<String>,
     #[serde(default)]
     pub option_details: Vec<Option<String>>,
+    #[serde(default)]
+    pub option_info: Vec<Option<OptionInfo>>,
+    pub recommendation: Option<Recommendation>,
+}
+
+#[derive(Deserialize)]
+pub struct OptionInfo {
+    pub name: String,
+    pub detail: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct Recommendation {
+    pub index: usize,
+    pub reason: String,
 }
 
 #[derive(Deserialize)]
@@ -1281,6 +1297,33 @@ mod tests {
         assert_ne!(sent[0]["requestId"], sent[1]["requestId"]);
         assert_eq!(sent[0]["requestId"], sent[2]["requestId"]);
         assert_ne!(sent[2]["requestId"], sent[3]["requestId"]);
+    }
+
+    #[test]
+    fn an_answer_receipt_is_scoped_to_the_exact_question_and_choice() {
+        let (mut client, task) = exchange(vec![
+            (200, json!({"csrf":"b".repeat(64)})),
+            (502, json!({})),
+            (202, json!({})),
+            (502, json!({})),
+            (502, json!({})),
+            (202, json!({})),
+        ]);
+        let id = Some(Uuid::new_v4());
+        let choice = |entry_id| Operation::Answer(json!({"entryId":entry_id,"option":1}));
+        assert!(client.execute(id, &choice(7)).is_err());
+        client.execute(id, &choice(7)).unwrap();
+        assert!(client.execute(id, &choice(8)).is_err());
+        assert!(client.execute(id, &choice(9)).is_err());
+        client
+            .execute(id, &Operation::Answer(json!({"entryId":9,"answer":"Both"})))
+            .unwrap();
+        let sent = task.join().unwrap();
+        assert_eq!(sent[0]["choice"], json!({"entryId":7,"option":1}));
+        assert_eq!(sent[4]["choice"], json!({"entryId":9,"answer":"Both"}));
+        assert_eq!(sent[0], sent[1]);
+        assert_ne!(sent[2]["requestId"], sent[3]["requestId"]);
+        assert_ne!(sent[3]["requestId"], sent[4]["requestId"]);
     }
 
     #[test]
