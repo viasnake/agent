@@ -165,17 +165,24 @@ export class SessionHistory {
     return result;
   }
 
-  private async readTranscript(conversation: Conversation, cursor?: string) {
+  private async readTranscript(
+    conversation: Conversation,
+    cursor?: string,
+    mode: "internal" | "desktop" | "stream" = "internal",
+  ) {
     const pi = await this.app.sessions.pi(conversation);
     const start = transcriptCursor(cursor);
     const labels = this.toolLabels();
-    let size = 40;
+    // Pi records include invisible bookkeeping and individual tool calls. Give
+    // readers a deeper window, without resending it on every streaming update.
+    let size = mode === "stream" ? 40 : 160;
     let entries = await pi.entries({ order: "descending" }, size, start, ctx);
     let transcript = transcriptEntries(
       conversation.id,
       entries.items,
       this.app,
       labels,
+      mode !== "internal",
     );
     // Leave room for the rest of the 16 MiB desktop response. Keep messages
     // intact and use Pi's own cursor when a page needs fewer entries.
@@ -190,37 +197,45 @@ export class SessionHistory {
         entries.items,
         this.app,
         labels,
+        mode !== "internal",
       );
     }
+    // A deeper display window must not revive a setup or question card
+    // outside the admission window.
+    const recent = entries.items.slice(0, 40);
     return {
       transcript,
       cursor: encodeCursor(entries.next),
       setup:
         cursor === undefined && conversation.status === "idle"
-          ? proposedSetup(
-              entries.items,
-              conversation.piId,
-              this.app.settings.revision,
-            )
+          ? proposedSetup(recent, conversation.piId, this.app.settings.revision)
           : undefined,
       question:
         cursor === undefined && conversation.status === "idle"
-          ? this.app.sanitize(pendingQuestion(entries.items, conversation.piId))
+          ? this.app.sanitize(pendingQuestion(recent, conversation.piId))
           : undefined,
     };
   }
 
-  async page(id: string, cursor: string): Promise<HistoryPage> {
+  async page(
+    id: string,
+    cursor: string,
+    mode: "internal" | "desktop" = "internal",
+  ): Promise<HistoryPage> {
     const { transcript, cursor: next } = await this.readTranscript(
       await this.app.sessions.conversation(id),
       cursor,
+      mode,
     );
     return { transcript, cursor: next };
   }
 
-  async view(id: string): Promise<View> {
+  async view(
+    id: string,
+    mode: "internal" | "desktop" | "stream" = "internal",
+  ): Promise<View> {
     const conversation = await this.app.sessions.conversation(id);
-    const page = await this.readTranscript(conversation);
+    const page = await this.readTranscript(conversation, undefined, mode);
     const progress = await this.progress(conversation.piId);
     const inbox = await this.app.harness.snapshot(
       InboxDoc,

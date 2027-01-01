@@ -1,8 +1,10 @@
-//! Show public narration and operation metadata, never reasoning, arguments or tool output.
-use crate::api::{Message, Operation, Status, ToolCall, View, WorkAction};
+//! Keep narration and summaries separate from explicitly expanded workspace records.
+use crate::api::{
+    ActivityDetail, ActivityKey, Message, Operation, Status, ToolCall, View, WorkAction,
+};
 use crate::theme;
 use eframe::egui::{self, RichText, Ui};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 fn operation(name: &str, target: Option<&str>) -> String {
     let verb = match name {
@@ -116,12 +118,14 @@ pub(super) fn work(ui: &mut Ui, view: &View, ready: bool) -> Option<Operation> {
 }
 
 pub(super) enum Row<'a> {
-    Message(u64, &'a Message),
-    Note(&'a str),
-    Group(u64, Vec<Step<'a>>),
+    Message(u64, usize, &'a Message),
+    Note(u64, usize, &'a str),
+    Group(Vec<Step<'a>>),
 }
 
 pub(super) struct Step<'a> {
+    entry: u64,
+    result: Option<u64>,
     call: &'a ToolCall,
     state: &'static str,
 }
@@ -132,35 +136,49 @@ pub(super) fn rows(view: &View) -> Vec<Row<'_>> {
     let mut states = HashMap::new();
     if view.conversation.status == Status::Running {
         for tool in &view.progress.tools {
-            states.insert(tool.call_id.as_str(), label(&tool.status));
+            states.insert(tool.call_id.as_str(), (label(&tool.status), None));
         }
     }
     let mut rows = Vec::new();
     for entry in &view.transcript {
-        for msg in entry.messages.iter().rev() {
+        for (index, msg) in entry.messages.iter().enumerate().rev() {
             if msg.role == "toolResult" {
                 if let Some(id) = &msg.tool_call_id {
-                    states.insert(id, if msg.is_error { "失敗" } else { "完了" });
+                    states.insert(
+                        id,
+                        (if msg.is_error { "失敗" } else { "完了" }, Some(entry.id)),
+                    );
                 }
                 continue;
             }
             if msg.role == "assistant" && !msg.tool_calls.is_empty() {
-                if !matches!(rows.last(), Some(Row::Group(..))) {
-                    rows.push(Row::Group(entry.id, Vec::new()));
-                }
-                if let Some(Row::Group(id, steps)) = rows.last_mut() {
-                    *id = entry.id;
-                    for call in msg.tool_calls.iter().rev() {
-                        let state = states.remove(call.id.as_str()).unwrap_or("結果未確認");
-                        steps.push(Step { call, state });
+                for call in msg.tool_calls.iter().rev() {
+                    let (state, result) = states
+                        .remove(call.id.as_str())
+                        .unwrap_or(("結果未確認", None));
+                    let step = Step {
+                        call,
+                        state,
+                        entry: entry.id,
+                        result,
+                    };
+                    // A command is always one click away. Do not fold an open
+                    // command back into a group when the next operation arrives.
+                    if !step.is_command()
+                        && let Some(Row::Group(steps)) = rows.last_mut()
+                        && !steps[0].is_command()
+                    {
+                        steps.push(step);
+                    } else {
+                        rows.push(Row::Group(vec![step]));
                     }
                 }
                 if !msg.visible_in_transcript && !msg.content.trim().is_empty() {
-                    rows.push(Row::Note(&msg.content));
+                    rows.push(Row::Note(entry.id, index, &msg.content));
                 }
             }
             if msg.visible_in_transcript && matches!(msg.role.as_str(), "user" | "assistant") {
-                rows.push(Row::Message(entry.id, msg));
+                rows.push(Row::Message(entry.id, index, msg));
             }
         }
     }
@@ -177,7 +195,195 @@ pub(super) fn note(ui: &mut Ui, text: &str) {
     );
 }
 
-pub(super) fn group(ui: &mut Ui, id: u64, steps: &[Step<'_>]) {
+impl Step<'_> {
+    fn is_command(&self) -> bool {
+        matches!(self.call.name.as_str(), "bash" | "bash_start")
+    }
+
+    pub(super) fn row_id(&self) -> egui::Id {
+        egui::Id::unique(("step", self.entry, &self.call.id))
+    }
+
+    fn key(&self) -> Option<ActivityKey> {
+        Some(ActivityKey {
+            entry: self.entry,
+            call: self.call.detail?,
+            result: self.result,
+        })
+    }
+
+    fn color(&self, ui: &Ui) -> egui::Color32 {
+        match self.state {
+            "失敗" => ui.visuals().error_fg_color,
+            "実行中" => theme::GREEN,
+            _ => theme::MUTED,
+        }
+    }
+}
+
+// Keep the head and final diagnostics together. Also bound single-line output.
+fn excerpt(text: &str) -> Option<String> {
+    if text.lines().nth(9).is_none() && text.chars().nth(1200).is_none() {
+        return None;
+    }
+    let text = text.trim_end_matches('\n');
+    let head = text.lines().take(4).collect::<Vec<_>>().join("\n");
+    let head: String = head.chars().take(600).collect();
+    let mut tail = text.lines().rev().take(3).collect::<Vec<_>>();
+    tail.reverse();
+    let tail = tail.join("\n");
+    let start = tail
+        .char_indices()
+        .rev()
+        .nth(599)
+        .map_or(0, |(index, _)| index);
+    let tail = &tail[start..];
+    Some(format!("{head}\n…\n{tail}"))
+}
+
+// This is an inert record, not a shell or a Markdown renderer. The copy button
+// copies only the server's masked text, even while displaying a shorter excerpt.
+fn block(ui: &mut Ui, title: &str, text: &str, color: egui::Color32) {
+    let id = ui.make_persistent_id(("full", title));
+    let short = excerpt(text);
+    let mut full = ui.data(|data| data.get_temp::<bool>(id).unwrap_or(false));
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(title).size(theme::SMALL).color(theme::MUTED));
+        if short.is_some()
+            && ui
+                .link(if full {
+                    "折りたたむ"
+                } else {
+                    "すべて表示"
+                })
+                .clicked()
+        {
+            full = !full;
+            ui.data_mut(|data| data.insert_temp(id, full));
+        }
+        if !text.is_empty()
+            && ui
+                .link("コピー")
+                .on_hover_text(format!("{title}をコピー"))
+                .clicked()
+        {
+            ui.ctx().copy_text(text.to_owned());
+        }
+    });
+    let body = if text.trim().is_empty() {
+        "（出力なし）"
+    } else if full {
+        text
+    } else {
+        short.as_deref().unwrap_or(text)
+    };
+    let show = |ui: &mut Ui| {
+        ui.add(
+            egui::Label::new(
+                RichText::new(body.trim_end_matches('\n'))
+                    .monospace()
+                    .size(theme::UI)
+                    .color(color),
+            )
+            .wrap()
+            .selectable(true),
+        );
+    };
+    if full && short.is_some() {
+        egui::ScrollArea::vertical()
+            .id_salt(id)
+            .max_height(320.)
+            .auto_shrink([false, true])
+            .show(ui, show);
+    } else {
+        show(ui);
+    }
+}
+
+pub(super) type Details = HashMap<ActivityKey, Result<ActivityDetail, String>>;
+
+fn inspect(
+    ui: &mut Ui,
+    step: &Step<'_>,
+    details: &Details,
+    expanded: &mut HashSet<ActivityKey>,
+    request: &mut Option<Operation>,
+) {
+    let Some(key) = step.key() else { return };
+    expanded.insert(key);
+    // Do not prefetch hidden commands or keep requesting a failed read.
+    let mut load = false;
+    let card = ui.push_id((key.entry, key.call), |ui| {
+        egui::Frame::NONE
+            .fill(theme::RAIL)
+            .inner_margin(10)
+            .corner_radius(7)
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                match details.get(&key) {
+                    Some(Ok(detail)) => {
+                        if let Some(command) = &detail.command {
+                            block(ui, "コマンド", command, theme::GREEN);
+                        }
+                        if let Some(output) = &detail.output {
+                            let title = match detail.duration_ms {
+                                Some(ms) if ms >= 1000. => format!("出力  ·  {:.1} 秒", ms / 1000.),
+                                Some(ms) => format!("出力  ·  {ms:.0} ms"),
+                                None => "出力".to_owned(),
+                            };
+                            block(
+                                ui,
+                                &title,
+                                output,
+                                if step.state == "失敗" {
+                                    ui.visuals().error_fg_color
+                                } else {
+                                    theme::TEXT
+                                },
+                            );
+                        } else {
+                            ui.weak(if step.state == "結果未確認" {
+                                "結果は記録されていません"
+                            } else {
+                                "結果を待っています…"
+                            });
+                        }
+                    }
+                    Some(Err(message)) => {
+                        ui.colored_label(ui.visuals().error_fg_color, message);
+                        load = ui.link("詳細を再試行").clicked();
+                    }
+                    None => {
+                        // A live call gains a result entry without changing identity.
+                        // Keep its command in place until the paired output arrives.
+                        let pending = ActivityKey {
+                            result: None,
+                            ..key
+                        };
+                        if let Some(Ok(detail)) = details.get(&pending)
+                            && let Some(command) = &detail.command
+                        {
+                            expanded.insert(pending);
+                            block(ui, "コマンド", command, theme::GREEN);
+                        }
+                        ui.weak("詳細を読み込んでいます…");
+                        load = true;
+                    }
+                }
+            });
+    });
+    if load && request.is_none() && ui.is_rect_visible(card.response.rect) {
+        *request = Some(Operation::Inspect(key));
+    }
+}
+
+pub(super) fn group(
+    ui: &mut Ui,
+    steps: &[Step<'_>],
+    details: &Details,
+    expanded: &mut HashSet<ActivityKey>,
+) -> Option<Operation> {
+    let mut request = None;
     let latest = &steps[0];
     let failures = steps.iter().filter(|s| s.state == "失敗").count();
     let target = latest.call.target.as_deref().map(|path| {
@@ -199,7 +405,9 @@ pub(super) fn group(ui: &mut Ui, id: u64, steps: &[Step<'_>]) {
     if steps.len() > 1 && failures != 0 {
         title = format!("失敗 {failures} 件  ·  {title}");
     }
-    let color = if failures > 0 {
+    let color = if steps.len() == 1 {
+        latest.color(ui)
+    } else if failures > 0 {
         ui.visuals().error_fg_color
     } else {
         theme::MUTED
@@ -210,21 +418,45 @@ pub(super) fn group(ui: &mut Ui, id: u64, steps: &[Step<'_>]) {
         title
     };
     egui::CollapsingHeader::new(RichText::new(short).size(theme::SMALL).color(color))
-        .id_salt(("activity", id))
+        .id_salt("activity")
         .show(ui, |ui| {
             for step in steps.iter().rev() {
-                ui.horizontal(|ui| {
-                    let color = match step.state {
-                        "失敗" => ui.visuals().error_fg_color,
-                        "実行中" => theme::GREEN,
-                        _ => theme::MUTED,
-                    };
-                    ui.colored_label(color, step.state);
-                    let text = operation(&step.call.name, step.call.target.as_deref());
-                    ui.add(egui::Label::new(text).wrap().selectable(true));
-                });
+                let text = operation(&step.call.name, step.call.target.as_deref());
+                if let Some(key) = step.key() {
+                    if steps.len() == 1 {
+                        if step
+                            .call
+                            .target
+                            .as_deref()
+                            .is_some_and(|target| target.chars().count() > 26)
+                        {
+                            ui.label(&text);
+                        }
+                        inspect(ui, step, details, expanded, &mut request);
+                    } else {
+                        egui::CollapsingHeader::new(
+                            RichText::new(format!("{}  {text}", step.state)).color(step.color(ui)),
+                        )
+                        .id_salt(("step", key.entry, key.call))
+                        .show(ui, |ui| inspect(ui, step, details, expanded, &mut request));
+                    }
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(step.color(ui), step.state);
+                        ui.add(egui::Label::new(text).wrap().selectable(true));
+                    });
+                }
             }
+        })
+        .header_response
+        .on_hover_text(if steps.len() > 1 {
+            "操作を一覧で確認"
+        } else if latest.is_command() {
+            "コマンドと出力を確認"
+        } else {
+            "操作の詳細を確認"
         });
+    request
 }
 
 #[cfg(test)]
@@ -261,14 +493,21 @@ mod tests {
         let states = |view: &View| {
             let rows = rows(view);
             let [
-                Row::Message(1, _),
-                Row::Note("調べます。"),
-                Row::Group(3, steps),
+                Row::Message(1, _, _),
+                Row::Note(3, _, "調べます。"),
+                Row::Group(command),
+                Row::Group(steps),
             ] = rows.as_slice()
             else {
                 panic!("unexpected activity sequence")
             };
-            steps.iter().rev().map(|s| s.state).collect::<Vec<_>>()
+            assert_eq!(command.len(), 1);
+            assert_ne!(command[0].row_id(), steps[0].row_id());
+            command
+                .iter()
+                .chain(steps.iter().rev())
+                .map(|s| s.state)
+                .collect::<Vec<_>>()
         };
         assert_eq!(states(&view), ["失敗", "実行中", "開始待ち"]);
         view.conversation.status = Status::Interrupted;
@@ -276,6 +515,19 @@ mod tests {
         view.command =
             Some(serde_json::from_value(json!({"state":"running","output":"private"})).unwrap());
         assert!(live(&view).contains("長時間コマンド実行中"));
+    }
+
+    #[test]
+    fn excerpts_preserve_short_output_and_both_ends_of_long_records() {
+        assert!(excerpt("first\nlast\n").is_none());
+        assert_eq!(
+            excerpt("0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n").unwrap(),
+            "0\n1\n2\n3\n…\n7\n8\n9"
+        );
+        let record = format!("先頭{}末尾", "あ".repeat(64000));
+        let preview = excerpt(&record).unwrap();
+        assert!(preview.starts_with("先頭") && preview.ends_with("末尾"));
+        assert_eq!(preview.chars().count(), 1203);
     }
 
     #[test]

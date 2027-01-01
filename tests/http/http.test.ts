@@ -1,5 +1,11 @@
 import { test } from "node:test";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
+import {
+  fauxAssistantMessage,
+  fauxThinking,
+  fauxToolCall,
+  type Message,
+} from "@earendil-works/pi-ai";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { byteHash } from "../../src/security.js";
@@ -737,6 +743,198 @@ test("session list follows accepted messages and completed replies, not model or
     assert.equal(f.faux.state.callCount, 1);
   } finally {
     gate.resolve();
+    await app.close();
+  }
+});
+
+test("activity is opt-in, redacted, paired by ID across pages and limited to the selected history", async () => {
+  await using f = await fixture();
+  const app = await createServer(f.service);
+  const host = "127.0.0.1:8080";
+  try {
+    const auth = await app.inject({
+      url: "/api/session",
+      headers: { host, origin: "http://" + host },
+    });
+    const headers = {
+      host,
+      origin: "http://" + host,
+      cookie: auth.headers["set-cookie"]!.toString().split(";")[0]!,
+      "x-csrf-token": auth.json().csrf,
+    };
+    const { revision, instructions, limits } = f.service.management();
+    await f.service.saveSettings({
+      revision,
+      instructions,
+      limits,
+      models: [],
+      mcp: [],
+      workCredentials: [
+        {
+          id: randomUUID(),
+          name: "Test",
+          kind: "env",
+          env: { EXAMPLE_VALUE: "private-marker" },
+        },
+      ],
+    });
+    const { id } = await f.service.sessions.create(randomUUID(), "History");
+    const other = await f.service.sessions.create(randomUUID(), "Other");
+    const pi = await f.service.sessions.piConversation(id);
+    const write = async (message: Message) => {
+      await pi.submit(
+        { type: "write", entry: { kind: "test.history", model: [message] } },
+        ctx,
+      );
+      return (await pi.entries({ order: "descending" }, 1, undefined, ctx))
+        .items[0]!.id;
+    };
+    const entry = await write(
+      fauxAssistantMessage(
+        [
+          fauxThinking("private reasoning"),
+          fauxToolCall(
+            "memory_save",
+            { text: "private memory" },
+            { id: "memory" },
+          ),
+          fauxToolCall(
+            "bash",
+            {
+              command:
+                "git -C app status --short\nexport MY_TOKEN=private-value\nprintf private-marker",
+            },
+            { id: "first" },
+          ),
+          fauxToolCall(
+            "bash_start",
+            { command: "npm run build" },
+            { id: "second" },
+          ),
+          fauxToolCall(
+            "write",
+            { path: "report.txt", content: "private file contents" },
+            { id: "file" },
+          ),
+        ],
+        { stopReason: "toolUse" },
+      ),
+    );
+    const record = (toolCallId: string, toolName: string, text: string) =>
+      write({
+        role: "toolResult",
+        toolCallId,
+        toolName,
+        content: [{ type: "text", text }],
+        isError: false,
+        durationMs: 12,
+        timestamp: 12345,
+      });
+    const second = await record(
+      "second",
+      "bash_start",
+      `Command ID: ${randomUUID()}\nState: exited\nExit code: 0\ncomplete`,
+    );
+    const file = await record("file", "write", "written");
+    const first = await record(
+      "first",
+      "bash",
+      "\x1b[32m M src/app.ts\x1b[0m\npassword=private-value\nprivate-marker\n\u202ehidden\r\n" +
+        "長".repeat(68000) +
+        "last line",
+    );
+    for (let n = 0; n < 157; n++)
+      await pi.submit(
+        {
+          type: "write",
+          entry: {
+            kind: "test.history",
+            model: [{ role: "user", content: `${n}`, timestamp: 1234 }],
+          },
+        },
+        ctx,
+      );
+    const url = `/api/conversations/${id}`;
+    const latest = await app.inject({ url, headers });
+    assert.equal(latest.json().transcript.length, 160);
+    assert.equal(latest.json().transcript.at(-1).id, second);
+    const older = await app.inject({
+      url: `${url}?cursor=${latest.json().cursor}`,
+      headers,
+    });
+    assert.equal(older.json().transcript[0].id, entry);
+    assert.deepEqual(
+      older
+        .json()
+        .transcript[0].messages[0].toolCalls.map(
+          (item: { detail?: number }) => item.detail,
+        ),
+      [undefined, 1, 2, 3],
+    );
+    assert.doesNotMatch(
+      latest.body + older.body,
+      /private|hidden|src\/app|--short|complete|"reasoning"|argsText/,
+    );
+    const read = (call: number, result?: number, target = id) =>
+      app.inject({
+        url:
+          `/api/conversations/${target}/activity?entry=${entry}&call=${call}` +
+          (result ? `&result=${result}` : ""),
+        headers,
+      });
+    const pending = (await read(1)).json();
+    assert.match(pending.command, /^git -C app status --short/);
+    assert.equal(pending.output, undefined);
+    assert.equal(pending.sessionId, id);
+    assert.doesNotMatch(pending.command, /private/);
+    const detail = await read(1, first);
+    assert.equal(detail.statusCode, 200);
+    assert.equal(detail.headers["cache-control"], "no-store");
+    assert.doesNotMatch(detail.body, /private|\u202e|\\u001b/);
+    assert.match(detail.json().output, /^ M src\/app.ts/);
+    assert.match(detail.json().output, /\\u\{202e\}hidden/);
+    assert.match(detail.json().output, /（中略）/);
+    assert.ok(detail.json().output.length < 64100);
+    assert.match(detail.json().output, /last line$/);
+    assert.equal(detail.json().durationMs, 12);
+    assert.equal(
+      (await read(2, second)).json().output,
+      "State: exited\nExit code: 0\ncomplete",
+    );
+    assert.doesNotMatch((await read(3, file)).body, /private|contents/);
+    for (const response of [
+      await read(0),
+      await read(4),
+      await read(2, first),
+      await read(1, second),
+      await read(1, first, other.id),
+    ])
+      assert.equal(response.statusCode, 404);
+    assert.equal((await read(-1)).statusCode, 400);
+    assert.equal(
+      (
+        await app.inject({
+          url: `${url}/activity?entry=${entry}&call=`,
+          headers,
+        })
+      ).statusCode,
+      400,
+    );
+    assert.equal(
+      (
+        await app.inject({
+          url: `${url}/activity?entry=${entry}&call=1`,
+          headers: { host },
+        })
+      ).statusCode,
+      403,
+    );
+    assert.equal(f.faux.state.callCount, 0);
+    assert.equal(
+      (await f.service.sessions.conversation(id)).workspaceCreated,
+      false,
+    );
+  } finally {
     await app.close();
   }
 });

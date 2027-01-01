@@ -146,7 +146,7 @@ test("session usage is read-only, cumulative beyond history pages, persistent an
     );
 
     // Usage must not depend on the transcript page or require reading all history.
-    for (let index = 0; index < 45; index++)
+    for (let index = 0; index < 165; index++)
       await pi.submit(
         {
           type: "write",
@@ -161,6 +161,9 @@ test("session usage is read-only, cumulative beyond history pages, persistent an
       );
     const latest = await f.service.history.view(id);
     assert.ok(latest.cursor);
+    assert.equal(latest.transcript.length, 160);
+    const stream = await f.service.history.view(id, "stream");
+    assert.deepEqual(stream.transcript, latest.transcript.slice(0, 40));
     assert.equal(
       latest.transcript.some((entry) =>
         entry.messages.some((message) => message.role === "assistant"),
@@ -171,6 +174,23 @@ test("session usage is read-only, cumulative beyond history pages, persistent an
     const previous = await f.service.history.page(id, latest.cursor);
     assert.deepEqual(Object.keys(previous).sort(), ["cursor", "transcript"]);
     assert.ok(previous.transcript.length);
+    assert.equal(previous.cursor, null);
+    const records = [...latest.transcript, ...previous.transcript];
+    assert.equal(
+      new Set(records.map((entry) => entry.id)).size,
+      records.length,
+    );
+    assert.deepEqual(
+      records
+        .flatMap((entry) => entry.messages.map((message) => message.content))
+        .filter((text) => text.startsWith("Page ")),
+      Array.from({ length: 165 }, (_, index) => `Page ${164 - index}`),
+    );
+    assert.ok(
+      previous.transcript.some((entry) =>
+        entry.messages.some((message) => message.role === "assistant"),
+      ),
+    );
     assert.deepEqual((await f.service.history.view(id)).usage, own);
     assert.equal(
       (await f.service.history.usageStatistics({ id }, ctx)).models[0]?.calls,

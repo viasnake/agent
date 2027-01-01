@@ -3,61 +3,16 @@ import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import type { View } from "../../api/contracts.js";
 import type { AgentService } from "../../app.js";
 import { AppError } from "../../security.js";
+import { desktopView, publicProgress } from "../desktop.js";
 import { identifier } from "../schema.js";
 
-function publicProgress({
-  partial,
-  note,
-  compacting,
-  generating,
-  tools,
-}: View["progress"]) {
+function snapshot(view: View) {
   return {
-    partial,
-    note,
-    compacting,
-    generating,
-    tools: tools.map(({ callId, name, status }) => ({ callId, name, status })),
-  };
-}
-
-// Reconnects and entry changes use full snapshots. Keep the same disclosure
-// boundary on these events as on the incremental progress stream.
-function snapshot({ progress, transcript, command, work, ...view }: View) {
-  return {
-    ...view,
-    progress: publicProgress(progress),
-    command: command && { state: command.state },
-    work: work.map(({ id, status, assignments }) => ({
+    ...desktopView(view),
+    work: view.work.map(({ id, status, assignments }) => ({
       id,
       status,
       assignments: assignments.map(({ path }) => ({ path })),
-    })),
-    transcript: transcript.map(({ id, messages }) => ({
-      id,
-      messages: messages.map(
-        ({
-          role,
-          visibleInTranscript,
-          content,
-          images,
-          toolCalls,
-          toolCallId,
-          isError,
-        }) => ({
-          role,
-          visibleInTranscript,
-          content: visibleInTranscript || toolCalls.length ? content : "",
-          images: visibleInTranscript ? images : [],
-          toolCalls: toolCalls.map(({ id, name, target }) => ({
-            id,
-            name,
-            target,
-          })),
-          toolCallId,
-          isError,
-        }),
-      ),
     })),
   };
 }
@@ -131,7 +86,7 @@ export function registerEvents(
           let wire: string;
           if (full) {
             lastProgress = undefined;
-            const view = await service.history.view(id);
+            const view = await service.history.view(id, "stream");
             wire = `event: snapshot\ndata: ${JSON.stringify(service.sanitize(snapshot(view)))}\n\n`;
           } else {
             // Send only public reply text and state between entries.

@@ -271,7 +271,6 @@ test("operation labels expose only redacted subjects and recognized subcommands"
     ],
     {
       redact: (text) => text.replaceAll("secret", "[REDACTED]"),
-      sanitize: (value) => value,
     },
     new Map([["mcp_test", "server/lookup"]]),
   );

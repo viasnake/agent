@@ -64,7 +64,7 @@ pub struct Sessions {
     rows: Vec<Summary>,
     selected: Option<Uuid>,
     view: Option<Box<View>>,
-    keep_history: bool,
+    reader: conversation::Reader,
     drafts: HashMap<Uuid, Draft>,
     collapsed: bool,
     images: super::images::Images,
@@ -121,7 +121,7 @@ impl Sessions {
 
     fn select(&mut self, id: Option<Uuid>) {
         self.queued = None;
-        self.keep_history = false;
+        self.reader = Default::default();
         self.images = Default::default();
         self.confirm_delete = None;
         self.selected = id;
@@ -148,10 +148,6 @@ impl Sessions {
             ctx.request_repaint();
             return;
         }
-        // Streaming can move the first page while the history request is in flight.
-        if matches!(op, Operation::Older(_)) {
-            self.keep_history = true;
-        }
         if self.pending.is_some() {
             if self.refreshing && !matches!(op, Operation::Refresh) && self.queued.is_none() {
                 self.queued = Some(op);
@@ -166,7 +162,12 @@ impl Sessions {
         }
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
-        self.refreshing = matches!(op, Operation::Refresh | Operation::Files);
+        // Reads may not disable the composer or steal a stop request.
+        self.refreshing = matches!(
+            op,
+            Operation::Refresh | Operation::Files | Operation::Older(_) | Operation::Inspect(_)
+        );
+        self.reader.loading = matches!(op, Operation::Older(_));
         self.opening_editor = matches!(op, Operation::Editor);
         self.changing_model = matches!(op, Operation::Model(_));
         self.writing = match &op {
@@ -174,6 +175,7 @@ impl Sessions {
             Operation::Refresh
             | Operation::Models
             | Operation::Older(_)
+            | Operation::Inspect(_)
             | Operation::Files
             | Operation::Preview(_) => false,
             _ => true,
@@ -223,13 +225,17 @@ impl Sessions {
 
     fn replace_view(&mut self, mut view: Box<View>) {
         list::update(&mut self.rows, &view.conversation);
-        if self.keep_history
-            && let Some(prev) = &mut self.view
+        // The stream sends a smaller window than the initial read. Retain the
+        // earlier records only at an exact overlap, even before the first scroll.
+        if let Some(prev) = &mut self.view
+            && prev.conversation.id == view.conversation.id
             && let Some(tail) = view.transcript.last()
             && let Some(index) = prev.transcript.iter().position(|e| e.id == tail.id)
         {
             view.transcript.extend(prev.transcript.drain(index + 1..));
             view.cursor = prev.cursor.take();
+        } else if self.view.is_some() {
+            self.reader = Default::default();
         }
         self.view = Some(view);
     }
@@ -275,6 +281,7 @@ impl Sessions {
                 self.pending = None;
                 self.opening_editor = false;
                 self.refreshing = false;
+                self.reader.loading = false;
                 self.writing = false;
                 self.failed("接続が切れました。".into());
                 return;
@@ -322,13 +329,36 @@ impl Sessions {
             }
             return;
         }
+        if let Operation::Older(cursor) = done.op {
+            if let Some(view) = self.view.as_deref_mut() {
+                let page = done
+                    .result
+                    .map(|reply| match reply {
+                        Reply::Older(page) => page,
+                        _ => unreachable!(),
+                    })
+                    .map_err(|error| error.to_string());
+                self.reader.finish(view, cursor, page);
+            }
+            return;
+        }
+        if let Operation::Inspect(key) = done.op {
+            if self.view.is_some() {
+                let detail = done
+                    .result
+                    .map(|reply| match reply {
+                        Reply::Inspected(detail) => detail,
+                        _ => unreachable!(),
+                    })
+                    .map_err(|error| error.to_string());
+                self.reader.details.insert(key, detail);
+            }
+            return;
+        }
         if !matches!(done.op, Operation::Models | Operation::Model(_)) {
             self.refresh = None;
         }
-        if !matches!(
-            done.op,
-            Operation::Refresh | Operation::Models | Operation::Older(_)
-        ) {
+        if !matches!(done.op, Operation::Refresh | Operation::Models) {
             self.error = None;
         }
         match done.result {
@@ -357,16 +387,7 @@ impl Sessions {
             Ok(Reply::Setup(_) | Reply::Files(_) | Reply::Preview(_) | Reply::Downloaded) => {
                 unreachable!()
             }
-            Ok(Reply::Older(page)) => {
-                if let Operation::Older(cursor) = done.op
-                    && let Some(view) = &mut self.view
-                    && view.cursor.as_ref() == Some(&cursor)
-                {
-                    view.transcript.extend(page.transcript);
-                    view.cursor = page.cursor;
-                }
-                self.refresh = Some(Instant::now() + Duration::from_secs(3));
-            }
+            Ok(Reply::Older(_) | Reply::Inspected(_)) => unreachable!(),
             Ok(Reply::List(mut rows)) => {
                 self.load_error = None;
                 // A periodic list read may have started before the last SSE reply.
@@ -716,6 +737,8 @@ impl Sessions {
                     view.setup = None;
                     ctx.data_mut(|d| d.insert_temp(conversation::applied_id(view), true));
                 }
+                // Re-read expanded records with the current credential masks.
+                self.reader.details.clear();
                 self.refresh_now();
                 self.stale = true;
                 ctx.request_discard("Leave settings");
@@ -868,6 +891,11 @@ impl Sessions {
                                     ui,
                                     view,
                                     conversation::Input {
+                                        reader: &mut self.reader,
+                                        can_load: free
+                                            && !self.stale
+                                            && self.pending.is_none()
+                                            && op.is_none(),
                                         draft,
                                         attachments: &attachments,
                                         ready: free && !self.stale,
@@ -1371,7 +1399,6 @@ mod tests {
         let mut sessions = Sessions {
             selected: Some(id),
             view: Some(original),
-            keep_history: true,
             ..Default::default()
         };
         for (source, partial, tokens) in [(id, "first", 1234), (Uuid::new_v4(), "stale", 9999)] {
